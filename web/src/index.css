@@ -1,0 +1,96 @@
+@import 'tailwindcss';
+
+/* Tailwind's tokens point at a second layer of plain CSS variables. That
+   indirection is what makes runtime theme switching possible: `text-ink`
+   compiles to var(--color-ink) -> var(--ink), and only --ink is redefined per
+   theme. Redefining the @theme block itself would bake in one palette. */
+@theme {
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-surface: var(--surface);
+  --color-surface-alt: var(--surface-alt);
+  --color-line: var(--line);
+  --color-accent: var(--accent);
+}
+
+/* Light is the default and the whole palette is defined here. The dark blocks
+   below only override; nothing gets its sole definition inside a media query. */
+:root {
+  --ink: oklch(0.24 0.012 260);
+  --ink-soft: oklch(0.52 0.012 260);
+  --surface: oklch(1 0 0);
+  --surface-alt: oklch(0.968 0.003 260);
+  --line: oklch(0.9 0.005 260);
+  --accent: oklch(0.58 0.2 27);
+  color-scheme: light;
+}
+
+/* "System" (no data-theme attribute) follows the OS. An explicit light choice
+   opts out. */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --ink: oklch(0.93 0.006 260);
+    --ink-soft: oklch(0.66 0.008 260);
+    --surface: oklch(0.175 0.008 260);
+    --surface-alt: oklch(0.22 0.009 260);
+    --line: oklch(0.3 0.01 260);
+    --accent: oklch(0.68 0.18 27);
+    color-scheme: dark;
+  }
+}
+
+/* An explicit dark choice wins in both directions. */
+:root[data-theme='dark'] {
+  --ink: oklch(0.93 0.006 260);
+  --ink-soft: oklch(0.66 0.008 260);
+  --surface: oklch(0.175 0.008 260);
+  --surface-alt: oklch(0.22 0.009 260);
+  --line: oklch(0.3 0.01 260);
+  --accent: oklch(0.68 0.18 27);
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+  }
+
+  body {
+    margin: 0;
+    background: var(--surface);
+    color: var(--ink);
+    font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', 'PingFang SC',
+      'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Publisher markup lands here via dangerouslySetInnerHTML, so it gets styled
+   generically rather than trusting whatever classes the feed shipped.
+   --article-scale is set from the reading-size preference. */
+.article-body {
+  font-size: calc(1.0625rem * var(--article-scale, 1));
+  line-height: 1.75;
+  overflow-wrap: anywhere;
+}
+.article-body p { margin: 0.85em 0; }
+.article-body a { color: var(--accent); text-decoration: underline; }
+.article-body img,
+.article-body video { max-width: 100%; height: auto; border-radius: 0.5rem; }
+.article-body pre {
+  overflow-x: auto;
+  padding: 0.85rem;
+  border-radius: 0.5rem;
+  background: var(--surface-alt);
+}
+.article-body code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.9em; }
+.article-body blockquote {
+  margin: 1em 0;
+  padding-left: 1em;
+  border-left: 3px solid var(--line);
+  color: var(--ink-soft);
+}
+.article-body table { display: block; overflow-x: auto; border-collapse: collapse; }
+.article-body h1, .article-body h2, .article-body h3 { font-weight: 650; margin: 1.2em 0 0.5em; }

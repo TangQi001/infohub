@@ -1,0 +1,55 @@
+from __future__ import annotations
+
+import logging
+from contextlib import asynccontextmanager
+
+from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+
+from .api.routes import router
+from .config import settings
+from .db import init_db, session_scope
+from .seed import seed_default_feeds
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+
+def require_token(authorization: str | None = Header(default=None)) -> None:
+    """Optional single-user gate.
+
+    With INFOHUB_AUTH_TOKEN unset the API is open, which is the right default
+    for something running behind a VPN or on a home LAN. Set it before exposing
+    the port to the internet.
+    """
+    if not settings.auth_token:
+        return
+    expected = f"Bearer {settings.auth_token}"
+    if authorization != expected:
+        raise HTTPException(401, "invalid or missing token")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    init_db()
+    with session_scope() as db:
+        seed_default_feeds(db)
+    yield
+
+
+app = FastAPI(title="InfoHub", version="0.1.0", lifespan=lifespan)
+
+# The UI is served same-origin by nginx in the shipped compose file, so CORS is
+# only needed when someone runs the Vite dev server against this API.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(router, prefix="/api", dependencies=[Depends(require_token)])
+
+
+@app.get("/api/health")
+def health() -> dict[str, str]:
+    return {"status": "ok"}

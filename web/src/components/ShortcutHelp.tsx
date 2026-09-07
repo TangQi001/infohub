@@ -1,0 +1,46 @@
+const SHORTCUTS: [string, string][] = [
+  ['j / ↓', '下一篇'],
+  ['k / ↑', '上一篇'],
+  ['o', '在新标签页打开原文'],
+  ['m', '切换已读 / 未读'],
+  ['s', '收藏 / 取消收藏'],
+  ['u', '切换「只看未读」'],
+  ['r', '刷新'],
+  [',', '打开设置'],
+  ['?', '本帮助'],
+  ['Esc', '关闭'],
+]
+
+export default function ShortcutHelp({ onClose }: { onClose: () => void }) {
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+      onClick={onClose}
+      role="presentation"
+    >
+      <div
+        className="w-full max-w-sm rounded-xl border border-line bg-surface p-5 shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-sm font-semibold">快捷键</h2>
+          <button onClick={onClose} className="rounded px-2 text-ink-soft hover:bg-surface-alt">
+            ✕
+          </button>
+        </div>
+        <dl className="space-y-1.5 text-sm">
+          {SHORTCUTS.map(([key, label]) => (
+            <div key={key} className="flex items-center justify-between gap-4">
+              <dt className="text-ink-soft">{label}</dt>
+              <dd>
+                <kbd className="rounded border border-line bg-surface-alt px-1.5 py-0.5 font-mono text-xs">
+                  {key}
+                </kbd>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
+    </div>
+  )
+}

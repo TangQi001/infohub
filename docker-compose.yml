@@ -1,0 +1,117 @@
+name: infohub
+
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-infohub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infohub}
+      POSTGRES_DB: ${POSTGRES_DB:-infohub}
+    volumes:
+      # Assets live outside the repo so the code can be cloned, moved or wiped
+      # without touching the data. INFOHUB_STORE points at the host directory
+      # that holds them; see .env.example.
+      - ${INFOHUB_STORE:-./store}/postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-infohub} -d ${POSTGRES_DB:-infohub}"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  api:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      INFOHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-infohub}:${POSTGRES_PASSWORD:-infohub}@db:5432/${POSTGRES_DB:-infohub}
+    env_file:
+      - path: .env
+        required: false
+    # Lets INFOHUB_HTTP_PROXY point at host.docker.internal regardless of which
+    # Docker subnet this stack lands on.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${INFOHUB_STORE:-./store}/app:/data
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+
+  worker:
+    build: ./backend
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      INFOHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-infohub}:${POSTGRES_PASSWORD:-infohub}@db:5432/${POSTGRES_DB:-infohub}
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    volumes:
+      - ${INFOHUB_STORE:-./store}/app:/data
+    command: ["python", "-m", "app.worker"]
+
+  web:
+    build:
+      context: ./web
+      args:
+        # Baked in at build time; the browser talks to the API through this path.
+        VITE_API_BASE: ${VITE_API_BASE:-/api}
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "${INFOHUB_PORT:-8099}:80"
+
+  # ---------------------------------------------------------------------
+  # Optional: a self-hosted RSSHub, used as the X / Twitter bridge.
+  # Not started by default. Bring it up with:
+  #     docker compose --profile rsshub up -d
+  # then point Settings -> 抓取 -> X 桥接地址 at
+  #     http://rsshub:1200/twitter/user/{handle}
+  #
+  # X routes need a real account's credentials (see .env.example). RSSHub's own
+  # docs warn the account may get restricted, so use a throwaway one.
+  # ---------------------------------------------------------------------
+  rsshub:
+    image: diygod/rsshub:latest
+    profiles: ["rsshub"]
+    restart: unless-stopped
+    depends_on:
+      - rsshub-redis
+    environment:
+      NODE_ENV: production
+      CACHE_TYPE: redis
+      REDIS_URL: redis://rsshub-redis:6379/
+      # What actually gates the X routes in current RSSHub builds is one of
+      # TWITTER_AUTH_TOKEN / consumer key+secret / a third-party API. Username
+      # and password are no longer sufficient on their own -- the docs page
+      # still lists them, but the shipped code does not read them for this gate.
+      TWITTER_AUTH_TOKEN: ${TWITTER_AUTH_TOKEN:-}
+      TWITTER_USERNAME: ${TWITTER_USERNAME:-}
+      TWITTER_PASSWORD: ${TWITTER_PASSWORD:-}
+      TWITTER_AUTHENTICATION_SECRET: ${TWITTER_AUTHENTICATION_SECRET:-}
+      # RSSHub reaches x.com itself and x.com needs the egress proxy. RSSHub's
+      # fetch layer is Node's undici, which ignores the http_proxy env vars, so
+      # it must be told through RSSHub's own PROXY_URI setting instead.
+      PROXY_URI: ${INFOHUB_HTTP_PROXY:-}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      # The app reaches RSSHub over the compose network, so this publish is only
+      # for you to browse its route list. Defaults to localhost; set RSSHUB_BIND
+      # to a LAN/VPN address to open it from another machine. Do not bind it to
+      # 0.0.0.0 on a public host -- anyone who can reach it can use your X
+      # session through it.
+      - "${RSSHUB_BIND:-127.0.0.1}:${RSSHUB_PORT:-1200}:1200"
+
+  rsshub-redis:
+    image: redis:8-alpine
+    profiles: ["rsshub"]
+    restart: unless-stopped
+    volumes:
+      - ${INFOHUB_STORE:-./store}/rsshub-redis:/data

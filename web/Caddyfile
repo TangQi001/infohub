@@ -1,0 +1,15 @@
+# Serves the built SPA and proxies the API on the same origin, so the browser
+# needs no CORS and the frontend needs no absolute API URL.
+:80 {
+	encode gzip
+
+	handle /api/* {
+		reverse_proxy api:8000
+	}
+
+	handle {
+		root * /usr/share/caddy
+		try_files {path} /index.html
+		file_server
+	}
+}

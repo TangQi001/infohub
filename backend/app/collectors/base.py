@@ -1,0 +1,176 @@
+"""Shared collector machinery.
+
+A collector implements `fetch(feed) -> list[EntryDraft]` and nothing else.
+Deduplication, upserting, error bookkeeping and back-off all live here so every
+source behaves the same way.
+"""
+from __future__ import annotations
+
+import ipaddress
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from urllib.parse import urlparse
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import settings
+from ..models import Entry, Feed
+
+logger = logging.getLogger(__name__)
+
+# A browser UA, not a polite bot string. Measured: ruanyifeng.com and
+# bearblog.dev both answer 403 to an unrecognised agent and 200 to this, and
+# they are ordinary public feeds -- an honest identifier just loses content.
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+@dataclass(slots=True)
+class EntryDraft:
+    """A source-agnostic item, before it becomes a database row."""
+
+    external_id: str
+    title: str = ""
+    url: str | None = None
+    author: str | None = None
+    content_html: str | None = None
+    content_text: str | None = None
+    published_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    def normalised(self) -> "EntryDraft":
+        # Postgres rejects NUL bytes in text columns; feeds do occasionally
+        # carry them.
+        def clean(v: str | None, limit: int | None = None) -> str | None:
+            if v is None:
+                return None
+            v = v.replace("\x00", "")
+            return v[:limit] if limit else v
+
+        self.external_id = (clean(self.external_id, 500) or "").strip()
+        self.title = (clean(self.title, 600) or "").strip()
+        self.url = clean(self.url, 2000)
+        self.author = clean(self.author, 300)
+        self.content_html = clean(self.content_html)
+        self.content_text = clean(self.content_text)
+        if self.published_at.tzinfo is None:
+            self.published_at = self.published_at.replace(tzinfo=timezone.utc)
+        return self
+
+
+def _is_internal(url: str) -> bool:
+    """True for hosts that live on the local network, not the internet.
+
+    A sidecar such as a self-hosted RSSHub is reached at http://rsshub:1200/,
+    which must NOT go through the egress proxy -- the proxy has no route to a
+    Docker service name and the request would simply fail.
+    """
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except ValueError:
+        return False
+    if not host:
+        return False
+    if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
+        return True
+    # Bare service names ("rsshub", "db") have no dot.
+    if "." not in host:
+        return True
+    try:
+        return ipaddress.ip_address(host).is_private
+    except ValueError:
+        return False
+
+
+def http_client(timeout: float = 20.0, url: str | None = None) -> httpx.Client:
+    proxy = settings.proxy_or_none
+    if url and _is_internal(url):
+        proxy = None
+    return httpx.Client(
+        timeout=timeout,
+        follow_redirects=True,
+        headers={"User-Agent": USER_AGENT},
+        proxy=proxy,
+    )
+
+
+class Collector:
+    """Base class. Subclasses set `kind` and implement `fetch`."""
+
+    kind: str = ""
+
+    def fetch(self, feed: Feed) -> list[EntryDraft]:  # pragma: no cover - interface
+        raise NotImplementedError
+
+
+def upsert_entries(db: Session, feed: Feed, drafts: list[EntryDraft]) -> int:
+    """Insert drafts that are new to this feed. Returns the number inserted.
+
+    Existing entries are left untouched on purpose: re-fetching a feed must not
+    resurrect something the user already read, and publishers rewrite content
+    more often than you would hope.
+    """
+    if not drafts:
+        return 0
+
+    drafts = [d.normalised() for d in drafts if d.external_id]
+    if not drafts:
+        return 0
+
+    ids = {d.external_id for d in drafts}
+    existing = set(
+        db.execute(
+            select(Entry.external_id).where(
+                Entry.feed_id == feed.id, Entry.external_id.in_(ids)
+            )
+        ).scalars()
+    )
+
+    inserted = 0
+    seen: set[str] = set()
+    for d in drafts:
+        if d.external_id in existing or d.external_id in seen:
+            continue
+        seen.add(d.external_id)
+        db.add(
+            Entry(
+                feed_id=feed.id,
+                external_id=d.external_id,
+                title=d.title,
+                url=d.url,
+                author=d.author,
+                content_html=d.content_html,
+                content_text=d.content_text,
+                published_at=d.published_at,
+            )
+        )
+        inserted += 1
+
+    return inserted
+
+
+def run_collector(db: Session, collector: Collector, feed: Feed) -> int:
+    """Fetch one feed, record success or failure, return entries added."""
+    try:
+        drafts = collector.fetch(feed)
+        added = upsert_entries(db, feed, drafts)
+        feed.last_fetched_at = datetime.now(timezone.utc)
+        feed.last_error = None
+        feed.error_count = 0
+        logger.info("fetched feed=%s kind=%s added=%d", feed.id, feed.kind, added)
+        return added
+    except Exception as exc:
+        feed.last_fetched_at = datetime.now(timezone.utc)
+        feed.last_error = f"{type(exc).__name__}: {exc}"[:2000]
+        feed.error_count += 1
+        # Ten consecutive failures is a dead feed, not a blip. Park it rather
+        # than burning a request slot every cycle forever.
+        if feed.error_count >= 10:
+            feed.is_active = False
+            logger.warning("feed=%s disabled after %d failures", feed.id, feed.error_count)
+        logger.warning("fetch failed feed=%s: %s", feed.id, exc)
+        return 0
