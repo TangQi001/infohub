@@ -52,7 +52,7 @@ class RssCollector(Collector):
     def fetch(self, feed: Feed) -> list[EntryDraft]:
         # Fetch with our own client so proxy settings and the UA apply, then
         # hand the bytes to feedparser.
-        with http_client(url=feed.external_id) as client:
+        with http_client(timeout=self.timeout, url=feed.external_id) as client:
             resp = client.get(feed.external_id)
             resp.raise_for_status()
             parsed = feedparser.parse(resp.content)

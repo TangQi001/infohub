@@ -44,6 +44,76 @@ Set `INFOHUB_AI_ENABLED=true` plus a key. Any OpenAI-compatible endpoint works �
 OpenAI, DeepSeek, a local gateway. Summaries are generated on demand when you
 press *Summarise*, never in bulk during collection.
 
+### 每日日报
+
+一份当天的中文日报：概览、大纲、按主题分类的叙述，右上角可下载 PDF。
+侧栏「日报」进去。
+
+写日报的不是容器，是宿主机上的 `pi`。原因很直接：api 和 worker 是容器，
+`pi` 是宿主机上的二进制，把 agent CLI 塞进 api 镜像等于把模型凭据也塞进去，
+还要给一个对外服务的进程执行它的权力。所以分成三段：
+
+    worker   到点往 daily_reports 里排一行 pending
+    api      提供当天的语料，接收写好的结果
+    runner   宿主机上认领这一行，调 pi，把 JSON 回填
+
+```bash
+# 1. .env 里填 INFOHUB_AI_BASE_URL / INFOHUB_AI_API_KEY / INFOHUB_AI_MODEL
+#    （结尾的 /v1 不能省），设置 → 每日日报 填 provider 和 model
+# 2. 装 runner 的定时器（每 2 分钟看一次队列）
+cp ops/systemd/infohub-report.* ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now infohub-report.timer
+# 3. 手动跑一天试试
+python3 ops/report_runner.py --date 2026-09-08
+```
+
+界面上点「重新生成」也是往同一个队列里排，runner 两分钟内接走。
+
+PDF 由 WeasyPrint 在 api 容器里排版，中文字形来自镜像里的 `fonts-noto-cjk`
+—— 不装这个字体 PDF 照样能生成，只是全是方框。
+
+**换模型时注意 provider 的协议。** `report_provider` 指向的那条 pi provider，
+`api` 必须是 `openai-completions`。同一个网关往往同时开着 `/v1/responses` 和
+`/v1/chat/completions` 两条路，但**两边的模型清单不一样**：实测 nai 网关的
+`/v1/responses` 认 `gpt-6-astra` 而不认 `glm-5.3-flash`（404），
+`/v1/chat/completions` 两个都认。pi 对没注册的模型只会警告一句就照发，
+所以这类错会以一个光秃秃的 404 收场，不会告诉你是协议选错了。
+
+### 痛点雷达
+
+给社区内容打分：是不是真痛点、有没有人已经在为它付费、有多严重、你能不能做。
+0-100 的综合分在服务端算，不问模型要 —— 问模型要 0-100，拿回来的数会在批次之间
+漂移并且全堆在 70 附近；只问它四个有界的判断再自己做算术，星期二的排名和星期一
+才是同一个意思。
+
+按源开关（订阅源的 ⋯ → 痛点扫描），Reddit 和国内社区源默认开着。
+不默认全开是因为给整条时间线打分等于花钱让模型确认一条 release note 不是痛点。
+
+### 社区源
+
+**Reddit** 走 Atom 端点，不走 `.json` —— 实测从这类主机出去，
+`/r/SaaS/new.json` 返回 403 反爬墙，`/r/SaaS/new/.rss` 返回 200 真数据。
+代价是拿不到 score 和评论数（Atom 里没有），正文是全的。
+
+限流是要围着设计的，不是边界情况：实测第一发 200，20 秒后再发 429，
+至少持续一分钟。所以采集器在一轮里每个版块之间强制等 75 秒，
+并且 429 记成「暂时不可用」而不是失败 —— 后者连错 10 次会把源自动停用，
+几轮正常的 429 就足以把所有 Reddit 源关掉。
+
+源写法：`SaaS`、`SaaS:hot`、`Entrepreneur:top:week`、`search:关键词`。
+
+**国内平台**（小红书 / 抖音 / 快手 / B站 / 微博 / 贴吧 / 知乎）走 MediaCrawler 边车，
+需要你本人登录一次。见 [ops/mediacrawler/README.md](ops/mediacrawler/README.md)。
+
+### 侧栏分组
+
+分组是真实的行（`folders` 表），不是从订阅源的 folder 字段里推出来的集合 ——
+推出来的分组没法排序、改名，也没法先建一个空的再往里拖。
+拖订阅源换组、拖分组换顺序、改名、换图标、折叠都在侧栏里直接做。
+删除分组默认把里面的源移到「未分组」而不是一起删：误删的代价应该是拖回来，
+不是重新订阅一遍。
+
 ### Translation
 
 `INFOHUB_TRANSLATE_PROVIDER=google` is free and needs no key. It calls

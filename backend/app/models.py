@@ -9,14 +9,20 @@ and a Hacker News story. They are normalised into exactly two tables:
 
 A collector's only job is to turn whatever it fetched into Entry rows. Adding a
 new kind of source means writing one collector; the API and the UI do not change.
+
+Two tables sit beside that timeline rather than inside it:
+
+    Folder      -- a sidebar group the user made, which must exist even empty
+    DailyReport -- one day's digest, written by the host-side agent runner
 """
 from __future__ import annotations
 
 import enum
-from datetime import datetime
+from datetime import date, datetime
 
 from sqlalchemy import (
     Boolean,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -52,12 +58,43 @@ class AppSetting(Base):
     )
 
 
+class Folder(Base):
+    """A user-defined sidebar group.
+
+    Feeds keep carrying the folder *name* (Feed.folder) rather than a foreign
+    key, because that is what every collector, seed and import path already
+    writes, and because a feed whose group was deleted should degrade to
+    "ungrouped" rather than break a constraint.
+
+    What this table adds is everything a name alone cannot express: ordering, an
+    icon, and existence. A group the user created but has not put anything in
+    yet has to survive a reload, and a grouping derived purely from the feeds
+    that happen to reference it cannot represent one.
+    """
+
+    __tablename__ = "folders"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    icon: Mapped[str] = mapped_column(String(16), default="")
+    # Explicit ordering. The sidebar used to sort group names alphabetically,
+    # which is an order nobody chose and nobody can change.
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class FeedKind(str, enum.Enum):
     rss = "rss"
     telegram = "telegram"
     github_trending = "github_trending"
     hackernews = "hackernews"
     twitter = "twitter"
+    reddit = "reddit"
+    # One kind for every platform MediaCrawler drives; the platform is the first
+    # segment of external_id ("xhs:search:AI 工具"). Giving each platform its own
+    # kind would mean a new enum member, a new collector registration and a new
+    # UI label for what is one integration behind one set of credentials.
+    mediacrawler = "mediacrawler"
 
 
 class Feed(Base):
@@ -76,6 +113,15 @@ class Feed(Base):
     folder: Mapped[str | None] = mapped_column(String(120), index=True, default=None)
 
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+
+    # Position within its group. Ties break on title, so the feeds that predate
+    # this column (all of them at 0) still come out in a stable order.
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+
+    # Whether the pain-point scorer should look at this feed's entries. Off by
+    # default: scoring the whole timeline would spend tokens reading release
+    # notes. Reddit and MediaCrawler feeds turn it on when they are created.
+    pain_scan: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
 
     # Collector-private resume point. Telegram stores the last synced message id
     # here so a pass only asks for what it has not seen; RSS does not use it.
@@ -123,6 +169,15 @@ class Entry(Base):
     # language (or that legitimately have no body) would be retried forever.
     translated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
+    # -- pain-point scoring --------------------------------------------------
+    # 0-100 composite, denormalised out of pain_json so the radar can rank in
+    # the database instead of pulling every row into Python to sort it.
+    pain_score: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    pain_json: Mapped[str | None] = mapped_column(Text, default=None)
+    # Same role as translated_at: set even when the verdict is "not a pain
+    # point", so a no is remembered rather than re-bought on every pass.
+    pain_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
     published_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
@@ -136,3 +191,49 @@ class Entry(Base):
         # The timeline query: newest first, optionally filtered by unread.
         Index("ix_entry_timeline", "published_at", "is_read"),
     )
+
+
+class ReportStatus(str, enum.Enum):
+    pending = "pending"
+    running = "running"
+    ready = "ready"
+    failed = "failed"
+
+
+class DailyReport(Base):
+    """One day's digest.
+
+    The row is created empty and `pending` by whoever asks for a report -- the
+    worker on a schedule, or the user pressing the button. It is filled in later
+    by the host-side runner, which is the only process that can reach the `pi`
+    CLI: the API and worker are containers, the agent is a host binary, and this
+    table is the queue between them. That split is the only reason `status`
+    exists at all.
+    """
+
+    __tablename__ = "daily_reports"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # The day being reported on, in the report timezone -- a date, not an
+    # instant. One report per day is the whole contract, so this is unique.
+    report_date: Mapped[date] = mapped_column(Date, unique=True, index=True)
+
+    status: Mapped[ReportStatus] = mapped_column(
+        Enum(ReportStatus, native_enum=False), default=ReportStatus.pending, index=True
+    )
+
+    # The structured digest as a JSON document; services/reports.py owns the
+    # shape. Text rather than JSONB because nothing queries into it -- it is
+    # read whole, by one reader, and rendered.
+    payload: Mapped[str | None] = mapped_column(Text, default=None)
+
+    model: Mapped[str | None] = mapped_column(String(120), default=None)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    entry_count: Mapped[int] = mapped_column(Integer, default=0)
+
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # When the runner claimed it. A row stuck in `running` past the claim
+    # timeout is offered again, so a runner killed mid-generation does not park
+    # that day forever.
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

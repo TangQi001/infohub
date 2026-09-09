@@ -30,6 +30,7 @@ def init_db() -> None:
     """
     with engine.begin() as conn:
         conn.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": _SCHEMA_LOCK_KEY})
+        _widen_columns(conn)
         Base.metadata.create_all(conn)
         _add_missing_columns(conn)
 
@@ -42,12 +43,46 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("entries", "title_translated", "VARCHAR(900)"),
     ("entries", "translated_at", "TIMESTAMP WITH TIME ZONE"),
     ("feeds", "cursor", "VARCHAR(200)"),
+    ("entries", "pain_score", "INTEGER"),
+    ("entries", "pain_json", "TEXT"),
+    ("entries", "pain_at", "TIMESTAMP WITH TIME ZONE"),
+    ("feeds", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
+    ("feeds", "pain_scan", "BOOLEAN NOT NULL DEFAULT FALSE"),
 )
 
 
 def _add_missing_columns(conn) -> None:
     for table, column, ddl in _ADDED_COLUMNS:
         conn.execute(text(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "{column}" {ddl}'))
+    # create_all() does not add indexes to a table that already exists either.
+    conn.execute(
+        text('CREATE INDEX IF NOT EXISTS ix_entries_pain_score ON entries ("pain_score")')
+    )
+    conn.execute(text('CREATE INDEX IF NOT EXISTS ix_feeds_pain_scan ON feeds ("pain_scan")'))
+
+
+# Widening an existing column, unlike adding one, has to happen *before*
+# create_all: feeds.kind was sized VARCHAR(15) off the longest enum member at
+# the time ("github_trending"). SQLAlchemy never resizes it, so the first insert
+# of a longer kind would fail on a value too long for type character varying(15)
+# -- a data error at collection time, from a schema change nobody made.
+_WIDENED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("feeds", "kind", "VARCHAR(30)"),
+    ("daily_reports", "status", "VARCHAR(20)"),
+)
+
+
+def _widen_columns(conn) -> None:
+    for table, column, ddl in _WIDENED_COLUMNS:
+        conn.execute(
+            text(
+                f"DO $$ BEGIN "
+                f"IF EXISTS (SELECT 1 FROM information_schema.columns "
+                f"WHERE table_name = '{table}' AND column_name = '{column}') THEN "
+                f'ALTER TABLE {table} ALTER COLUMN "{column}" TYPE {ddl}; '
+                f"END IF; END $$;"
+            )
+        )
 
 
 @contextmanager

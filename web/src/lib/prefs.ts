@@ -12,6 +12,10 @@ export interface Prefs {
   autoSummarise: boolean
   /** Multiplier on the article body font size. */
   articleScale: number
+  /** Names of sidebar groups the user has collapsed. Per browser, not per
+   *  account: which groups you fold away is a property of the window you are
+   *  looking at, not of the subscription. */
+  collapsedFolders: string[]
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -20,6 +24,7 @@ export const DEFAULT_PREFS: Prefs = {
   autoTranslate: false,
   autoSummarise: false,
   articleScale: 1,
+  collapsedFolders: [],
 }
 
 const KEY = 'infohub.prefs'

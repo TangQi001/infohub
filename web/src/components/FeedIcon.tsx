@@ -8,6 +8,8 @@ export const KIND_EMOJI: Record<FeedKind, string> = {
   github_trending: '🐙',
   hackernews: '🟠',
   twitter: '𝕏',
+  reddit: '👽',
+  mediacrawler: '📕',
 }
 
 function faviconFor(siteUrl: string | null | undefined): string | null {

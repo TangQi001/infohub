@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import logging
 
-import httpx
-
 from ..config import settings
+from .llm import LLMUnavailable, chat
 
 logger = logging.getLogger(__name__)
 
@@ -34,37 +33,22 @@ def summarise(title: str, body: str, conf: dict | None = None) -> str:
     """Summarise an article. `conf` is the runtime settings dict; env is the fallback."""
     conf = conf or {}
     enabled = conf.get("ai_enabled", settings.ai_enabled)
-    api_key = conf.get("ai_api_key") or settings.ai_api_key
-    base_url = conf.get("ai_base_url") or settings.ai_base_url
-    model = conf.get("ai_model") or settings.ai_model
-
-    if not enabled or not api_key:
-        raise SummaryUnavailable("AI summaries are off, or no API key is set (Settings -> AI)")
+    if not enabled:
+        raise SummaryUnavailable("AI 摘要已关闭（设置 → AI）")
 
     content = f"Title: {title}\n\n{(body or '').strip()[:MAX_INPUT_CHARS]}"
     if not content.strip():
         raise SummaryUnavailable("nothing to summarise")
 
     try:
-        with httpx.Client(timeout=60.0, proxy=settings.proxy_or_none) as client:
-            resp = client.post(
-                f"{base_url.rstrip('/')}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json={
-                    "model": model,
-                    "messages": [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        {"role": "user", "content": content},
-                    ],
-                    "temperature": 0.2,
-                },
-            )
-            resp.raise_for_status()
-            data = resp.json()
-    except httpx.HTTPError as exc:
-        raise SummaryUnavailable(f"AI request failed: {exc}") from exc
-
-    try:
-        return data["choices"][0]["message"]["content"].strip()
-    except (KeyError, IndexError, AttributeError) as exc:
-        raise SummaryUnavailable(f"unexpected AI response shape: {data}") from exc
+        return chat(
+            [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": content},
+            ],
+            conf,
+            temperature=0.2,
+            timeout=60.0,
+        )
+    except LLMUnavailable as exc:
+        raise SummaryUnavailable(str(exc)) from exc

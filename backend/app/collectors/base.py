@@ -98,10 +98,31 @@ def http_client(timeout: float = 20.0, url: str | None = None) -> httpx.Client:
     )
 
 
+class TransientFetchError(RuntimeError):
+    """A refusal that says "not now", not "never".
+
+    Rate limiting is the case that matters. `run_collector` disables a feed
+    after ten consecutive failures, which is right for a dead URL and wrong for
+    a 429: measured against Reddit from this host, a first request returns 200
+    and the next one a minute later returns 429, so a handful of ordinary passes
+    would trip the counter and silently switch every Reddit feed off. Raising
+    this instead records the reason without moving the counter.
+    """
+
+
 class Collector:
     """Base class. Subclasses set `kind` and implement `fetch`."""
 
     kind: str = ""
+
+    # Seconds to wait for the source. Fine for a static feed file, but a
+    # collector that goes through a bridge which fetches upstream on demand
+    # needs far more -- see TwitterCollector.
+    timeout: float = 20.0
+
+    # Seconds to wait between two feeds of this kind in the same pass. Zero for
+    # sources that do not care; Reddit does care, a lot.
+    pace_seconds: float = 0.0
 
     def fetch(self, feed: Feed) -> list[EntryDraft]:  # pragma: no cover - interface
         raise NotImplementedError
@@ -163,6 +184,12 @@ def run_collector(db: Session, collector: Collector, feed: Feed) -> int:
         feed.error_count = 0
         logger.info("fetched feed=%s kind=%s added=%d", feed.id, feed.kind, added)
         return added
+    except TransientFetchError as exc:
+        # Visible in the UI so a permanently throttled source is not a mystery,
+        # but deliberately not counted: see TransientFetchError.
+        feed.last_error = f"暂时不可用：{exc}"[:2000]
+        logger.info("fetch throttled feed=%s: %s", feed.id, exc)
+        return 0
     except Exception as exc:
         feed.last_fetched_at = datetime.now(timezone.utc)
         feed.last_error = f"{type(exc).__name__}: {exc}"[:2000]

@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 from fastapi import Depends, FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 
-from .api.routes import router
+from .api.routes import backfill_folders, router
 from .config import settings
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
@@ -33,6 +33,9 @@ async def lifespan(_app: FastAPI):
     init_db()
     with session_scope() as db:
         seed_default_feeds(db)
+        # Groups that only ever existed as strings on feeds get real rows, so an
+        # upgraded deployment can reorder the groups it already has.
+        backfill_folders(db)
     yield
 
 

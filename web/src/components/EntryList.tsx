@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
 import { KIND_LABEL, type Entry, type Feed } from '../lib/api'
 import FeedIcon from './FeedIcon'
+import { PainBadge } from './PainCard'
 
 interface Props {
   entries: Entry[]
@@ -128,6 +129,9 @@ export default function EntryList({
               <FeedIcon kind={entry.feed_kind} siteUrl={siteUrls.get(entry.feed_id)} size={13} />
               <span className="truncate font-medium">{entry.feed_title}</span>
               <span className="shrink-0 opacity-60">{KIND_LABEL[entry.feed_kind]}</span>
+              {entry.pain_score != null && entry.pain_score > 0 && (
+                <PainBadge score={entry.pain_score} />
+              )}
               <span className="ml-auto shrink-0">{relativeTime(entry.published_at)}</span>
               <button
                 onClick={(ev) => star(ev, entry)}

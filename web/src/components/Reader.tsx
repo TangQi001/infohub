@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api, KIND_LABEL, type ClientConfig, type Entry } from '../lib/api'
+import PainCard from './PainCard'
 import type { Prefs } from '../lib/prefs'
 
 interface Props {
@@ -136,6 +137,8 @@ export default function Reader({
               {error}
             </p>
           )}
+
+          {entry.pain && <PainCard verdict={entry.pain} score={entry.pain_score} />}
 
           {entry.summary && (
             <div className="mt-5 rounded-lg border border-line bg-surface-alt/60 p-4">

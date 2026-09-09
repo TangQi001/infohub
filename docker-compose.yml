@@ -115,3 +115,39 @@ services:
     restart: unless-stopped
     volumes:
       - ${INFOHUB_STORE:-./store}/rsshub-redis:/data
+
+  # ---------------------------------------------------------------------
+  # Optional: MediaCrawler, the sidecar behind the `mediacrawler` feed kind
+  # (小红书 / 抖音 / 快手 / B站 / 微博 / 贴吧 / 知乎). Not started by default --
+  # it carries a browser and needs you to log in once per platform:
+  #     docker compose --profile mediacrawler up -d --build
+  # then point Settings -> 抓取 -> MediaCrawler 服务地址 at
+  #     http://mediacrawler:8080
+  # See ops/mediacrawler/README.md for the login, which only you can do.
+  # ---------------------------------------------------------------------
+  mediacrawler:
+    build:
+      context: ./ops/mediacrawler
+      args:
+        MC_REPO: ${MEDIACRAWLER_REPO:-https://github.com/NanmiCoder/MediaCrawler.git}
+        MC_REF: ${MEDIACRAWLER_REF:-main}
+        # Build-time only. Cloning and pip need the egress proxy; the crawl
+        # itself must NOT have one -- measured, the proxy cannot reach domestic
+        # sites at all (baidu / bilibili / xiaohongshu all fail through it and
+        # succeed direct), so a proxy in the runtime environment would break
+        # every platform this container exists to reach.
+        HTTP_PROXY: ${INFOHUB_HTTP_PROXY:-}
+        HTTPS_PROXY: ${INFOHUB_HTTP_PROXY:-}
+    profiles: ["mediacrawler"]
+    restart: unless-stopped
+    # Chromium's default 64MB of /dev/shm is not enough; it crashes tabs under
+    # memory pressure rather than reporting anything useful.
+    shm_size: "1gb"
+    volumes:
+      - ${INFOHUB_STORE:-./store}/mediacrawler/data:/srv/mediacrawler/data
+      - ${INFOHUB_STORE:-./store}/mediacrawler/browser_data:/srv/mediacrawler/browser_data
+    ports:
+      # Its own WebUI, which is where the one-time per-platform login happens.
+      # Localhost by default: anyone who reaches it can use your logged-in
+      # sessions. Set MEDIACRAWLER_BIND to a VPN address to open it to your LAN.
+      - "${MEDIACRAWLER_BIND:-127.0.0.1}:${MEDIACRAWLER_PORT:-8101}:8080"

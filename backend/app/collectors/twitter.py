@@ -29,6 +29,12 @@ class TwitterCollector(RssCollector):
 
     kind = "twitter"
 
+    # The bridge does not serve a cached file: it logs into x.com and
+    # scrapes the timeline while we wait. Measured at 44-46s per account
+    # through the proxy, so anything near the 20s default fails on every
+    # single feed while the bridge is in fact returning 200.
+    timeout: float = 120.0
+
     def __init__(self, bridge_template: str = "") -> None:
         self.bridge_template = (bridge_template or "").strip()
 

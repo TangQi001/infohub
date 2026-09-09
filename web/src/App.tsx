@@ -1,21 +1,38 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, type ClientConfig, type Entry, type EntryQuery, type Feed } from './lib/api'
+import {
+  api,
+  type ClientConfig,
+  type Entry,
+  type EntryQuery,
+  type Feed,
+  type Folder,
+  type Report,
+} from './lib/api'
 import Sidebar, { type Selection } from './components/Sidebar'
 import EntryList from './components/EntryList'
 import Reader from './components/Reader'
+import ReportList from './components/ReportList'
+import ReportView from './components/ReportView'
 import ShortcutHelp from './components/ShortcutHelp'
 import Settings from './components/Settings'
 import { usePrefs } from './lib/prefs'
 
 const PAGE = 50
 const AUTO_REFRESH_MS = 5 * 60 * 1000
+// A queued report is written by a host-side runner on a 2-minute timer, so the
+// page has to poll to notice. Fast enough to feel live, slow enough to be free.
+const REPORT_POLL_MS = 15 * 1000
 
 export default function App() {
   const [feeds, setFeeds] = useState<Feed[]>([])
+  const [folders, setFolders] = useState<Folder[]>([])
   const [config, setConfig] = useState<ClientConfig | null>(null)
   const [selection, setSelection] = useState<Selection>({ type: 'all' })
   const [entries, setEntries] = useState<Entry[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
+  // An entry opened from a daily report may not be in the loaded page at all.
+  // Holding it here keeps the reader honest instead of blanking.
+  const [pinned, setPinned] = useState<Entry | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [search, setSearch] = useState('')
   const [loading, setLoading] = useState(false)
@@ -24,13 +41,31 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [showHelp, setShowHelp] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+
+  const [reports, setReports] = useState<Report[]>([])
+  const [reportsLoading, setReportsLoading] = useState(false)
+  const [reportsError, setReportsError] = useState<string | null>(null)
+  const [activeDate, setActiveDate] = useState<string | null>(null)
+  const [activeReport, setActiveReport] = useState<Report | null>(null)
+  const [reportLoading, setReportLoading] = useState(false)
+  const [busyDate, setBusyDate] = useState<string | null>(null)
+
   const { prefs, update: updatePref } = usePrefs()
 
-  const active = useMemo(() => entries.find((e) => e.id === activeId) ?? null, [entries, activeId])
+  const isReports = selection.type === 'report'
+  const isPain = selection.type === 'pain'
+
+  const active = useMemo(() => {
+    const found = entries.find((e) => e.id === activeId)
+    if (found) return found
+    return pinned && pinned.id === activeId ? pinned : null
+  }, [entries, activeId, pinned])
 
   const loadFeeds = useCallback(async () => {
     try {
-      setFeeds(await api.feeds())
+      const [nextFeeds, nextFolders] = await Promise.all([api.feeds(), api.folders()])
+      setFeeds(nextFeeds)
+      setFolders(nextFolders)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -42,10 +77,18 @@ export default function App() {
     if (selection.type === 'folder') q.folder = selection.folder
     if (selection.type === 'kind') q.kind = selection.kind
     if (selection.type === 'starred') q.starredOnly = true
+    if (selection.type === 'pain') {
+      q.painOnly = true
+      q.painMin = config?.pain_min_score ?? 1
+      // Unread-only is a timeline habit; the radar is a ranking and hiding read
+      // rows from it would make the top of the list change as you read it.
+      q.unreadOnly = false
+    }
     return q
-  }, [selection, unreadOnly, search])
+  }, [selection, unreadOnly, search, config])
 
   const loadEntries = useCallback(async () => {
+    if (isReports) return
     setLoading(true)
     setError(null)
     try {
@@ -58,17 +101,23 @@ export default function App() {
     } finally {
       setLoading(false)
     }
-  }, [query])
+  }, [query, isReports])
 
   const entriesRef = useRef(entries)
   entriesRef.current = entries
 
   const loadMore = useCallback(async () => {
     const current = entriesRef.current
-    if (loadingMore || !hasMore || current.length === 0) return
+    if (loadingMore || !hasMore || current.length === 0 || isReports) return
     setLoadingMore(true)
     try {
-      const rows = await api.entries({ ...query, before: current[current.length - 1].published_at })
+      const last = current[current.length - 1]
+      const rows = await api.entries({
+        ...query,
+        before: last.published_at,
+        // The radar is ordered by score, so its cursor has to be a score.
+        beforeScore: isPain ? (last.pain_score ?? 0) : undefined,
+      })
       setEntries((prev) => {
         // Entries sharing a timestamp with the cursor can come back again.
         const seen = new Set(prev.map((e) => e.id))
@@ -80,7 +129,7 @@ export default function App() {
     } finally {
       setLoadingMore(false)
     }
-  }, [query, hasMore, loadingMore])
+  }, [query, hasMore, loadingMore, isReports, isPain])
 
   useEffect(() => {
     void loadFeeds()
@@ -90,6 +139,80 @@ export default function App() {
   useEffect(() => {
     void loadEntries()
   }, [loadEntries])
+
+  // ---- reports -----------------------------------------------------------
+  const loadReports = useCallback(async () => {
+    setReportsLoading(true)
+    setReportsError(null)
+    try {
+      const rows = await api.reports()
+      setReports(rows)
+      setActiveDate((current) => current ?? rows[0]?.date ?? null)
+    } catch (err) {
+      setReportsError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setReportsLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isReports) void loadReports()
+  }, [isReports, loadReports])
+
+  const loadReport = useCallback(async (day: string) => {
+    setReportLoading(true)
+    try {
+      setActiveReport(await api.report(day))
+    } catch {
+      setActiveReport(null)
+    } finally {
+      setReportLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isReports && activeDate) void loadReport(activeDate)
+  }, [isReports, activeDate, loadReport])
+
+  // Poll only while something is actually in flight, so an idle reports tab
+  // costs nothing.
+  const waiting = activeReport?.status === 'pending' || activeReport?.status === 'running'
+  useEffect(() => {
+    if (!isReports || !waiting || !activeDate) return
+    const timer = window.setInterval(() => {
+      void loadReport(activeDate)
+      void loadReports()
+    }, REPORT_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [isReports, waiting, activeDate, loadReport, loadReports])
+
+  const generateReport = useCallback(
+    async (day: string) => {
+      setBusyDate(day)
+      setReportsError(null)
+      try {
+        await api.generateReport(day)
+        setActiveDate(day)
+        await Promise.all([loadReports(), loadReport(day)])
+      } catch (err) {
+        setReportsError(err instanceof Error ? err.message : String(err))
+      } finally {
+        setBusyDate(null)
+      }
+    },
+    [loadReports, loadReport],
+  )
+
+  const openEntryById = useCallback(async (entryId: number) => {
+    try {
+      const entry = await api.entry(entryId)
+      setPinned(entry)
+      setActiveId(entry.id)
+      setSelection({ type: 'feed', feedId: entry.feed_id })
+    } catch {
+      /* The entry was pruned or deleted since the report named it. */
+    }
+  }, [])
 
   // The collector runs on its own schedule, so poll for what it found. Also
   // refresh when the tab regains focus -- that is when a stale list is obvious.
@@ -120,6 +243,7 @@ export default function App() {
   // "unread only" is on would yank the row out from under the reader.
   const patch = useCallback((id: number, changes: Partial<Entry>) => {
     setEntries((prev) => prev.map((e) => (e.id === id ? { ...e, ...changes } : e)))
+    setPinned((prev) => (prev && prev.id === id ? { ...prev, ...changes } : prev))
   }, [])
 
   const markReadOnOpen = prefs.markReadOnOpen
@@ -176,9 +300,22 @@ export default function App() {
     await Promise.all([loadEntries(), loadFeeds()])
   }, [selection, loadEntries, loadFeeds])
 
+  const toggleCollapse = useCallback(
+    (folder: string) => {
+      const current = prefs.collapsedFolders
+      updatePref(
+        'collapsedFolders',
+        current.includes(folder) ? current.filter((f) => f !== folder) : [...current, folder],
+      )
+    },
+    [prefs.collapsedFolders, updatePref],
+  )
+
   // ---- keyboard ----------------------------------------------------------
   const activeIdRef = useRef(activeId)
   activeIdRef.current = activeId
+  const isReportsRef = useRef(isReports)
+  isReportsRef.current = isReports
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -188,6 +325,10 @@ export default function App() {
         return
       }
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return
+
+      // The reports view has no entry list, so the navigation keys would act on
+      // a list the user cannot see.
+      if (isReportsRef.current && !['?', 'Escape', ','].includes(ev.key)) return
 
       const list = entriesRef.current
       const idx = list.findIndex((e) => e.id === activeIdRef.current)
@@ -245,10 +386,15 @@ export default function App() {
     <div className="flex h-full text-[15px]">
       <Sidebar
         feeds={feeds}
+        folders={folders}
         selection={selection}
+        config={config}
+        collapsed={prefs.collapsedFolders}
+        onToggleCollapse={toggleCollapse}
         onSelect={(s) => {
           setSelection(s)
           setActiveId(null)
+          setPinned(null)
         }}
         onChanged={() => {
           void loadFeeds()
@@ -262,34 +408,58 @@ export default function App() {
         onOpenSettings={() => setShowSettings(true)}
       />
 
-      <EntryList
-        entries={entries}
-        feeds={feeds}
-        activeId={activeId}
-        loading={loading}
-        loadingMore={loadingMore}
-        hasMore={hasMore}
-        error={error}
-        unreadOnly={unreadOnly}
-        search={search}
-        onSearch={setSearch}
-        onToggleUnreadOnly={() => setUnreadOnly((v) => !v)}
-        onRefresh={() => void loadEntries()}
-        onMarkAllRead={markAllRead}
-        onOpen={open}
-        onToggleStar={toggleStar}
-        onLoadMore={loadMore}
-      />
+      {isReports ? (
+        <>
+          <ReportList
+            reports={reports}
+            activeDate={activeDate}
+            loading={reportsLoading}
+            error={reportsError}
+            busyDate={busyDate}
+            onSelect={setActiveDate}
+            onGenerate={generateReport}
+            onRefresh={() => void loadReports()}
+          />
+          <ReportView
+            report={activeReport}
+            loading={reportLoading}
+            busy={busyDate === activeReport?.date}
+            onRegenerate={generateReport}
+            onOpenEntry={openEntryById}
+          />
+        </>
+      ) : (
+        <>
+          <EntryList
+            entries={entries}
+            feeds={feeds}
+            activeId={activeId}
+            loading={loading}
+            loadingMore={loadingMore}
+            hasMore={hasMore}
+            error={error}
+            unreadOnly={unreadOnly}
+            search={search}
+            onSearch={setSearch}
+            onToggleUnreadOnly={() => setUnreadOnly((v) => !v)}
+            onRefresh={() => void loadEntries()}
+            onMarkAllRead={markAllRead}
+            onOpen={open}
+            onToggleStar={toggleStar}
+            onLoadMore={loadMore}
+          />
 
-      <Reader
-        entry={active}
-        config={config}
-        prefs={prefs}
-        onToggleRead={toggleRead}
-        onToggleStar={toggleStar}
-        onEnriched={patch}
-        onShowHelp={() => setShowHelp(true)}
-      />
+          <Reader
+            entry={active}
+            config={config}
+            prefs={prefs}
+            onToggleRead={toggleRead}
+            onToggleStar={toggleStar}
+            onEnriched={patch}
+            onShowHelp={() => setShowHelp(true)}
+          />
+        </>
+      )}
 
       {showHelp && <ShortcutHelp onClose={() => setShowHelp(false)} />}
       {showSettings && (
