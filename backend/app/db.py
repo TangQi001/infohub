@@ -69,6 +69,7 @@ def _add_missing_columns(conn) -> None:
 _WIDENED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("feeds", "kind", "VARCHAR(30)"),
     ("daily_reports", "status", "VARCHAR(20)"),
+    ("create_tasks", "status", "VARCHAR(20)"),
 )
 
 

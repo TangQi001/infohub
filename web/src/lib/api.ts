@@ -68,6 +68,8 @@ export interface Entry {
   is_starred: boolean
   pain_score: number | null
   pain: PainVerdict | null
+  /** Set on a PATCH that just starred the entry: the CreateHub task it queued. */
+  create_task?: { id: number; status: string } | null
 }
 
 export type ReportStatus = 'pending' | 'running' | 'ready' | 'failed'
@@ -120,6 +122,35 @@ export interface ClientConfig {
   pain_enabled: boolean
   pain_min_score: number
   mediacrawler_enabled: boolean
+}
+
+// ---------------------------------------------------------------- CreateHub --
+// The video queue. Tasks are created by starring an entry (material) or by a
+// daily report finishing (daily), and produced on the host by the CreateHub
+// runner -- the UI only lists, manually enqueues and reads status.
+
+export type CreateTaskKind = 'material' | 'daily'
+
+export type CreateTaskStatus = 'pending' | 'running' | 'ready' | 'failed'
+
+export interface CreateTask {
+  id: number
+  kind: CreateTaskKind
+  status: CreateTaskStatus
+  slug: string
+  title: string
+  source: string | null
+  url: string | null
+  entry_id: number | null
+  report_date: string | null
+  video_path: string | null
+  final_phase: string | null
+  duration_seconds: number | null
+  model: string | null
+  error: string | null
+  requested_at: string
+  started_at: string | null
+  finished_at: string | null
 }
 
 export type SettingKind = 'str' | 'int' | 'bool' | 'secret' | 'choice'
@@ -263,6 +294,26 @@ export const api = {
 
   saveSettings: (body: Record<string, unknown>) =>
     request<SettingField[]>('/settings', { method: 'PUT', body: JSON.stringify(body) }),
+
+  // ---- CreateHub ----------------------------------------------------------
+  createTasks: (kind?: CreateTaskKind) =>
+    request<CreateTask[]>(`/createhub/tasks${kind ? `?kind=${kind}` : ''}`),
+
+  enqueueCreate: (body: { entry_id?: number; report_date?: string }) =>
+    request<{ task: CreateTask; created: boolean }>('/createhub/tasks', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+
+  retryCreate: (id: number) =>
+    request<CreateTask>(`/createhub/tasks/${id}/retry`, { method: 'POST' }),
+
+  cancelCreate: (id: number) =>
+    request<void>(`/createhub/tasks/${id}`, { method: 'DELETE' }),
+
+  /** The produced mp4 is streamed by the API from the store; a plain link so
+   *  the browser's own player handles it (and "save as" comes for free). */
+  createVideoUrl: (id: number) => `${BASE}/createhub/tasks/${id}/video`,
 }
 
 export const KIND_LABEL: Record<FeedKind, string> = {

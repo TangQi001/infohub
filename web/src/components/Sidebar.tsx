@@ -1,23 +1,28 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, KIND_LABEL, type ClientConfig, type Feed, type FeedKind, type Folder } from '../lib/api'
 import FeedIcon from './FeedIcon'
-import type { Theme } from '../lib/prefs'
+import type { Mode, Theme } from '../lib/prefs'
 
 export type Selection =
   | { type: 'all' }
   | { type: 'starred' }
   | { type: 'report' }
   | { type: 'pain' }
+  | { type: 'create-material' }
+  | { type: 'create-daily' }
   | { type: 'kind'; kind: FeedKind }
   | { type: 'folder'; folder: string }
   | { type: 'feed'; feedId: number }
 
 interface Props {
+  mode: Mode
+  onToggleMode: () => void
   feeds: Feed[]
   folders: Folder[]
   selection: Selection
   config: ClientConfig | null
   collapsed: string[]
+  createCounts: { material: number; daily: number }
   onToggleCollapse: (folder: string) => void
   onSelect: (s: Selection) => void
   onChanged: () => void
@@ -47,8 +52,8 @@ function same(a: Selection, b: Selection): boolean {
 type Drag = { kind: 'feed'; id: number } | { kind: 'folder'; id: number }
 
 export default function Sidebar({
-  feeds, folders, selection, config, collapsed, onToggleCollapse,
-  onSelect, onChanged, telegramEnabled, theme, onCycleTheme, onOpenSettings,
+  mode, onToggleMode, feeds, folders, selection, config, collapsed, createCounts,
+  onToggleCollapse, onSelect, onChanged, telegramEnabled, theme, onCycleTheme, onOpenSettings,
 }: Props) {
   const [adding, setAdding] = useState(false)
   const [addingGroup, setAddingGroup] = useState(false)
@@ -207,16 +212,53 @@ export default function Sidebar({
   return (
     <aside className="flex w-64 shrink-0 flex-col border-r border-line bg-surface-alt/40">
       <div className="flex items-center justify-between px-4 py-3.5">
-        <span className="text-base font-semibold tracking-tight">InfoHub</span>
+        {/* The brand is the mode switch: one click moves between the reader
+            and the video workbench, and the choice persists per browser. */}
         <button
-          onClick={() => setAdding((v) => !v)}
-          className="rounded-md px-2 py-1 text-lg leading-none text-ink-soft hover:bg-surface-alt hover:text-ink"
-          title="添加订阅源"
+          onClick={onToggleMode}
+          className="text-base font-semibold tracking-tight transition-colors hover:text-accent"
+          title={mode === 'infohub' ? '切换到 CreateHub（视频生成）' : '切换回 InfoHub（阅读）'}
         >
-          +
+          {mode === 'infohub' ? 'InfoHub' : 'CreateHub'}
         </button>
+        {mode === 'infohub' && (
+          <button
+            onClick={() => setAdding((v) => !v)}
+            className="rounded-md px-2 py-1 text-lg leading-none text-ink-soft hover:bg-surface-alt hover:text-ink"
+            title="添加订阅源"
+          >
+            +
+          </button>
+        )}
       </div>
 
+      {mode === 'createhub' ? (
+        <nav className="flex-1 overflow-y-auto px-2 pb-4 text-sm">
+          <button
+            className={rowClass(same(selection, { type: 'create-material' }))}
+            onClick={() => onSelect({ type: 'create-material' })}
+            title="把收藏的文章做成视频"
+          >
+            <span>🎬</span>
+            <span className="flex-1">素材收藏</span>
+            {createCounts.material > 0 && <span className="text-xs text-ink-soft">{createCounts.material}</span>}
+          </button>
+          <button
+            className={rowClass(same(selection, { type: 'create-daily' }))}
+            onClick={() => onSelect({ type: 'create-daily' })}
+            title="把每日日报做成视频"
+          >
+            <span>📰</span>
+            <span className="flex-1">每日日报</span>
+            {createCounts.daily > 0 && <span className="text-xs text-ink-soft">{createCounts.daily}</span>}
+          </button>
+          <p className="mt-4 px-2 text-[11px] leading-relaxed text-ink-soft">
+            视频由服务器上的 agent 流水线在后台生成：阅读器里点 ★ 收藏的文章自动进素材队列，
+            日报生成完成后自动进日报队列。
+          </p>
+        </nav>
+      ) : (
+        <>
       {adding && (
         <AddFeed
           telegramEnabled={telegramEnabled}
@@ -440,6 +482,8 @@ export default function Sidebar({
           </p>
         )}
       </nav>
+      </>
+      )}
 
       <footer className="flex items-center gap-1 border-t border-line px-3 py-2">
         <button

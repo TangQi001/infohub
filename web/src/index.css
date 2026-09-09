@@ -11,6 +11,7 @@
   --color-surface-alt: var(--surface-alt);
   --color-line: var(--line);
   --color-accent: var(--accent);
+  --color-ok: var(--ok);
 }
 
 /* Light is the default and the whole palette is defined here. The dark blocks
@@ -22,6 +23,7 @@
   --surface-alt: oklch(0.968 0.003 260);
   --line: oklch(0.9 0.005 260);
   --accent: oklch(0.58 0.2 27);
+  --ok: oklch(0.55 0.13 155);
   color-scheme: light;
 }
 
@@ -35,6 +37,7 @@
     --surface-alt: oklch(0.22 0.009 260);
     --line: oklch(0.3 0.01 260);
     --accent: oklch(0.68 0.18 27);
+    --ok: oklch(0.75 0.13 155);
     color-scheme: dark;
   }
 }
@@ -47,6 +50,7 @@
   --surface-alt: oklch(0.22 0.009 260);
   --line: oklch(0.3 0.01 260);
   --accent: oklch(0.68 0.18 27);
+  --ok: oklch(0.75 0.13 155);
   color-scheme: dark;
 }
 

@@ -36,6 +36,10 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ${INFOHUB_STORE:-./store}/app:/data
+      # CreateHub finished videos, written on the host by ops/create_runner.py.
+      # Read-only: the API only streams them, nothing in a web-facing container
+      # should be able to modify produced assets.
+      - ${INFOHUB_STORE:-./store}/createhub:/data/createhub:ro
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
   worker:

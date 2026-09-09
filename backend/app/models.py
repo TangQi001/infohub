@@ -32,6 +32,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -237,3 +238,94 @@ class DailyReport(Base):
     # that day forever.
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class CreateTaskKind(str, enum.Enum):
+    """The two CreateHub modes.
+
+    material -- one starred entry turned into a video about that article/repo.
+    daily    -- one day's daily report turned into a "what happened today" video.
+    """
+
+    material = "material"
+    daily = "daily"
+
+
+class CreateTaskStatus(str, enum.Enum):
+    pending = "pending"
+    running = "running"
+    ready = "ready"
+    failed = "failed"
+
+
+class CreateTask(Base):
+    """One item in the CreateHub video queue.
+
+    Same split as DailyReport: the UI and API only ever enqueue and read --
+    containers cannot reach the agent -- and the host-side CreateHub runner
+    claims, drives Video Auto Runtime through a headless `pi` session, and
+    posts the result back through the API.
+
+    A task snapshot carries everything the prompt needs (title, source, url,
+    extra), so the runner is a dumb pipe: it renders a template and runs `pi`.
+    The entry it came from is referenced, not joined at read time everywhere,
+    because retention may prune the entry long after the video is done.
+    """
+
+    __tablename__ = "create_tasks"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+
+    kind: Mapped[CreateTaskKind] = mapped_column(
+        Enum(CreateTaskKind, native_enum=False), index=True
+    )
+    status: Mapped[CreateTaskStatus] = mapped_column(
+        Enum(CreateTaskStatus, native_enum=False), default=CreateTaskStatus.pending, index=True
+    )
+
+    # Exactly one of these is set, matching `kind`. Both are nullable in the
+    # schema (the entry may be pruned later; the report row may be re-made),
+    # with partial unique indexes below doing the real "one task per thing".
+    entry_id: Mapped[int | None] = mapped_column(
+        ForeignKey("entries.id", ondelete="SET NULL"), default=None
+    )
+    report_date: Mapped[date | None] = mapped_column(Date, default=None)
+
+    # Filesystem-safe project slug handed to the Video Auto Runtime; idempotent
+    # re-runs of the same task land in the same project directory.
+    slug: Mapped[str] = mapped_column(String(160), unique=True)
+
+    title: Mapped[str] = mapped_column(String(600), default="")
+    source: Mapped[str | None] = mapped_column(String(200), default=None)
+    url: Mapped[str | None] = mapped_column(String(2000), default=None)
+    # Summary / body snippet / report JSON -- the prompt's 补充信息 block.
+    extra: Mapped[str | None] = mapped_column(Text, default=None)
+
+    model: Mapped[str | None] = mapped_column(String(120), default=None)
+    # Absolute path of the finalized mp4 inside the InfoHub store.
+    video_path: Mapped[str | None] = mapped_column(String(500), default=None)
+    final_phase: Mapped[str | None] = mapped_column(String(60), default=None)
+    duration_seconds: Mapped[int | None] = mapped_column(Integer, default=None)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+    __table_args__ = (
+        # One video per starred entry, ever; re-starring re-queues the failed
+        # row instead of making a second one. Partial (not full) unique: NULL
+        # entry_ids (daily tasks) must not collide on NULL.
+        Index(
+            "uq_create_task_entry",
+            "entry_id",
+            unique=True,
+            postgresql_where=text("entry_id IS NOT NULL"),
+        ),
+        Index(
+            "uq_create_task_report_date",
+            "report_date",
+            unique=True,
+            postgresql_where=text("report_date IS NOT NULL"),
+        ),
+    )

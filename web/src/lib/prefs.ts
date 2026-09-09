@@ -2,7 +2,11 @@ import { useCallback, useEffect, useState } from 'react'
 
 export type Theme = 'light' | 'dark' | 'system'
 
+/** Top-level app mode. InfoHub is the reader; CreateHub is the video queue. */
+export type Mode = 'infohub' | 'createhub'
+
 export interface Prefs {
+  mode: Mode
   theme: Theme
   /** Mark an article read as soon as it is opened. */
   markReadOnOpen: boolean
@@ -19,6 +23,7 @@ export interface Prefs {
 }
 
 export const DEFAULT_PREFS: Prefs = {
+  mode: 'infohub',
   theme: 'light',
   markReadOnOpen: true,
   autoTranslate: false,

@@ -1,20 +1,33 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import date, datetime, timezone
+from pathlib import Path
 from email.utils import format_datetime
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import DailyReport, Entry, Feed, FeedKind, Folder, ReportStatus
-from ..services import report_pdf, reports, runtime_settings
+from ..models import (
+    CreateTask,
+    CreateTaskKind,
+    CreateTaskStatus,
+    DailyReport,
+    Entry,
+    Feed,
+    FeedKind,
+    Folder,
+    ReportStatus,
+)
+from ..services import createhub, report_pdf, reports, runtime_settings
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
 
@@ -85,6 +98,9 @@ class EntryOut(BaseModel):
     is_starred: bool
     pain_score: int | None = None
     pain: dict | None = None
+    # Set when this PATCH just queued the entry as CreateHub material, so the
+    # UI can confirm the star did something without a second round trip.
+    create_task: dict | None = None
 
 
 def _entry_out(entry: Entry, feed: Feed) -> EntryOut:
@@ -341,10 +357,21 @@ def update_entry(entry_id: int, payload: MarkPayload, db: Session = Depends(get_
         raise HTTPException(404, "no such entry")
     if payload.is_read is not None:
         entry.is_read = payload.is_read
+    created_task: CreateTask | None = None
     if payload.is_starred is not None:
+        was_starred = entry.is_starred
         entry.is_starred = payload.is_starred
+        # Starring is how an entry becomes CreateHub source material: the
+        # enqueue happens on the False -> True edge only, so re-starring,
+        # unstarring and restarring never duplicate queue rows. A failed task
+        # is re-queued in place by the service.
+        if payload.is_starred and not was_starred:
+            created_task, _ = createhub.enqueue_material(db, entry)
     db.commit()
-    return _entry_out(entry, db.get(Feed, entry.feed_id))
+    out = _entry_out(entry, db.get(Feed, entry.feed_id))
+    if created_task is not None:
+        out.create_task = {"id": created_task.id, "status": created_task.status.value}
+    return out
 
 
 class MarkAllPayload(BaseModel):
@@ -581,6 +608,9 @@ class ReportOut(BaseModel):
     error: str | None
     generated_at: datetime | None
     payload: dict | None = None
+    # True when storing this result also queued (or re-queued) the day's
+    # CreateHub video. Purely informational, for the UI's toast.
+    create_task_created: bool | None = None
 
 
 def _report_out(report: DailyReport, *, full: bool) -> ReportOut:
@@ -748,8 +778,219 @@ def submit_report(day: date, body: ReportResult, db: Session = Depends(get_db)) 
     report.error = None
     report.generated_at = datetime.now(timezone.utc)
     db.commit()
+
+    # The report is final content now, which is exactly CreateHub's daily-mode
+    # trigger: a ready day queues its own video (idempotent -- re-generating a
+    # day reuses the same task, and a failed one is re-queued in place).
+    _, task_created = createhub.enqueue_daily(db, day)
+    db.commit()
     db.refresh(report)
-    return _report_out(report, full=True)
+    out = _report_out(report, full=True)
+    out.create_task_created = task_created
+    return out
+
+
+# ------------------------------------------------------------------ createhub
+# The video queue behind CreateHub. Same shape as the reports section on
+# purpose: one public list/enqueue face for the UI, plus a claim/result pair
+# that belongs to the host-side runner.
+class CreateTaskOut(BaseModel):
+    id: int
+    kind: CreateTaskKind
+    status: CreateTaskStatus
+    slug: str
+    title: str
+    source: str | None
+    url: str | None
+    entry_id: int | None
+    report_date: date | None
+    video_path: str | None
+    final_phase: str | None
+    duration_seconds: int | None
+    model: str | None
+    error: str | None
+    requested_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+
+
+def _task_out(task: CreateTask) -> CreateTaskOut:
+    return CreateTaskOut(
+        id=task.id, kind=task.kind, status=task.status, slug=task.slug,
+        title=task.title, source=task.source, url=task.url,
+        entry_id=task.entry_id, report_date=task.report_date,
+        video_path=task.video_path, final_phase=task.final_phase,
+        duration_seconds=task.duration_seconds, model=task.model, error=task.error,
+        requested_at=task.requested_at, started_at=task.started_at,
+        finished_at=task.finished_at,
+    )
+
+
+@router.get("/createhub/tasks", response_model=list[CreateTaskOut])
+def list_create_tasks(
+    db: Session = Depends(get_db),
+    kind: CreateTaskKind | None = None,
+    status: CreateTaskStatus | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+) -> list[CreateTaskOut]:
+    stmt = select(CreateTask).order_by(CreateTask.id.desc()).limit(limit)
+    if kind is not None:
+        stmt = stmt.where(CreateTask.kind == kind)
+    if status is not None:
+        stmt = stmt.where(CreateTask.status == status)
+    return [_task_out(t) for t in db.execute(stmt).scalars()]
+
+
+@router.get("/createhub/tasks/jobs/next")
+def claim_create_job(
+    db: Session = Depends(get_db),
+    claim_timeout: int = Query(default=createhub.DEFAULT_CLAIM_TIMEOUT, ge=60),
+    daily_limit: int | None = Query(default=None, ge=0),
+    today: date | None = None,
+) -> dict[str, object]:
+    """Hand the host-side runner one video task to produce, or nothing.
+
+    Declared before the parameterised task routes below (FastAPI matches in
+    declaration order) so "jobs" is never read as a task id. `daily_limit` and
+    `today` come from the runner, which owns the local calendar: capping
+    happens at claim time so a capped daily stays pending instead of being
+    claimed and then abandoned in `running`.
+    """
+    task = createhub.claim_next(
+        db, claim_timeout=claim_timeout, daily_limit=daily_limit, today=today
+    )
+    db.commit()
+    if task is None:
+        return {"job": None}
+    return {
+        "job": {
+            "id": task.id,
+            "kind": task.kind.value,
+            "slug": task.slug,
+            "title": task.title,
+            "source": task.source,
+            "url": task.url,
+            "extra": task.extra,
+            "report_date": task.report_date.isoformat() if task.report_date else None,
+            "entry_id": task.entry_id,
+        }
+    }
+
+
+class CreateTaskIn(BaseModel):
+    """Manual enqueue: one of the two fields, matching the kind to queue."""
+
+    entry_id: int | None = None
+    report_date: date | None = None
+
+
+@router.post("/createhub/tasks", status_code=201)
+def enqueue_create_task(payload: CreateTaskIn, db: Session = Depends(get_db)) -> dict[str, object]:
+    if (payload.entry_id is None) == (payload.report_date is None):
+        raise HTTPException(400, "entry_id 和 report_date 恰好给一个")
+
+    if payload.entry_id is not None:
+        entry = db.get(Entry, payload.entry_id)
+        if not entry:
+            raise HTTPException(404, "没有这条内容")
+        task, created = createhub.enqueue_material(db, entry)
+    else:
+        assert payload.report_date is not None
+        report = db.execute(
+            select(DailyReport).where(DailyReport.report_date == payload.report_date)
+        ).scalar_one_or_none()
+        if report is None:
+            raise HTTPException(404, "这一天还没有日报")
+        if report.status is not ReportStatus.ready:
+            raise HTTPException(409, "这一天的日报还没生成好，不能进视频队列")
+        task, created = createhub.enqueue_daily(db, payload.report_date)
+
+    db.commit()
+    return {"task": _task_out(task).model_dump(mode="json"), "created": created}
+
+
+@router.post("/createhub/tasks/{task_id}/retry", response_model=CreateTaskOut)
+def retry_create_task(task_id: int, db: Session = Depends(get_db)) -> CreateTaskOut:
+    task = db.get(CreateTask, task_id)
+    if not task:
+        raise HTTPException(404, "没有这个任务")
+    if task.status is not CreateTaskStatus.failed:
+        raise HTTPException(409, "只有失败的任务可以重试")
+    task.status = CreateTaskStatus.pending
+    task.error = None
+    task.requested_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(task)
+    return _task_out(task)
+
+
+@router.delete("/createhub/tasks/{task_id}", status_code=204)
+def cancel_create_task(task_id: int, db: Session = Depends(get_db)) -> Response:
+    """Remove a queued task. Running/ready tasks are left alone: the runner may
+    be mid-flight on the former, and the latter holds the produced video."""
+    task = db.get(CreateTask, task_id)
+    if not task:
+        raise HTTPException(404, "没有这个任务")
+    if task.status is not CreateTaskStatus.pending:
+        raise HTTPException(409, "只在排队中的任务可以移除")
+    db.delete(task)
+    db.commit()
+    return Response(status_code=204)
+
+
+class CreateTaskResult(BaseModel):
+    video_path: str | None = None
+    final_phase: str | None = None
+    duration_seconds: int | None = None
+    model: str | None = None
+    error: str | None = None
+
+
+@router.post("/createhub/tasks/{task_id}/result", response_model=CreateTaskOut)
+def submit_create_task_result(
+    task_id: int, body: CreateTaskResult, db: Session = Depends(get_db)
+) -> CreateTaskOut:
+    task = db.get(CreateTask, task_id)
+    if not task:
+        raise HTTPException(404, "没有这个任务")
+
+    if body.error or not body.video_path:
+        task.status = CreateTaskStatus.failed
+        task.error = (body.error or "runner 没有返回成片路径")[:4000]
+    else:
+        task.status = CreateTaskStatus.ready
+        task.video_path = body.video_path[:500]
+        task.final_phase = (body.final_phase or "FINALIZED")[:60]
+        task.duration_seconds = body.duration_seconds
+        task.model = (body.model or "")[:120] or None
+        task.error = None
+    task.finished_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(task)
+    return _task_out(task)
+
+
+@router.get("/createhub/tasks/{task_id}/video")
+def stream_create_video(task_id: int, db: Session = Depends(get_db)) -> FileResponse:
+    """Stream the produced mp4 from the store.
+
+    The runner writes videos on the host under $INFOHUB_STORE/createhub/<slug>/;
+    the API container mounts that directory read-only at /data/createhub. The
+    slug comes from the task row, never from the request, and is validated
+    again here -- no client-controlled string gets near the filesystem.
+    """
+    task = db.get(CreateTask, task_id)
+    if not task:
+        raise HTTPException(404, "没有这个任务")
+    if task.status is not CreateTaskStatus.ready or not task.video_path:
+        raise HTTPException(409, "成片还没生成好")
+    slug = task.slug
+    if not re.fullmatch(r"[a-z0-9-]+", slug):
+        raise HTTPException(409, "任务 slug 不合法")
+    path = Path(settings.data_dir) / "createhub" / slug / f"{slug}.mp4"
+    if not path.is_file():
+        raise HTTPException(503, "成片还没同步进服务容器（检查 compose 里的只读挂载）")
+    return FileResponse(path, media_type="video/mp4")
 
 
 # -------------------------------------------------------------------- settings

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   api,
   type ClientConfig,
+  type CreateTask,
   type Entry,
   type EntryQuery,
   type Feed,
@@ -13,6 +14,7 @@ import EntryList from './components/EntryList'
 import Reader from './components/Reader'
 import ReportList from './components/ReportList'
 import ReportView from './components/ReportView'
+import CreateHub from './components/CreateHub'
 import ShortcutHelp from './components/ShortcutHelp'
 import Settings from './components/Settings'
 import { usePrefs } from './lib/prefs'
@@ -50,10 +52,18 @@ export default function App() {
   const [reportLoading, setReportLoading] = useState(false)
   const [busyDate, setBusyDate] = useState<string | null>(null)
 
+  const [createTasks, setCreateTasks] = useState<CreateTask[]>([])
+  const [createLoading, setCreateLoading] = useState(false)
+  const [createError, setCreateError] = useState<string | null>(null)
+  const [toast, setToast] = useState<string | null>(null)
+
   const { prefs, update: updatePref } = usePrefs()
 
   const isReports = selection.type === 'report'
   const isPain = selection.type === 'pain'
+  const isCreate = selection.type === 'create-material' || selection.type === 'create-daily'
+  const createMode: 'material' | 'daily' =
+    selection.type === 'create-daily' ? 'daily' : 'material'
 
   const active = useMemo(() => {
     const found = entries.find((e) => e.id === activeId)
@@ -88,7 +98,7 @@ export default function App() {
   }, [selection, unreadOnly, search, config])
 
   const loadEntries = useCallback(async () => {
-    if (isReports) return
+    if (isReports || isCreate) return
     setLoading(true)
     setError(null)
     try {
@@ -101,14 +111,14 @@ export default function App() {
     } finally {
       setLoading(false)
     }
-  }, [query, isReports])
+  }, [query, isReports, isCreate])
 
   const entriesRef = useRef(entries)
   entriesRef.current = entries
 
   const loadMore = useCallback(async () => {
     const current = entriesRef.current
-    if (loadingMore || !hasMore || current.length === 0 || isReports) return
+    if (loadingMore || !hasMore || current.length === 0 || isReports || isCreate) return
     setLoadingMore(true)
     try {
       const last = current[current.length - 1]
@@ -129,7 +139,7 @@ export default function App() {
     } finally {
       setLoadingMore(false)
     }
-  }, [query, hasMore, loadingMore, isReports, isPain])
+  }, [query, hasMore, loadingMore, isReports, isPain, isCreate])
 
   useEffect(() => {
     void loadFeeds()
@@ -214,6 +224,48 @@ export default function App() {
     }
   }, [])
 
+  // ---- CreateHub ----------------------------------------------------------
+  const loadCreateTasks = useCallback(async () => {
+    setCreateLoading(true)
+    setCreateError(null)
+    try {
+      setCreateTasks(await api.createTasks())
+    } catch (err) {
+      setCreateError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setCreateLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (isCreate) void loadCreateTasks()
+  }, [isCreate, loadCreateTasks])
+
+  // Poll while anything is queued or producing -- a video takes the runner
+  // half an hour to two hours, and the list is how the user watches it happen.
+  const creating = createTasks.some(
+    (t) => t.status === 'pending' || t.status === 'running',
+  )
+  useEffect(() => {
+    if (!isCreate || !creating) return
+    const timer = window.setInterval(() => void loadCreateTasks(), REPORT_POLL_MS)
+    return () => window.clearInterval(timer)
+  }, [isCreate, creating, loadCreateTasks])
+
+  const toggleMode = useCallback(() => {
+    const next = prefs.mode === 'infohub' ? 'createhub' : 'infohub'
+    updatePref('mode', next)
+    // Land on something meaningful instead of whatever the other mode had open.
+    setSelection(next === 'createhub' ? { type: 'create-material' } : { type: 'all' })
+    setActiveId(null)
+    setPinned(null)
+  }, [prefs.mode, updatePref])
+
+  const showToast = useCallback((msg: string) => {
+    setToast(msg)
+    window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 5000)
+  }, [])
+
   // The collector runs on its own schedule, so poll for what it found. Also
   // refresh when the tab regains focus -- that is when a stale list is obvious.
   useEffect(() => {
@@ -281,12 +333,17 @@ export default function App() {
       const next = !entry.is_starred
       patch(entry.id, { is_starred: next })
       try {
-        await api.update(entry.id, { is_starred: next })
+        const updated = await api.update(entry.id, { is_starred: next })
+        // The server enqueues CreateHub material on this edge; surface it so
+        // the star visibly did something beyond turning gold.
+        if (updated.create_task) {
+          showToast('已收藏，并加入 CreateHub 视频生成队列 🎬')
+        }
       } catch {
         patch(entry.id, { is_starred: !next })
       }
     },
-    [patch],
+    [patch, showToast],
   )
 
   const markAllRead = useCallback(async () => {
@@ -316,6 +373,8 @@ export default function App() {
   activeIdRef.current = activeId
   const isReportsRef = useRef(isReports)
   isReportsRef.current = isReports
+  const isCreateRef = useRef(isCreate)
+  isCreateRef.current = isCreate
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -326,9 +385,10 @@ export default function App() {
       }
       if (ev.metaKey || ev.ctrlKey || ev.altKey) return
 
-      // The reports view has no entry list, so the navigation keys would act on
-      // a list the user cannot see.
-      if (isReportsRef.current && !['?', 'Escape', ','].includes(ev.key)) return
+      // The reports and CreateHub views have no entry list, so the navigation
+      // keys would act on a list the user cannot see.
+      const noList = isReportsRef.current || isCreateRef.current
+      if (noList && !['?', 'Escape', ','].includes(ev.key)) return
 
       const list = entriesRef.current
       const idx = list.findIndex((e) => e.id === activeIdRef.current)
@@ -382,14 +442,25 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, toggleRead, toggleStar, loadEntries, loadFeeds, loadMore])
 
+  const createCounts = useMemo(
+    () => ({
+      material: createTasks.filter((t) => t.kind === 'material' && t.status !== 'failed').length,
+      daily: createTasks.filter((t) => t.kind === 'daily' && t.status !== 'failed').length,
+    }),
+    [createTasks],
+  )
+
   return (
     <div className="flex h-full text-[15px]">
       <Sidebar
+        mode={prefs.mode}
+        onToggleMode={toggleMode}
         feeds={feeds}
         folders={folders}
         selection={selection}
         config={config}
         collapsed={prefs.collapsedFolders}
+        createCounts={createCounts}
         onToggleCollapse={toggleCollapse}
         onSelect={(s) => {
           setSelection(s)
@@ -408,7 +479,18 @@ export default function App() {
         onOpenSettings={() => setShowSettings(true)}
       />
 
-      {isReports ? (
+      {isCreate ? (
+        <CreateHub
+          mode={createMode}
+          tasks={createTasks.filter((t) =>
+            createMode === 'daily' ? t.kind === 'daily' : t.kind === 'material',
+          )}
+          loading={createLoading}
+          error={createError}
+          onChanged={() => void loadCreateTasks()}
+          onOpenEntry={openEntryById}
+        />
+      ) : isReports ? (
         <>
           <ReportList
             reports={reports}
@@ -470,6 +552,11 @@ export default function App() {
           // Server-side changes can flip which buttons the reader shows.
           onSaved={() => void api.config().then(setConfig).catch(() => undefined)}
         />
+      )}
+      {toast && (
+        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-accent px-4 py-2 text-sm text-white shadow-lg">
+          {toast}
+        </div>
       )}
     </div>
   )
