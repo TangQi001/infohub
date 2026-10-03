@@ -148,7 +148,7 @@ export interface Preset {
 // from the illustrated tutorial library (tutorial), and produced on the host by
 // the CreateHub runner -- the UI only lists, manually enqueues and reads status.
 
-export type CreateTaskKind = 'material' | 'daily' | 'tutorial'
+export type CreateTaskKind = 'material' | 'daily' | 'tutorial' | 'upload'
 
 export type CreateTaskStatus = 'pending' | 'running' | 'ready' | 'failed'
 
@@ -197,6 +197,96 @@ export interface TutorialLibrary {
   count: number
   remaining: number
   items: TutorialItem[]
+}
+
+// ---- CreateHub 工作台 ------------------------------------------------------
+
+export interface WorkbenchLibrary {
+  updated_at: string | null
+  count: number
+  remaining: number
+  items: (TutorialItem & { has_preview: boolean })[]
+  web: {
+    collected: number
+    skipped: number
+    recent: { url: string; title: string; at: string | null; skipped: string | null; dir: string | null }[]
+  }
+}
+
+export interface LibraryUnit {
+  key: string
+  title: string
+  source: string
+  url: string | null
+  /** 图片写成 library://<相对素材库的路径>。 */
+  markdown: string
+  images: string[]
+}
+
+export interface UploadPack {
+  id: string
+  title: string
+  note: string
+  created_at: string | null
+  files: { name: string; size: number }[]
+  task: { id: number; status: CreateTaskStatus; error: string | null } | null
+}
+
+export type FactoryStage = '1-稿件' | '2-出片中' | '3-待确认' | '4-待发布' | '5-已发布'
+
+export interface FactoryItem {
+  stage: FactoryStage
+  slug: string
+  title: string
+  status: string
+  kind: string
+  engine: string
+  source: string
+  url: string
+  created: string
+  video: string | null
+  failed_log: boolean
+  mtime: string
+  actions: string[]
+  editable: boolean
+  pending_op?: string | null
+}
+
+export interface FactoryItemFull extends FactoryItem {
+  text: string
+  files: string[]
+  failed_tail?: string
+}
+
+export interface FactoryBoard {
+  mounted: boolean
+  stages: { stage: FactoryStage; total: number; items: FactoryItem[] }[]
+  state_machine: { state: ModuleState | null; text: string | null } | null
+}
+
+export interface OpsRequest {
+  id: number
+  action: string
+  label: string
+  payload: Record<string, unknown>
+  status: 'pending' | 'running' | 'done' | 'failed'
+  result: string | null
+  created_at: string
+  started_at: string | null
+  finished_at: string | null
+}
+
+export interface EngineInfo {
+  engine: 'legacy' | 'beatreel'
+  template: string
+  aspect: '' | '9:16' | '16:9'
+  beatreel: {
+    checked_at: string
+    error?: string
+    health?: { ok: boolean; version: string }
+    templates?: { id: string; name: string; tagline: string; category: string; aspect: string }[]
+    jobs?: { id: string; state: string; title?: string; topic?: string; template?: string; createdAt?: number; endedAt?: number }[]
+  } | null
 }
 
 export type SettingKind = 'str' | 'int' | 'bool' | 'secret' | 'choice'
@@ -391,6 +481,66 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(reportDate ? { report_date: reportDate } : {}),
     }),
+
+  // ---- CreateHub 工作台 ------------------------------------------------------
+  library: () => request<WorkbenchLibrary>('/workbench/library'),
+  libraryUnit: (key: string) => request<LibraryUnit>(`/workbench/library/unit/${key}`),
+  /** 预览里的图片写成 library://相对路径，换成 API 上的地址。 */
+  libraryFileUrl: (rel: string) => `${BASE}/workbench/library/file?path=${encodeURIComponent(rel)}`,
+
+  uploads: () => request<UploadPack[]>('/workbench/uploads'),
+  createUpload: (body: { title: string; note: string }) =>
+    request<UploadPack>('/workbench/uploads', { method: 'POST', body: JSON.stringify(body) }),
+  updateUpload: (id: string, body: { title: string; note: string }) =>
+    request<UploadPack>(`/workbench/uploads/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  /** 文件本身就是请求体（后端不走 multipart）。 */
+  putUploadFile: async (id: string, file: File): Promise<{ name: string; size: number }> => {
+    const res = await fetch(`${BASE}/workbench/uploads/${id}/files/${encodeURIComponent(file.name)}`, {
+      method: 'PUT',
+      body: file,
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail ?? detail
+      } catch {
+        /* no JSON body */
+      }
+      throw new Error(`${file.name}：${detail}`)
+    }
+    return res.json()
+  },
+  uploadFileUrl: (id: string, name: string) => `${BASE}/workbench/uploads/${id}/files/${encodeURIComponent(name)}`,
+  deleteUploadFile: (id: string, name: string) =>
+    request<void>(`/workbench/uploads/${id}/files/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  deleteUpload: (id: string) => request<void>(`/workbench/uploads/${id}`, { method: 'DELETE' }),
+  uploadToVideo: (id: string) =>
+    request<{ task_id: number; status: CreateTaskStatus; created: boolean }>(`/workbench/uploads/${id}/video`, {
+      method: 'POST',
+    }),
+
+  factory: () => request<FactoryBoard>('/workbench/factory'),
+  factoryItem: (stage: string, slug: string) =>
+    request<FactoryItemFull>(`/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}`),
+  factoryVideoUrl: (stage: string, slug: string) =>
+    `${BASE}/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/video`,
+  factoryFileUrl: (stage: string, slug: string, rel: string) =>
+    `${BASE}/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/file?path=${encodeURIComponent(rel)}`,
+  factorySetStatus: (stage: string, slug: string, status: string) =>
+    request<OpsRequest>(`/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/status`, {
+      method: 'POST',
+      body: JSON.stringify({ status }),
+    }),
+  factorySetText: (stage: string, slug: string, text: string) =>
+    request<OpsRequest>(`/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/text`, {
+      method: 'PUT',
+      body: JSON.stringify({ text }),
+    }),
+
+  ops: () => request<OpsRequest[]>('/workbench/ops'),
+  runOps: (action: 'library_refresh' | 'web_tutorials' | 'beatreel_status') =>
+    request<OpsRequest>('/workbench/ops', { method: 'POST', body: JSON.stringify({ action }) }),
+  engine: () => request<EngineInfo>('/workbench/engine'),
 
   // ---- 首页 -----------------------------------------------------------------
   home: () => request<HomeStats>('/home'),

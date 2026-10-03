@@ -4,6 +4,7 @@ import FeedIcon from './FeedIcon'
 import { useContextMenu } from './ContextMenu'
 import { feedMenuItems, groupMenuItems } from '../lib/menus'
 import type { Mode, Theme } from '../lib/prefs'
+import type { WorkbenchPage } from './Workbench'
 
 export type Selection =
   | { type: 'home' }
@@ -14,6 +15,8 @@ export type Selection =
   | { type: 'create-material' }
   | { type: 'create-daily' }
   | { type: 'create-tutorial' }
+  /** CreateHub 工作台（2026-10-03）：上传素材、素材库、稿件台、出片引擎。 */
+  | { type: 'workbench'; page: WorkbenchPage }
   /** 设置中心；module 指定打开哪个模块（渠道与分组、信息采集……）。 */
   | { type: 'create-settings'; module?: string }
   | { type: 'pipeline' }
@@ -67,6 +70,7 @@ function same(a: Selection, b: Selection): boolean {
   if (a.type === 'feed' && b.type === 'feed') return a.feedId === b.feedId
   if (a.type === 'folder' && b.type === 'folder') return a.folder === b.folder
   if (a.type === 'kind' && b.type === 'kind') return a.kind === b.kind
+  if (a.type === 'workbench' && b.type === 'workbench') return a.page === b.page
   return true
 }
 
@@ -305,6 +309,26 @@ export default function Sidebar({
             <span className="flex-1">教程视频</span>
             {createCounts.tutorial > 0 && <span className="text-xs text-ink-soft">{createCounts.tutorial}</span>}
           </button>
+          <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">工作台</p>
+          {(
+            [
+              ['uploads', '📥', '上传素材', '把自己的图文素材传上来做成视频'],
+              ['library', '📚', '素材库', '教程素材：蓝皮书、社区案例、网络教程，可预览、可排片、可现在就搜一轮'],
+              ['factory', '🗂️', '稿件台', '内容工厂五个阶段：出片、看片、通过都在这里点'],
+              ['engine', '🛠️', '出片引擎', '老引擎和 beatreel 二选一，选模板'],
+            ] as const
+          ).map(([page, icon, label, hint]) => (
+            <button
+              key={page}
+              className={rowClass(same(selection, { type: 'workbench', page }))}
+              onClick={() => onSelect({ type: 'workbench', page })}
+              title={hint}
+            >
+              <span>{icon}</span>
+              <span className="flex-1">{label}</span>
+            </button>
+          ))}
+          <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">设置与总览</p>
           <button
             className={rowClass(same(selection, { type: 'create-settings' }))}
             onClick={() => onSelect({ type: 'create-settings', module: 'video' })}

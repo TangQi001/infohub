@@ -19,6 +19,7 @@ import ReportView from './components/ReportView'
 import CreateHub from './components/CreateHub'
 import SystemOverview from './components/SystemOverview'
 import PipelineMap from './components/PipelineMap'
+import Workbench from './components/Workbench'
 import ShortcutHelp from './components/ShortcutHelp'
 import Home from './components/Home'
 import SettingsCenter from './components/SettingsCenter'
@@ -76,12 +77,14 @@ export default function App() {
   const isCreateSettings = selection.type === 'create-settings'
   const isSystem = selection.type === 'system'
   const isPipeline = selection.type === 'pipeline'
+  const isWorkbench = selection.type === 'workbench'
   const isCreate =
     selection.type === 'create-material' ||
     selection.type === 'create-daily' ||
     selection.type === 'create-tutorial' ||
     isCreateSettings ||
     isPipeline ||
+    isWorkbench ||
     isSystem
   const createMode: 'material' | 'daily' | 'tutorial' =
     selection.type === 'create-daily' ? 'daily' : selection.type === 'create-tutorial' ? 'tutorial' : 'material'
@@ -565,6 +568,8 @@ export default function App() {
         <SystemOverview />
       ) : isPipeline ? (
         <PipelineMap />
+      ) : selection.type === 'workbench' ? (
+        <Workbench page={selection.page} onQueued={() => void loadCreateTasks()} />
       ) : isCreateSettings ? (
         <SettingsCenter
           initialModule={selection.type === 'create-settings' ? selection.module : undefined}

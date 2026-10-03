@@ -469,7 +469,8 @@ def factory(db: Session = Depends(get_db), limit: int = Query(default=60, ge=1, 
     timer = None
     for m in (system.get("modules") or []) if isinstance(system, dict) else []:
         if m.get("id") == "content-factory":
-            timer = {"state": m.get("state"), "text": m.get("text")}
+            st = m.get("status") or {}
+            timer = {"state": st.get("state"), "text": st.get("text")}
     return {"mounted": FACTORY.is_dir(), "stages": stages, "state_machine": timer}
 
 
