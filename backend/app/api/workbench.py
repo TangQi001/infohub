@@ -31,6 +31,7 @@ from ..config import settings
 from ..db import get_db
 from ..models import CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
 from ..services import createhub, runtime_settings
+from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 
 router = APIRouter(prefix="/workbench")
 
@@ -40,20 +41,7 @@ LIBRARY = DATA / "library"
 UPLOADS = DATA / "uploads"
 STATUS = DATA / "createhub" / "_status"
 
-# 「文件」页的根目录。容器里全是挂载点：uploads 可写，其余只读（同步树那个必须只读——
-# Syncthing 双向同步，容器里一个误写会传回 Windows，见 AGENTS.md §2.8）。
-# 宿主机上的同一张表在 pipeline/paths.mjs 的 FILE_ROOTS，出片时 beatreel 引擎按它读原文件。
-FILE_ROOTS: dict[str, tuple[str, Path, str]] = {
-    "uploads": ("我的素材包", UPLOADS, "网页上传的素材包，一包一个文件夹。"),
-    "library": ("教程素材库", LIBRARY, "机器维护的教程素材：WorkBuddyGuide 上游检出、每天搜来的网络教程。"),
-    "factory": ("稿件（内容工厂）", FACTORY, "写好的稿子和出好的片子，按 1-稿件 … 5-已发布 分阶段。"),
-    "wb": ("WorkBuddy 教程（同步树）", DATA / "wb-docs",
-           "Transfer_home/WorkBuddy教程：官方资料库、2026年09月01日 那 32 篇教程稿、外界教程。"),
-    "tuoken": ("tuoken 教程稿与成片", DATA / "tuoken",
-               "老引擎的内容目录：教程/ 是看板上的教程稿，成片/ 是出好的片子（很大，按需点开）。"),
-}
-# 列目录时不显示的：同步标记、版本库、依赖目录。
-FILE_SKIP = {"node_modules", "__pycache__"}
+# 「文件」页的根目录在 services/file_roots.py（worker 的管线也要读同一张表）。
 TEXT_EXTS = {".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".csv", ".log", ".html"}
 
 STAGES = ("1-稿件", "2-出片中", "3-待确认", "4-待发布", "5-已发布")
@@ -68,6 +56,7 @@ OPS_ACTIONS = {
     "beatreel_status": "刷新出片引擎状态和模板",
     "beatreel_config": "改 beatreel 用的模型",
     "beatreel_models": "列 beatreel 可选的模型",
+    "unit_set": "开关定时器",
     "factory_status": "改稿件状态",
     "factory_write": "保存稿件正文",
 }
@@ -754,3 +743,23 @@ def file_to_video(body: FileVideoIn, db: Session = Depends(get_db)) -> dict:
     )
     db.commit()
     return {"task": {"id": task.id, "status": task.status.value, "slug": task.slug}, "created": created}
+
+
+# ------------------------------------------------------------------ 定时器开关
+# 产线流程图上的「出片总开关」和各个定时器模块的开关。容器管不了宿主机的 systemd，
+# 记一条请求让工作台助手去 enable --now / disable --now（开机也跟着这个状态）。
+# 这里只验名字的样子；真正的白名单在 ops_runner：只认 modules.json 里登记过的 .timer。
+
+
+class UnitIn(BaseModel):
+    unit: str = Field(min_length=3, max_length=80)
+    on: bool
+
+
+@router.post("/units", status_code=202)
+def set_unit(body: UnitIn, db: Session = Depends(get_db)) -> dict:
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.timer", body.unit):
+        raise HTTPException(400, "只能开关定时器")
+    r = _queue_ops(db, "unit_set", {"unit": body.unit, "on": body.on})
+    db.commit()
+    return _ops_out(r)

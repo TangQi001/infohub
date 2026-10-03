@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import {
   api,
+  waitOps,
   type ModuleState,
   type SettingField,
   type SystemEdge,
@@ -152,13 +153,31 @@ export default function PipelineMap() {
 
   const layout = useMemo(() => {
     const pos = new Map<string, { x: number; y: number }>()
-    const bands: { id: string; name: string; desc: string; top: number; height: number }[] = []
+    const bands: {
+      id: string
+      name: string
+      desc: string
+      top: number
+      height: number
+      sw?: string
+      unit?: string
+      mods: string[]
+    }[] = []
     const cols = Math.max(1, ...lanes.map((l) => l.mods.length))
     const width = PAD * 2 + cols * (NODE_W + GAP_X) - GAP_X
     let y = PAD
     for (const lane of lanes) {
       const height = LANE_HEAD + NODE_H + LANE_PAD
-      bands.push({ id: lane.id, name: lane.name, desc: lane.desc, top: y, height })
+      bands.push({
+        id: lane.id,
+        name: lane.name,
+        desc: lane.desc,
+        top: y,
+        height,
+        sw: lane.switch,
+        unit: lane.switch_unit,
+        mods: lane.mods.map((m) => m.id),
+      })
       lane.mods.forEach((m, i) => pos.set(m.id, { x: PAD + i * (NODE_W + GAP_X), y: y + LANE_HEAD }))
       y += height + GAP_Y
     }
@@ -403,6 +422,59 @@ export default function PipelineMap() {
     }
   }
 
+  // ------------------------------------------------------------------ 定时器开关
+  const timerOf = useCallback(
+    (unit: string) => {
+      for (const m of data?.modules ?? []) {
+        const t = m.timers?.find((x) => x.unit === unit)
+        if (t) return t
+      }
+      return undefined
+    },
+    [data],
+  )
+  const [unitBusy, setUnitBusy] = useState<string | null>(null)
+  const [unitMsg, setUnitMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const queued = (data?.live?.['createhub-queue'] ?? []).join('；')
+  const setUnit = async (unit: string, on: boolean) => {
+    if (
+      on &&
+      !window.confirm(
+        unit === 'infohub-create.timer'
+          ? `打开出片总开关：队列里排着的视频会开始一条条出片（每条几十分钟，花写稿、生图、配音的钱），开机也会自己起来。${queued ? `\n\n现在队列：${queued}` : ''}\n\n确定打开？`
+          : `打开定时器 ${unit}：它会按自己的钟点开始跑（可能花钱），开机也会自己起来。确定？`,
+      )
+    ) {
+      return
+    }
+    setUnitBusy(unit)
+    setUnitMsg({ ok: true, text: `${on ? '打开' : '关掉'} ${unit}：已提交，等服务器上的助手…` })
+    try {
+      const r = await waitOps(await api.setUnit(unit, on))
+      setUnitMsg({ ok: r.status === 'done', text: r.result || (r.status === 'done' ? '好了' : '没成功') })
+      await load()
+    } catch (err) {
+      setUnitMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setUnitBusy(null)
+    }
+  }
+
+  /** 一行的总开关现在是开是关；这一行没有总开关就是 null。 */
+  const laneOn = (band: { sw?: string; unit?: string }): boolean | null =>
+    band.sw ? Boolean(settings[band.sw]) : band.unit ? Boolean(timerOf(band.unit)?.active) : null
+  const laneOff = new Set(
+    layout.bands.filter((b) => laneOn(b) === false).flatMap((b) => b.mods),
+  )
+  const masterBand = layout.bands.find((b) => b.unit)
+  const master = masterBand?.unit ? timerOf(masterBand.unit) : undefined
+  const toggleLane = (band: { sw?: string; unit?: string }) => {
+    const on = laneOn(band)
+    if (on === null) return
+    if (band.sw) void save(band.sw, !on)
+    else if (band.unit) void setUnit(band.unit, !on)
+  }
+
   const module = picked?.kind === 'module' ? (data?.modules ?? []).find((m) => m.id === picked.id) : undefined
   const nameOf = (id: string) => (data?.modules ?? []).find((m) => m.id === id)?.name ?? id
 
@@ -415,6 +487,20 @@ export default function PipelineMap() {
             一条线一行，从左往右走。点方块看这一步在做什么、改它的开关和模型。滚轮缩放，拖动平移（右键在哪都能拖）。
           </p>
         </div>
+        {masterBand?.unit && (
+          <div
+            className={`flex shrink-0 items-center gap-2.5 rounded-lg border px-3 py-1.5 text-xs ${
+              master?.active ? 'border-ok/50 bg-ok/5' : 'border-line bg-surface-alt/50'
+            }`}
+            title="出片调度定时器：每 2 分钟从队列里认领一条出片。关着的时候，各条线照样往队列里排，但一条都不会做。"
+          >
+            <span className="font-semibold">出片总开关</span>
+            <span className={master?.active ? 'text-ok' : 'text-ink-soft'}>
+              {unitBusy === masterBand.unit ? '切换中…' : master?.active ? '开着' : '停着'}
+            </span>
+            <Toggle on={Boolean(master?.active)} onChange={(v) => void setUnit(masterBand.unit!, v)} />
+          </div>
+        )}
         <button
           onClick={() => void load()}
           className="shrink-0 rounded-md border border-line px-2.5 py-1.5 text-xs hover:bg-surface-alt"
@@ -423,6 +509,14 @@ export default function PipelineMap() {
         </button>
       </header>
 
+      {unitMsg && (
+        <p className={`px-5 py-1.5 text-xs ${unitMsg.ok ? 'text-ok' : 'text-accent'}`}>
+          {unitMsg.text}
+          <button onClick={() => setUnitMsg(null)} className="ml-2 text-ink-soft hover:text-ink">
+            ×
+          </button>
+        </p>
+      )}
       {error && <p className="px-5 py-2 text-sm text-accent">{error}</p>}
       {data?.problem && <p className="px-5 py-2 text-xs text-amber-600">{data.problem}</p>}
 
@@ -496,25 +590,54 @@ export default function PipelineMap() {
               <rect width="100%" height="100%" fill="url(#pm-grid)" />
 
               <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-                {layout.bands.map((band) => (
-                  <g key={band.id}>
-                    <rect
-                      x={PAD / 2}
-                      y={band.top}
-                      width={layout.width - PAD}
-                      height={band.height}
-                      rx={14}
-                      className="fill-surface/70 stroke-line"
-                      strokeWidth={1}
-                    />
-                    <text x={PAD + 2} y={band.top + 22} className="fill-ink text-[12.5px] font-semibold">
-                      {band.name}
-                      <tspan dx={10} className="fill-ink-soft text-[11px] font-normal">
-                        {fitText(band.desc, Math.max(10, (layout.width - 140) / 12))}
-                      </tspan>
-                    </text>
-                  </g>
-                ))}
+                {layout.bands.map((band) => {
+                  const on = laneOn(band)
+                  const busyLane = (band.sw && busy === band.sw) || (band.unit && unitBusy === band.unit)
+                  const tx = on === null ? PAD + 2 : PAD + 74
+                  return (
+                    <g key={band.id}>
+                      <rect
+                        x={PAD / 2}
+                        y={band.top}
+                        width={layout.width - PAD}
+                        height={band.height}
+                        rx={14}
+                        strokeDasharray={on === false ? '6 5' : undefined}
+                        className={on === false ? 'fill-surface-alt/60 stroke-ink-soft/40' : 'fill-surface/70 stroke-line'}
+                        strokeWidth={1}
+                      />
+                      {on !== null && (
+                        <g
+                          data-dot
+                          className="cursor-pointer"
+                          transform={`translate(${PAD + 2} ${band.top + 9})`}
+                          onClick={() => toggleLane(band)}
+                        >
+                          <rect width={64} height={18} rx={9} className={on ? 'fill-ok' : 'fill-line'} />
+                          <circle cx={on ? 55 : 9} cy={9} r={7} className="fill-white" />
+                          <text
+                            x={on ? 9 : 22}
+                            y={13}
+                            className={`text-[10.5px] font-medium ${on ? 'fill-white' : 'fill-ink-soft'}`}
+                          >
+                            {busyLane ? '…' : band.unit ? (on ? '在出片' : '停着') : on ? '开着' : '关着'}
+                          </text>
+                          <title>
+                            {band.unit
+                              ? `出片总开关（定时器 ${band.unit}）：点一下${on ? '停掉' : '打开'}`
+                              : `这条线的总开关：点一下${on ? '关掉' : '打开'}。手动排的不受它管。`}
+                          </title>
+                        </g>
+                      )}
+                      <text x={tx} y={band.top + 22} className="fill-ink text-[12.5px] font-semibold">
+                        {band.name}
+                        <tspan dx={10} className="fill-ink-soft text-[11px] font-normal">
+                          {fitText(band.desc, Math.max(10, (layout.width - 200) / 12))}
+                        </tspan>
+                      </text>
+                    </g>
+                  )
+                })}
 
                 {drawn.map(({ e, d, mid, on }) => {
                   const lit = focusId !== null && (focusId === e.from || focusId === e.to)
@@ -565,7 +688,7 @@ export default function PipelineMap() {
                     const modelKey = modelKeyOf(m)
                     const model = modelKey ? String(settings[modelKey] ?? '') : ''
                     const selected = picked?.kind === 'module' && picked.id === m.id
-                    const faded = related !== null && !related.has(m.id)
+                    const faded = (related !== null && !related.has(m.id)) || (related === null && laneOff.has(m.id))
                     const knobs = (m.settings?.length ?? 0) + (m.engine_config ? 1 : 0)
                     const foot = model
                       ? `🧠 ${model.split('/').pop()}`
@@ -698,6 +821,8 @@ export default function PipelineMap() {
                 settings={settings}
                 busy={busy}
                 save={save}
+                unitBusy={unitBusy}
+                setUnit={setUnit}
                 nameOf={nameOf}
                 onClose={() => setPicked(null)}
               />
@@ -735,7 +860,7 @@ function Block({ title, children }: { title: string; children: React.ReactNode }
 }
 
 function ModulePanel({
-  module, live, edges, byKey, settings, busy, save, nameOf, onClose,
+  module, live, edges, byKey, settings, busy, save, unitBusy, setUnit, nameOf, onClose,
 }: {
   module: SystemModule
   live: string[]
@@ -744,6 +869,8 @@ function ModulePanel({
   settings: Record<string, string | number | boolean>
   busy: string | null
   save: Save
+  unitBusy: string | null
+  setUnit: (unit: string, on: boolean) => Promise<void>
   nameOf: (id: string) => string
   onClose: () => void
 }) {
@@ -771,6 +898,33 @@ function ModulePanel({
           </p>
         ))}
       </div>
+
+      {(module.timers ?? []).length > 0 && (
+        <Block title="⏱ 定时器">
+          {module.timers!.map((t) => (
+            <div key={t.unit} className="space-y-1.5 rounded-md border border-line bg-surface-alt/40 px-3 py-2">
+              <div className="flex items-center gap-3">
+                <span className="min-w-0 flex-1">
+                  <span className="block font-medium">{t.active ? '开着' : '停着'}</span>
+                  <span className="block font-mono text-ink-soft">{t.unit}</span>
+                </span>
+                {unitBusy === t.unit ? (
+                  <span className="text-ink-soft">切换中…</span>
+                ) : (
+                  <Toggle on={t.active} onChange={(v) => void setUnit(t.unit, v)} />
+                )}
+              </div>
+              <p className="leading-relaxed text-ink-soft">
+                {t.enabled === t.active
+                  ? `开机后${t.enabled ? '会' : '不会'}自己起来。`
+                  : t.enabled
+                    ? '注意：现在停着，但服务器一重启它会自己起来（只 stop 没 disable）。在这里关一次就彻底关了。'
+                    : '现在开着，但开机不会自己起来。'}
+              </p>
+            </div>
+          ))}
+        </Block>
+      )}
 
       {models.length > 0 && (
         <Block title="🧠 模型">

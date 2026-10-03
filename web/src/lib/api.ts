@@ -598,6 +598,10 @@ export const api = {
     request<OpsRequest>('/workbench/ops', { method: 'POST', body: JSON.stringify({ action }) }),
   engine: () => request<EngineInfo>('/workbench/engine'),
 
+  /** 开关一个定时器（enable --now / disable --now），宿主机助手去做。 */
+  setUnit: (unit: string, on: boolean) =>
+    request<OpsRequest>('/workbench/units', { method: 'POST', body: JSON.stringify({ unit, on }) }),
+
   fileRoots: () => request<FileRoot[]>('/workbench/files/roots'),
   files: (root: string, path: string) =>
     request<FileListing>(`/workbench/files?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
@@ -718,6 +722,10 @@ export interface SystemLine {
   desc: string
   /** 这条线上的模块是不是一条先后相接的流水线（画箭头）。基础设施这种就不是。 */
   flow?: boolean
+  /** 流程图上画在这一行标题旁的总开关：一个设置键。 */
+  switch?: string
+  /** 总开关是一个定时器（出片调度）：开关它就是启停那个 systemd 定时器。 */
+  switch_unit?: string
 }
 
 export interface SystemModule {
@@ -737,6 +745,8 @@ export interface SystemModule {
   settings?: string[]
   /** 右侧面板带上这个引擎自己的模型设置（现在只有 beatreel）。 */
   engine_config?: 'beatreel'
+  /** 模块背后的定时器：现在开没开、开机会不会自己起来（采集器每分钟查一次）。 */
+  timers?: { unit: string; active: boolean; enabled: boolean }[]
   config?: { label: string; path?: string; setting_group?: string; note?: string }[]
   status?: {
     state: ModuleState

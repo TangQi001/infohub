@@ -447,10 +447,13 @@ def update_entry(entry_id: int, payload: MarkPayload, db: Session = Depends(get_
         # is re-queued in place by the service.
         # 这条连线可以在设置里断开（createhub_material_on_star）：自动挑选打开之后，
         # 收藏可能只是个标记，不该每颗星都烧一条片子。
+        # 「素材视频」这条线的总开关（流程图上那一行）关着时也不排。
+        conf = runtime_settings.load(db)
         if (
             payload.is_starred
             and not was_starred
-            and runtime_settings.load(db).get("createhub_material_on_star", True)
+            and conf.get("createhub_line_material", True)
+            and conf.get("createhub_material_on_star", True)
         ):
             created_task, _ = createhub.enqueue_material(db, entry, origin="star")
     db.commit()
@@ -885,7 +888,8 @@ def submit_report(day: date, body: ReportResult, db: Session = Depends(get_db)) 
     task_created = False
     if conf.get("createhub_daily_auto", True):
         _, task_created = createhub.enqueue_daily(db, day)
-    if conf.get("createhub_autoselect_enabled"):
+    # 自动挑选属于「素材视频」那条线：线的总开关关着就不挑（「现在挑一次」是人点的，不看它）。
+    if conf.get("createhub_line_material", True) and conf.get("createhub_autoselect_enabled"):
         createhub.autoselect_from_report(db, payload, conf)
     db.commit()
     db.refresh(report)

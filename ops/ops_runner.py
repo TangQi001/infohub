@@ -349,12 +349,49 @@ def sync_models() -> None:
 
 
 
+MODULES_JSON = PIPELINE / "system" / "modules.json"
+COLLECT = PIPELINE / "system" / "collect.py"
+
+
+def _registered_timers() -> set[str]:
+    """modules.json 里登记过的定时器：网页上能开关的只有这些。"""
+    try:
+        reg = json.loads(MODULES_JSON.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return set()
+    return {
+        str(p.get("unit"))
+        for m in reg.get("modules") or []
+        for p in m.get("probes") or []
+        if str(p.get("unit", "")).endswith(".timer")
+    }
+
+
+def unit_set(p: dict) -> tuple[bool, str]:
+    """开 = enable --now（现在开、开机也开），关 = disable --now（现在停、开机也不起）。
+
+    只 stop 不 disable 的话，机器一重启定时器又自己起来——2026-09-27 停掉的那 7 个就是这样：
+    停着，但一直是 enabled。改完立刻跑一次采集器，流程图上的状态马上对得上。
+    """
+    name = str(p.get("unit") or "")
+    if name not in _registered_timers():
+        return False, f"{name} 不在 modules.json 登记的定时器里，不能从网页开关"
+    on = bool(p.get("on"))
+    ok, out = run(["systemctl", "--user", "enable" if on else "disable", "--now", name], timeout=30)
+    if not ok:
+        return False, f"systemctl 失败：{out[-300:]}"
+    run(["python3", str(COLLECT)], timeout=120)
+    state = subprocess.run(["systemctl", "--user", "is-active", name], capture_output=True, text=True).stdout.strip()
+    return True, f"{name} 已{'打开' if on else '关掉'}（现在 {state}）"
+
+
 ACTIONS = {
     "library_refresh": lambda p: library_refresh(),
     "web_tutorials": lambda p: web_tutorials(),
     "beatreel_status": lambda p: beatreel_status(),
     "beatreel_config": beatreel_config,
     "beatreel_models": beatreel_models,
+    "unit_set": unit_set,
     "factory_status": factory_status,
     "factory_write": factory_write,
 }

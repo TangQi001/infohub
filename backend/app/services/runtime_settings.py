@@ -126,6 +126,9 @@ EDITABLE: tuple[Field, ...] = (
     # -- createhub ----------------------------------------------------------
     # 视频线的开关。每一个都是系统总览页上的一条「连线」：关掉就是把两个模块断开，
     # 不用改代码，也不用去动 systemd 单元。
+    Field("createhub_line_material", "bool", True, "createhub", "素材视频这条线（总开关）", (),
+          "产线流程图上「素材视频」那一行的开关：关掉后，收藏不再自动排、日报里也不再自动挑选题。"
+          "你在阅读器里点「🎬 做成视频」、在视频页里手动搜一篇，不受它管。"),
     Field("createhub_daily_auto", "bool", True, "createhub", "日报生成后自动出日报片", (),
           "日报一生成完就排一条日报视频。关掉后日报照常生成，视频要在 CreateHub 里手动排。"),
     Field("createhub_material_on_star", "bool", True, "createhub", "收藏的文章自动出片", (),

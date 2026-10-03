@@ -121,6 +121,7 @@ _UNITS: dict[tuple[str, str], dict[str, str]] = {}
 _UNIT_PROPS = (
     "LoadState", "ActiveState", "SubState", "Result", "ExecMainStatus",
     "ExecMainStartTimestamp", "ActiveEnterTimestamp", "LastTriggerUSec", "NextElapseUSecRealtime",
+    "UnitFileState",
 )
 
 
@@ -438,6 +439,14 @@ def main() -> int:
     for module in registry.get("modules") or []:
         out = {k: v for k, v in module.items() if k != "probes"}
         out["status"] = evaluate(module)
+        # 模块背后的定时器开没开、开机会不会自己起来：流程图上的开关按这个画。
+        timers = [p["unit"] for p in module.get("probes") or [] if str(p.get("unit", "")).endswith(".timer")]
+        if timers:
+            out["timers"] = [
+                {"unit": t, "active": unit(t).get("ActiveState") == "active",
+                 "enabled": unit(t).get("UnitFileState") == "enabled"}
+                for t in timers
+            ]
         modules.append(out)
     snapshot = {
         "generated_at": iso(now()),
