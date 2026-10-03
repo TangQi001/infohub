@@ -235,6 +235,9 @@ def draft_pipeline(body: DraftIn, db: Session = Depends(get_db)) -> dict:
         raw = llm.chat(
             [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": user}],
             conf,
+            # 用痛点打分那个模型：起草一条管线是一次性的小活，便宜的够用；而且它是一直在跑、确认能通的那个。
+            # 默认模型（ai_model）2026-10-03 还是 gpt-4o-mini，nai 网关上没有渠道。打分模型留空时 resolve 会退回默认模型。
+            model_key="pain_model",
             temperature=0.2,
             timeout=90.0,
         )
