@@ -79,7 +79,9 @@ def _safe_name(name: str) -> str:
 
 
 def _inside(root: Path, rel: str) -> Path:
-    """root 下的相对路径 → 绝对路径，出了 root 就拒绝。"""
+    """root 下的相对路径 → 绝对路径，出了 root 就拒绝；点开头的段（.git 之类）也不给。"""
+    if any(part.startswith(".") for part in Path(rel).parts):
+        raise HTTPException(400, "路径不合法")
     p = (root / rel).resolve()
     if p != root.resolve() and root.resolve() not in p.parents:
         raise HTTPException(400, "路径不合法")
