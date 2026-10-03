@@ -53,9 +53,9 @@ MAX_ATTEMPTS = 3
 # 上传线认识的平台。设置里每个平台一个开关（createhub_upload_<平台>）。
 UPLOAD_PLATFORMS = ("douyin", "bilibili", "kuaishou", "xiaohongshu")
 
-# 教程库索引（2026-09-16 加）。宿主机上的出片调度（ops/create_runner.py）认领前用
-# Transfer_home/tools/content-factory/tutorial-library.mjs 刷新一份，写进只读挂给容器的
-# createhub/_status/——和系统总览的 system.json 同一个位置、同一个道理：容器看不见同步树里的素材。
+# 教程库索引（2026-09-16 加）。宿主机上的工作台助手（ops/ops_runner.py）和出片调度用
+# pipeline/content-factory/tutorial-library.mjs 刷新一份，写进只读挂给容器的
+# createhub/_status/——和系统总览的 system.json 同一个位置、同一个道理：容器跑不了 Node 脚本。
 TUTORIAL_LIBRARY = Path(settings.data_dir) / "createhub" / "_status" / "tutorials.json"
 
 
@@ -210,6 +210,36 @@ def enqueue_tutorial(db: Session, item: dict, origin: str = "auto") -> tuple[Cre
     return task, True
 
 
+def slug_for_upload(upload_id: str) -> str:
+    """`upload-<素材包 id>`。一个素材包一条任务，重做同一包沿用同一个 slug。"""
+    return f"upload-{upload_id}"
+
+
+def enqueue_upload(db: Session, upload_id: str, title: str, origin: str = "manual") -> tuple[CreateTask, bool]:
+    """Queue (or re-queue) one uploaded pack as a video. Returns (task, created).
+
+    素材本身留在 uploads/<id>/ 里，任务只记 id：出片时 beatreel 引擎按 id 去取文字和图片。
+    """
+    slug = slug_for_upload(upload_id)
+    task = db.execute(select(CreateTask).where(CreateTask.slug == slug)).scalar_one_or_none()
+    if task is not None:
+        if task.status == CreateTaskStatus.failed:
+            return task, _revive(task)
+        return task, False
+    task = CreateTask(
+        kind=CreateTaskKind.upload,
+        status=CreateTaskStatus.pending,
+        slug=slug,
+        title=(title or "(未命名素材包)")[:600],
+        source="工作台上传",
+        extra=json.dumps({"upload_id": upload_id}, ensure_ascii=False),
+        origin=origin,
+    )
+    db.add(task)
+    db.flush()
+    return task, True
+
+
 def tutorial_pass(db: Session, conf: dict, tz) -> list[CreateTask]:
     """到日报的钟点之后，把今天的教程片补够「每天几条」。返回这次新排进队列的任务。
 
@@ -335,10 +365,17 @@ def job_options(conf: dict, kind: CreateTaskKind | None = None) -> dict:
     auto_upload = bool(conf.get("createhub_auto_upload", False))
     if tutorial:
         auto_upload = auto_upload and bool(conf.get("createhub_tutorial_auto_upload", False))
+    engine = str(conf.get("createhub_engine") or "legacy")
+    if kind is CreateTaskKind.upload:
+        # 素材包只有 beatreel 会做（老引擎的写稿提示词只认新闻、日报和教程库）。
+        engine = "beatreel"
     return {
         "screenshots": False if tutorial else bool(conf.get("createhub_screenshots", True)),
         "auto_upload": auto_upload,
         "upload_platforms": [p for p in UPLOAD_PLATFORMS if conf.get(f"createhub_upload_{p}")],
+        "engine": engine,
+        "beatreel_template": str(conf.get("createhub_beatreel_template") or "auto").strip() or "auto",
+        "beatreel_aspect": str(conf.get("createhub_beatreel_aspect") or ""),
     }
 
 

@@ -265,12 +265,15 @@ class CreateTaskKind(str, enum.Enum):
     material -- one starred entry turned into a video about that article/repo.
     daily    -- one day's daily report turned into a "what happened today" video.
     tutorial -- one section of a ready-made illustrated WorkBuddy tutorial
-                (Transfer_home/tools/content-factory/tutorial-library.mjs) turned into a how-to video.
+                (pipeline/content-factory/tutorial-library.mjs) turned into a how-to video.
+    upload   -- a pack of files the user uploaded in the workbench (text + images);
+                only the beatreel engine makes these.
     """
 
     material = "material"
     daily = "daily"
     tutorial = "tutorial"
+    upload = "upload"
 
 
 class CreateTaskStatus(str, enum.Enum):
@@ -363,3 +366,27 @@ class CreateTask(Base):
             postgresql_where=text("report_date IS NOT NULL"),
         ),
     )
+
+
+class OpsRequest(Base):
+    """One thing the web UI asked the host to do (工作台助手, ops/ops_runner.py).
+
+    Same container/host split as reports and videos: the API cannot run the
+    Node pipeline scripts or write the factory directory (those mounts are
+    read-only on purpose), so a button in the workbench records a request here
+    and the host-side runner claims it, does it and posts the result back.
+    Only a fixed list of actions exists (OPS_ACTIONS in api/workbench.py); a
+    request is data, never a command line.
+    """
+
+    __tablename__ = "ops_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    action: Mapped[str] = mapped_column(String(40), index=True)
+    payload: Mapped[str | None] = mapped_column(Text, default=None)
+    # pending -> running -> done | failed
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    result: Mapped[str | None] = mapped_column(Text, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

@@ -136,6 +136,17 @@ EDITABLE: tuple[Field, ...] = (
     Field("createhub_auto_upload", "bool", False, "createhub", "出片后自动上传（跳过人工确认）", (),
           "打开后新出的片子不再停在「待确认」，直接交给上传线发出去。"
           "发出去就收不回，建议先看几条片子的质量再打开。只影响打开之后才开始出的片子。"),
+    # 出片引擎（2026-10-03 加）。legacy = 原来那条：pi 写稿 + 外行复述 + tuoken 出片；
+    # beatreel = 独立的开源引擎（TangQi001/beatreel），自己写分镜、配音、渲染，教程截图原样配进画面。
+    # 两条出来的片子都落进内容工厂 3-待确认，后面的确认、发布不分引擎。
+    Field("createhub_engine", "choice", "legacy", "createhub", "出片引擎", ("legacy", "beatreel"),
+          "legacy：pi 写稿、外行复述两轮、tuoken 出片（截原网页、讲解图），慢但稳。"
+          "beatreel：素材正文和教程截图交给 beatreel 写分镜出片，快、模板多，没有外行复述。"
+          "工作台上传的素材包不看这个开关，一律走 beatreel。只影响改完之后才认领的任务。"),
+    Field("createhub_beatreel_template", "str", "auto", "createhub", "beatreel 模板", (),
+          "填 auto 让 AI 按素材挑结构、画风和配乐；也可以填一个模板 id（工作台「出片引擎」页有列表）。"),
+    Field("createhub_beatreel_aspect", "choice", "", "createhub", "beatreel 画面方向", ("", "9:16", "16:9"),
+          "留空让模板或 AI 决定；教程截图多是横屏，想让截图大一点可以选 16:9。"),
     Field("createhub_upload_douyin", "bool", True, "createhub", "上传到抖音"),
     Field("createhub_upload_bilibili", "bool", True, "createhub", "上传到 B 站"),
     Field("createhub_upload_kuaishou", "bool", True, "createhub", "上传到快手"),

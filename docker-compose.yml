@@ -40,6 +40,11 @@ services:
       # Read-only: the API only streams them, nothing in a web-facing container
       # should be able to modify produced assets.
       - ${INFOHUB_STORE:-./store}/createhub:/data/createhub:ro
+      # CreateHub 工作台（2026-10-03）：内容工厂和教程素材只读——改稿件状态由宿主机的
+      # 工作台助手（ops/ops_runner.py）去做；只有网页上传的素材包需要容器自己写。
+      - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
+      - ${INFOHUB_STORE:-./store}/library:/data/library:ro
+      - ${INFOHUB_STORE:-./store}/uploads:/data/uploads
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
   worker:
