@@ -20,6 +20,13 @@ export interface Prefs {
    *  account: which groups you fold away is a property of the window you are
    *  looking at, not of the subscription. */
   collapsedFolders: string[]
+  /** 首页上隐藏的卡片 id（设置中心 → 界面模块）。存「隐藏的」而不是「显示的」，
+   *  以后加的新卡片默认就会出现。 */
+  homeHidden: string[]
+  /** 侧栏里隐藏的模块 id，同上。 */
+  sidebarHidden: string[]
+  /** 「来源类型」上次看的那个类型，再点进来接着看。 */
+  lastKind: string | null
 }
 
 export const DEFAULT_PREFS: Prefs = {
@@ -30,6 +37,9 @@ export const DEFAULT_PREFS: Prefs = {
   autoSummarise: false,
   articleScale: 1,
   collapsedFolders: [],
+  homeHidden: [],
+  sidebarHidden: [],
+  lastKind: null,
 }
 
 const KEY = 'infohub.prefs'

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, type CreateTask, type CreateTaskStatus } from '../lib/api'
+import { api, type CreateTask, type CreateTaskStatus, type TutorialLibrary } from '../lib/api'
 
-export type CreateHubMode = 'material' | 'daily'
+export type CreateHubMode = 'material' | 'daily' | 'tutorial'
 
 interface Props {
   mode: CreateHubMode
@@ -24,6 +24,22 @@ const STATUS_CLASS: Record<CreateTaskStatus, string> = {
   running: 'text-accent',
   ready: 'text-ok',
   failed: 'text-accent',
+}
+
+/** 任务是怎么进队列的。老任务没有这个字段，按种类显示。 */
+function originLabel(task: CreateTask): string {
+  switch (task.origin) {
+    case 'star':
+      return '★ 收藏'
+    case 'auto':
+      return task.kind === 'tutorial' ? '📘 每日教程' : '🤖 自动挑选'
+    case 'manual':
+      return '✋ 手动排'
+    case 'report':
+      return '📰 日报'
+    default:
+      return task.kind === 'material' ? '🎬 素材' : task.kind === 'tutorial' ? '📘 教程' : '📰 日报'
+  }
 }
 
 function timeLabel(iso: string): string {
@@ -79,18 +95,22 @@ export default function CreateHub({ mode, tasks, loading, error, onChanged, onOp
     <section className="flex min-w-[24rem] flex-1 flex-col overflow-y-auto">
       <header className="sticky top-0 z-10 border-b border-line bg-surface/95 px-5 py-3">
         <h2 className="text-sm font-semibold">
-          {mode === 'material' ? '🎬 素材收藏 · 视频生成' : '📰 每日日报 · 视频生成'}
+          {mode === 'material' ? '🎬 素材视频' : mode === 'tutorial' ? '📘 教程视频' : '📰 每日日报 · 视频生成'}
         </h2>
         <p className="mt-0.5 text-xs text-ink-soft">
           {mode === 'material'
-            ? '在 InfoHub 阅读器里点 ★ 收藏的文章会自动排进队列；也可以在下面从收藏里手动补充。'
-            : '每天日报生成完成后自动排进队列；也可以在下面为指定日期手动排一部。'}
+            ? '每天日报生成后会自动挑几条选题排进来（🤖），阅读器里点 ★ 收藏的也会进来；也可以在下面从收藏里手动补一条。开关在「设置中心 → 日报与出片」。'
+            : mode === 'tutorial'
+              ? '现成的带图 WorkBuddy 教程（实战蓝皮书、社区案例），一个小节做成一条教程片。每天到日报的钟点后按顺序自动排几条（📘），也可以在下面先手动排一条。开关和条数在「设置中心 → 日报与出片」。'
+              : '每天日报生成完成后自动排进队列；也可以在下面为指定日期手动排一部。开关在「设置中心 → 日报与出片」。'}
         </p>
       </header>
 
       <div className="px-5 py-3">
         {mode === 'daily' ? (
           <EnqueueDaily onChanged={onChanged} />
+        ) : mode === 'tutorial' ? (
+          <EnqueueTutorial onChanged={onChanged} />
         ) : (
           <EnqueueMaterial onChanged={onChanged} />
         )}
@@ -106,14 +126,18 @@ export default function CreateHub({ mode, tasks, loading, error, onChanged, onOp
             队列还是空的
             <br />
             <span className="text-xs">
-              {mode === 'material' ? '去阅读器点 ★ 收藏一篇试试' : '等今天的日报生成完，或用上面的按钮手动排一部'}
+              {mode === 'material'
+                ? '去阅读器点 ★ 收藏一篇试试'
+                : mode === 'tutorial'
+                  ? '在「设置中心 → 日报与出片」里打开每天自动出教程片，或用上面的按钮先排一条'
+                  : '等今天的日报生成完，或用上面的按钮手动排一部'}
             </span>
           </p>
         )}
         {tasks.map((task) => (
           <article key={task.id} className="rounded-lg border border-line bg-surface p-3.5">
             <div className="mb-1 flex items-center gap-2 text-[11px] text-ink-soft">
-              <span>{task.kind === 'material' ? '🎬 素材' : '📰 日报'}</span>
+              <span>{originLabel(task)}</span>
               <span>·</span>
               <span>{timeLabel(task.requested_at)}</span>
               <span className={`ml-auto font-medium ${STATUS_CLASS[task.status]}`}>
@@ -181,6 +205,89 @@ export default function CreateHub({ mode, tasks, loading, error, onChanged, onOp
         ))}
       </div>
     </section>
+  )
+}
+
+/** 教程库：一共几条、还剩几条没排，也可以不等明天先手动排一条（不占每天的额度）。 */
+function EnqueueTutorial({ onChanged }: { onChanged: () => void }) {
+  const [lib, setLib] = useState<TutorialLibrary | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [picked, setPicked] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const load = () =>
+    api
+      .tutorials()
+      .then((l) => {
+        setLib(l)
+        setError(null)
+        const next = l.items.find((i) => !i.task)
+        setPicked((p) => (p && l.items.some((i) => i.key === p && !i.task) ? p : next?.key ?? ''))
+      })
+      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+
+  useEffect(() => {
+    void load()
+  }, [])
+
+  const unused = useMemo(() => (lib?.items ?? []).filter((i) => !i.task), [lib])
+
+  const submit = async () => {
+    if (!picked) return
+    setBusy(true)
+    setMsg(null)
+    try {
+      const res = await api.enqueueCreate({ tutorial_key: picked })
+      setMsg({ ok: true, text: res.created ? '已加入视频队列' : '这一条已经在队列里了' })
+      onChanged()
+      void load()
+    } catch (err) {
+      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-2 rounded-lg border border-line bg-surface-alt/40 p-3 text-xs">
+      {error ? (
+        <p className="text-accent">{error}</p>
+      ) : !lib ? (
+        <p className="text-ink-soft">加载教程库…</p>
+      ) : lib.count === 0 ? (
+        <p className="text-ink-soft">教程库还是空的：出片调度下一轮（2 分钟内）会写一份索引。</p>
+      ) : (
+        <>
+          <p className="font-medium text-ink-soft">
+            教程库共 {lib.count} 条，还剩 {lib.remaining} 条没排{lib.remaining > 0 ? '，按下拉框里的顺序每天自动排' : ''}
+          </p>
+          {unused.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                value={picked}
+                onChange={(e) => setPicked(e.target.value)}
+                className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-1.5"
+              >
+                {unused.map((i) => (
+                  <option key={i.key} value={i.key}>
+                    {i.title}（{i.images} 张图）
+                  </option>
+                ))}
+              </select>
+              <button
+                disabled={busy || !picked}
+                onClick={() => void submit()}
+                className="rounded-md bg-accent px-2.5 py-1.5 font-medium text-white disabled:opacity-40"
+              >
+                {busy ? '排队中…' : '现在先排这一条'}
+              </button>
+            </div>
+          )}
+        </>
+      )}
+      {msg && <p className={msg.ok ? 'text-ok' : 'text-accent'}>{msg.text}</p>}
+    </div>
   )
 }
 

@@ -20,6 +20,8 @@ interface Props {
   onOpen: (e: Entry) => void
   onToggleStar: (e: Entry) => void
   onLoadMore: () => void
+  /** 右键一条：收藏、已读、打开原文、给它的来源换分组。 */
+  onEntryMenu?: (ev: React.MouseEvent, e: Entry) => void
 }
 
 function relativeTime(iso: string): string {
@@ -34,7 +36,7 @@ function relativeTime(iso: string): string {
 
 export default function EntryList({
   entries, feeds, activeId, loading, loadingMore, hasMore, error, unreadOnly, search,
-  onSearch, onToggleUnreadOnly, onRefresh, onMarkAllRead, onOpen, onToggleStar, onLoadMore,
+  onSearch, onToggleUnreadOnly, onRefresh, onMarkAllRead, onOpen, onToggleStar, onLoadMore, onEntryMenu,
 }: Props) {
   const siteUrls = useMemo(() => new Map(feeds.map((f) => [f.id, f.site_url])), [feeds])
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -120,6 +122,7 @@ export default function EntryList({
             key={entry.id}
             data-entry={entry.id}
             onClick={() => onOpen(entry)}
+            onContextMenu={onEntryMenu ? (ev) => onEntryMenu(ev, entry) : undefined}
             className={`cursor-pointer border-b border-line/60 px-3.5 py-3 transition-colors ${
               entry.id === activeId ? 'bg-accent/10' : 'hover:bg-surface-alt/70'
             }`}

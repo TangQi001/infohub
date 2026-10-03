@@ -1,18 +1,35 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, KIND_LABEL, type ClientConfig, type Feed, type FeedKind, type Folder } from '../lib/api'
+import { api, KIND_LABEL, type ClientConfig, type Feed, type FeedKind, type Folder, type Preset } from '../lib/api'
 import FeedIcon from './FeedIcon'
+import { useContextMenu } from './ContextMenu'
+import { feedMenuItems, groupMenuItems } from '../lib/menus'
 import type { Mode, Theme } from '../lib/prefs'
 
 export type Selection =
+  | { type: 'home' }
   | { type: 'all' }
   | { type: 'starred' }
   | { type: 'report' }
   | { type: 'pain' }
   | { type: 'create-material' }
   | { type: 'create-daily' }
+  | { type: 'create-tutorial' }
+  /** 设置中心；module 指定打开哪个模块（渠道与分组、信息采集……）。 */
+  | { type: 'create-settings'; module?: string }
+  | { type: 'pipeline' }
+  | { type: 'system' }
   | { type: 'kind'; kind: FeedKind }
   | { type: 'folder'; folder: string }
   | { type: 'feed'; feedId: number }
+
+/** 侧栏里可以在 设置中心 → 界面模块 关掉的那几块。首页、全部、分组一直在。 */
+export const SIDEBAR_MODULES: { id: string; icon: string; label: string; hint: string }[] = [
+  { id: 'report', icon: '📰', label: '日报', hint: '每日日报入口' },
+  { id: 'pain', icon: '🎯', label: '痛点雷达', hint: '痛点打分开着时才有' },
+  { id: 'starred', icon: '⭐', label: '收藏', hint: '收藏的文章' },
+  { id: 'kinds', icon: '🧩', label: '来源类型', hint: '按 RSS / Reddit / HN … 分类浏览，顶栏切换类型' },
+  { id: 'favorites', icon: '★', label: '常用源', hint: '右键「设为常用」的源，钉在分组上面' },
+]
 
 interface Props {
   mode: Mode
@@ -22,7 +39,7 @@ interface Props {
   selection: Selection
   config: ClientConfig | null
   collapsed: string[]
-  createCounts: { material: number; daily: number }
+  createCounts: { material: number; daily: number; tutorial: number }
   onToggleCollapse: (folder: string) => void
   onSelect: (s: Selection) => void
   onChanged: () => void
@@ -30,6 +47,10 @@ interface Props {
   theme: Theme
   onCycleTheme: () => void
   onOpenSettings: () => void
+  /** 设置中心 → 界面模块 里关掉的侧栏模块 id。 */
+  hidden: string[]
+  /** 「来源类型」上次看的类型，点进去接着看。 */
+  lastKind: FeedKind | null
 }
 
 const THEME_ICON: Record<Theme, string> = { light: '☀️', dark: '🌙', system: '🖥️' }
@@ -54,7 +75,10 @@ type Drag = { kind: 'feed'; id: number } | { kind: 'folder'; id: number }
 export default function Sidebar({
   mode, onToggleMode, feeds, folders, selection, config, collapsed, createCounts,
   onToggleCollapse, onSelect, onChanged, telegramEnabled, theme, onCycleTheme, onOpenSettings,
+  hidden, lastKind,
 }: Props) {
+  const ctx = useContextMenu()
+  const shown = (id: string) => !hidden.includes(id)
   const [adding, setAdding] = useState(false)
   const [addingGroup, setAddingGroup] = useState(false)
   const [menuFor, setMenuFor] = useState<string | null>(null)
@@ -99,6 +123,26 @@ export default function Sidebar({
 
   const totalUnread = visible.reduce((n, f) => n + f.unread, 0)
   const kinds = useMemo(() => [...new Set(visible.map((f) => f.kind))] as FeedKind[], [visible])
+  const favorites = useMemo(
+    () => visible.filter((f) => f.is_favorite).sort((a, b) => a.title.localeCompare(b.title)),
+    [visible],
+  )
+
+  /** 右键一个源：和滴答清单一样，换分组、设常用、暂停、删除都在这儿。 */
+  const openFeedMenu = (ev: React.MouseEvent, feed: Feed) => {
+    // 拖动中途不弹菜单，不然松手时菜单和放置提示会叠在一起。
+    if (dragRef.current) return
+    ctx.open(
+      ev,
+      feedMenuItems(feed, {
+        folders: order.folders,
+        onChanged,
+        onShow: () => onSelect({ type: 'feed', feedId: feed.id }),
+        onEdit: () => setMenuFor(`feed:${feed.id}`),
+      }),
+      feed.title,
+    )
+  }
 
   const rowClass = (selected: boolean) =>
     `group/row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
@@ -237,10 +281,10 @@ export default function Sidebar({
           <button
             className={rowClass(same(selection, { type: 'create-material' }))}
             onClick={() => onSelect({ type: 'create-material' })}
-            title="把收藏的文章做成视频"
+            title="收藏的文章、从日报里自动挑出的选题，各自做成一条视频"
           >
             <span>🎬</span>
-            <span className="flex-1">素材收藏</span>
+            <span className="flex-1">素材视频</span>
             {createCounts.material > 0 && <span className="text-xs text-ink-soft">{createCounts.material}</span>}
           </button>
           <button
@@ -252,9 +296,42 @@ export default function Sidebar({
             <span className="flex-1">每日日报</span>
             {createCounts.daily > 0 && <span className="text-xs text-ink-soft">{createCounts.daily}</span>}
           </button>
+          <button
+            className={rowClass(same(selection, { type: 'create-tutorial' }))}
+            onClick={() => onSelect({ type: 'create-tutorial' })}
+            title="现成的带图 WorkBuddy 教程，一个小节做成一条教程视频"
+          >
+            <span>📘</span>
+            <span className="flex-1">教程视频</span>
+            {createCounts.tutorial > 0 && <span className="text-xs text-ink-soft">{createCounts.tutorial}</span>}
+          </button>
+          <button
+            className={rowClass(same(selection, { type: 'create-settings' }))}
+            onClick={() => onSelect({ type: 'create-settings', module: 'video' })}
+            title="所有设置：渠道与分组、信息采集、内容处理、日报与出片、界面模块"
+          >
+            <span>⚙️</span>
+            <span className="flex-1">设置中心</span>
+          </button>
+          <button
+            className={rowClass(same(selection, { type: 'pipeline' }))}
+            onClick={() => onSelect({ type: 'pipeline' })}
+            title="一张图看完整条产线：每一步做什么、开关在哪、用的哪个模型"
+          >
+            <span>🧭</span>
+            <span className="flex-1">产线流程图</span>
+          </button>
+          <button
+            className={rowClass(same(selection, { type: 'system' }))}
+            onClick={() => onSelect({ type: 'system' })}
+            title="服务器上所有服务的状态和连接关系"
+          >
+            <span>🗺️</span>
+            <span className="flex-1">系统总览</span>
+          </button>
           <p className="mt-4 px-2 text-[11px] leading-relaxed text-ink-soft">
-            视频由服务器上的 agent 流水线在后台生成：阅读器里点 ★ 收藏的文章自动进素材队列，
-            日报生成完成后自动进日报队列。
+            视频由服务器上的流水线在后台生成：日报每天定时出，出完自动排日报片，
+            并从日报里自动挑几条单独出片；阅读器里点 ★ 收藏的也会进素材队列。
           </p>
         </nav>
       ) : (
@@ -263,6 +340,8 @@ export default function Sidebar({
         <AddFeed
           telegramEnabled={telegramEnabled}
           mediacrawlerEnabled={config?.mediacrawler_enabled ?? false}
+          xSearchEnabled={config?.x_search_enabled ?? false}
+          xhsSearchEnabled={config?.xhs_search_enabled ?? false}
           folders={order.folders}
           onDone={() => {
             setAdding(false)
@@ -272,22 +351,29 @@ export default function Sidebar({
       )}
 
       <nav className="flex-1 overflow-y-auto px-2 pb-4 text-sm" onDragEnd={endDrag}>
+        <button className={rowClass(same(selection, { type: 'home' }))} onClick={() => onSelect({ type: 'home' })}>
+          <span>🏠</span>
+          <span className="flex-1">首页</span>
+        </button>
+
         <button className={rowClass(same(selection, { type: 'all' }))} onClick={() => onSelect({ type: 'all' })}>
           <span>🗞️</span>
           <span className="flex-1">全部</span>
           {totalUnread > 0 && <span className="text-xs text-ink-soft">{totalUnread}</span>}
         </button>
 
-        <button
-          className={rowClass(same(selection, { type: 'report' }))}
-          onClick={() => onSelect({ type: 'report' })}
-          title="每日日报"
-        >
-          <span>📰</span>
-          <span className="flex-1">日报</span>
-        </button>
+        {shown('report') && (
+          <button
+            className={rowClass(same(selection, { type: 'report' }))}
+            onClick={() => onSelect({ type: 'report' })}
+            title="每日日报"
+          >
+            <span>📰</span>
+            <span className="flex-1">日报</span>
+          </button>
+        )}
 
-        {config?.pain_enabled && (
+        {shown('pain') && config?.pain_enabled && (
           <button
             className={rowClass(same(selection, { type: 'pain' }))}
             onClick={() => onSelect({ type: 'pain' })}
@@ -298,27 +384,49 @@ export default function Sidebar({
           </button>
         )}
 
-        <button
-          className={rowClass(same(selection, { type: 'starred' }))}
-          onClick={() => onSelect({ type: 'starred' })}
-        >
-          <span>⭐</span>
-          <span className="flex-1">收藏</span>
-        </button>
+        {shown('starred') && (
+          <button
+            className={rowClass(same(selection, { type: 'starred' }))}
+            onClick={() => onSelect({ type: 'starred' })}
+          >
+            <span>⭐</span>
+            <span className="flex-1">收藏</span>
+          </button>
+        )}
 
-        {kinds.length > 1 && (
+        {/* 来源类型收成一个入口：点进去在顶栏切 RSS / Reddit / HN …，侧栏留给自己的分组。 */}
+        {shown('kinds') && kinds.length > 0 && (
+          <button
+            className={rowClass(selection.type === 'kind')}
+            onClick={() =>
+              onSelect({ type: 'kind', kind: lastKind && kinds.includes(lastKind) ? lastKind : kinds[0] })
+            }
+            title="按来源类型浏览，进去后在顶栏切换类型"
+          >
+            <span>🧩</span>
+            <span className="flex-1">来源类型</span>
+            <span className="text-xs text-ink-soft">
+              {selection.type === 'kind' ? KIND_LABEL[selection.kind] : `${kinds.length} 类`}
+            </span>
+          </button>
+        )}
+
+        {shown('favorites') && favorites.length > 0 && (
           <>
             <p className="mt-4 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
-              来源类型
+              常用源
             </p>
-            {kinds.map((kind) => (
+            {favorites.map((feed) => (
               <button
-                key={kind}
-                className={rowClass(same(selection, { type: 'kind', kind }))}
-                onClick={() => onSelect({ type: 'kind', kind })}
+                key={feed.id}
+                className={rowClass(same(selection, { type: 'feed', feedId: feed.id }))}
+                onClick={() => onSelect({ type: 'feed', feedId: feed.id })}
+                onContextMenu={(ev) => openFeedMenu(ev, feed)}
+                title={feed.folder ? `分组：${feed.folder}` : '未分组'}
               >
-                <FeedIcon kind={kind} />
-                <span className="flex-1 truncate">{KIND_LABEL[kind]}</span>
+                <FeedIcon kind={feed.kind} siteUrl={feed.site_url} />
+                <span className="flex-1 truncate">{feed.title}</span>
+                {feed.unread > 0 && <span className="text-xs text-ink-soft">{feed.unread}</span>}
               </button>
             ))}
           </>
@@ -328,6 +436,13 @@ export default function Sidebar({
           <span className="flex-1 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
             分组
           </span>
+          <button
+            onClick={() => onSelect({ type: 'create-settings', module: 'sources' })}
+            className="rounded px-1 text-[11px] text-ink-soft hover:bg-surface-alt hover:text-ink"
+            title="在设置中心里批量管理渠道和分组"
+          >
+            管理
+          </button>
           <button
             onClick={() => setAddingGroup(true)}
             className="rounded px-1 text-ink-soft hover:bg-surface-alt hover:text-ink"
@@ -371,6 +486,26 @@ export default function Sidebar({
                 className={`group/header flex items-center gap-1 rounded px-2 py-1 ${
                   dropHint === headerHint ? 'bg-accent/15 ring-1 ring-accent/40' : ''
                 }`}
+                onContextMenu={(ev) => {
+                  if (dragRef.current) return
+                  if (!folder) {
+                    ev.preventDefault()
+                    onToggleCollapse(name)
+                    return
+                  }
+                  ctx.open(
+                    ev,
+                    groupMenuItems(folder, {
+                      onChanged,
+                      onShow: () => onSelect({ type: 'folder', folder: folder.name }),
+                      onToggleCollapse: () => onToggleCollapse(name),
+                      collapsed: isCollapsed,
+                      unread,
+                      onEdit: () => setMenuFor(name),
+                    }),
+                    `${folder.icon || '📁'} ${folder.name}`,
+                  )
+                }}
               >
                 <button
                   onClick={() => onToggleCollapse(name)}
@@ -427,7 +562,10 @@ export default function Sidebar({
                       onDrop={(ev) => onFeedDrop(ev, feed)}
                       className={dropHint === hint ? 'border-t-2 border-accent' : 'border-t-2 border-transparent'}
                     >
-                      <div className={rowClass(same(selection, { type: 'feed', feedId: feed.id }))}>
+                      <div
+                        className={rowClass(same(selection, { type: 'feed', feedId: feed.id }))}
+                        onContextMenu={(ev) => openFeedMenu(ev, feed)}
+                      >
                         <span className="cursor-grab text-ink-soft opacity-0 group-hover/row:opacity-60" title="拖动排序或换分组">
                           ⠿
                         </span>
@@ -495,13 +633,21 @@ export default function Sidebar({
         </button>
         {busy && <span className="text-[11px] text-ink-soft">保存中…</span>}
         <button
-          onClick={onOpenSettings}
+          onClick={() => onSelect({ type: 'system' })}
           className="ml-auto rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink"
+          title="系统总览：服务器上各个服务的状态和连接关系"
+        >
+          🗺️
+        </button>
+        <button
+          onClick={onOpenSettings}
+          className="rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink"
           title="设置（,）"
         >
           ⚙️
         </button>
       </footer>
+      {ctx.menu}
     </aside>
   )
 }
@@ -700,12 +846,13 @@ function FeedMenu({
     }
   }
 
+  // 分组下拉里的「未分组」传空字符串：null 在 PATCH 里表示「不改」，传 null 选了会没反应。
   return (
     <div ref={panel} className={PANEL}>
       <input value={title} onChange={(e) => setTitle(e.target.value)} className={INPUT} />
       <select
         value={feed.folder ?? ''}
-        onChange={(e) => run(() => api.updateFeed(feed.id, { folder: e.target.value || null }))}
+        onChange={(e) => run(() => api.updateFeed(feed.id, { folder: e.target.value }))}
         className={INPUT}
       >
         <option value="">未分组</option>
@@ -766,11 +913,13 @@ function FeedMenu({
 }
 
 function AddFeed({
-  onDone, telegramEnabled, mediacrawlerEnabled, folders,
+  onDone, telegramEnabled, mediacrawlerEnabled, xSearchEnabled, xhsSearchEnabled, folders,
 }: {
   onDone: () => void
   telegramEnabled: boolean
   mediacrawlerEnabled: boolean
+  xSearchEnabled: boolean
+  xhsSearchEnabled: boolean
   folders: Folder[]
 }) {
   const [kind, setKind] = useState<FeedKind>('rss')
@@ -778,6 +927,25 @@ function AddFeed({
   const [folder, setFolder] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [presets, setPresets] = useState<Preset[]>([])
+
+  useEffect(() => {
+    api.presets().then(setPresets).catch(() => setPresets([]))
+  }, [])
+
+  const addPreset = async (p: Preset) => {
+    setBusy(true)
+    setError(null)
+    try {
+      // 已有的源不会重复加，也不会被改动；加完表单收起，侧栏里出现预设的文件夹
+      await api.applyPreset(p.name)
+      onDone()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const placeholder: Record<FeedKind, string> = {
     rss: 'https://example.com/feed.xml',
@@ -787,14 +955,35 @@ function AddFeed({
     twitter: 'dotey（只填用户名，不含 @）',
     reddit: 'SaaS 或 Entrepreneur:top:week 或 search:关键词',
     mediacrawler: 'xhs:search:AI 工具（平台:类型:参数）',
+    douyin_hot: 'hot（留空即可）',
+    xhs_hot_60s: 'hot（留空即可）',
+    push: '随便起个 ID，例如 my-collector',
+    x_search: '"is there a tool" -filter:links lang:en（X 搜索语法）',
+    xhs_search: '有没有工具能（搜索词）',
+    v2ex: 'qna:ask 或 outsourcing 或 jobs:gig（节点名[:过滤]）',
+    epwk: 'all 或 qtkf（任务大厅分类路径）',
   }
 
   const hint: Partial<Record<FeedKind, string>> = {
+    hackernews:
+      'search:"短语" 搜全部帖子，ask:"短语" 只搜 Ask HN；短语要加英文引号，不加会按单词匹配、结果很杂。这两种默认开痛点扫描。',
+    push: '不由服务器抓取：外部程序带 X-Push-Token 往 /api/feeds/{id}/entries 推条目（口令在 .env 的 INFOHUB_PUSH_TOKEN）。',
+    x_search: xSearchEnabled
+      ? '一个源 = 一个搜索词，默认一天搜一轮。引号里的短语会再核对一遍必须出现在正文里。'
+      : '还没填 X 账号的 auth_token（设置中心 → 信息采集 → 需求雷达），填之前这类源不会抓取。',
+    xhs_search: xhsSearchEnabled
+      ? '一个源 = 一个搜索词，取最近一周最新一页；标题像在求助的会开详情取正文。'
+      : '还没填 xiaohongshu-mcp 地址（设置中心 → 信息采集 → 需求雷达），部署见 ops/xhs-mcp/README.md。',
+    v2ex: '过滤可选 ask（只留求工具 / 有偿类）、gig（只留外包兼职）或不填（全收）。',
+    epwk: '外包悬赏任务，只能匿名看第一页，一天一轮；只留软件 / AI / 工具类。',
     reddit:
       'Reddit 对这台机器限流很紧，一轮里每个版块之间会等一分多钟，版块越多一轮越久。',
     mediacrawler: mediacrawlerEnabled
       ? '平台可填 xhs / dy / ks / bili / wb / tieba / zhihu。'
-      : '还没配置 MediaCrawler 服务地址（设置 → 抓取），配置前这类源不会抓取。',
+      : '还没配置 MediaCrawler 服务地址（设置中心 → 信息采集 → 抓取频率），配置前这类源不会抓取。',
+    douyin_hot: '抖音网页热搜榜（匿名接口，直连）。每小时一次，返回空内容会记为失败。',
+    xhs_hot_60s:
+      '⚠ 第三方来源：经公开接口 60s.viki.moe 获取小红书热榜，随时可能失效；失败会计入错误数。不想依赖它就停用这个源。',
   }
 
   const submit = async (ev: React.FormEvent) => {
@@ -804,7 +993,8 @@ function AddFeed({
     try {
       await api.addFeed({
         kind,
-        external_id: value.trim(),
+        external_id: value.trim() || (kind === 'douyin_hot' || kind === 'xhs_hot_60s' ? 'hot' : ''),
+        title: kind === 'douyin_hot' ? '抖音热榜' : kind === 'xhs_hot_60s' ? '小红书热榜（第三方 60s 接口）' : undefined,
         folder: folder.trim() || undefined,
       })
       onDone()
@@ -827,10 +1017,19 @@ function AddFeed({
         <option value="hackernews">Hacker News</option>
         <option value="reddit">Reddit</option>
         <option value="mediacrawler">国内社区（小红书 / 抖音 / B站 …）</option>
+        <option value="douyin_hot">抖音热榜</option>
+        <option value="xhs_hot_60s">小红书热榜（第三方 60s 接口，可能失效）</option>
         <option value="twitter">X (Twitter)</option>
         <option value="telegram" disabled={!telegramEnabled}>
           Telegram{telegramEnabled ? '' : '（未在 .env 中启用）'}
         </option>
+        <optgroup label="需求雷达（按关键词搜求助帖）">
+          <option value="x_search">X 搜索</option>
+          <option value="xhs_search">小红书搜索</option>
+          <option value="v2ex">V2EX 节点</option>
+          <option value="epwk">一品威客任务大厅</option>
+          <option value="push">外部推送</option>
+        </optgroup>
       </select>
       <input
         value={value}
@@ -855,11 +1054,30 @@ function AddFeed({
       {error && <p className="text-xs text-accent">{error}</p>}
       <button
         type="submit"
-        disabled={busy || (kind !== 'github_trending' && !value.trim())}
+        disabled={busy || (kind !== 'github_trending' && kind !== 'douyin_hot' && kind !== 'xhs_hot_60s' && !value.trim())}
         className="w-full rounded-md bg-accent px-2 py-1.5 font-medium text-white disabled:opacity-40"
       >
         {busy ? '添加中…' : '添加'}
       </button>
+      {presets.length > 0 && (
+        <div className="space-y-1.5 border-t border-line pt-2">
+          <p className="text-[11px] text-ink-soft">或者一次加一整套：</p>
+          {presets.map((p) => (
+            <button
+              key={p.name}
+              type="button"
+              disabled={busy}
+              onClick={() => addPreset(p)}
+              title={p.description}
+              className="w-full rounded-md border border-line px-2 py-1.5 text-left hover:bg-surface-alt disabled:opacity-40"
+            >
+              <span className="font-medium">{p.title}</span>
+              <span className="ml-1 text-[11px] text-ink-soft">（{p.count} 个源）</span>
+              <span className="mt-0.5 block text-[11px] leading-snug text-ink-soft">{p.description}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </form>
   )
 }

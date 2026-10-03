@@ -15,20 +15,58 @@ Idempotency contract (what the rest of the code relies on):
 * re-starring (or a manual enqueue) re-queues a *failed* task in place,
   because the slug -- and therefore the runtime project directory -- stays
   the same and the pipeline resumes idempotently.
+
+任务从哪来（`origin`）：star 收藏、auto 从日报自动挑、report 日报片、manual 手动排。
+自动挑选（`autoselect_from_report`）是 2026-09-13 加的：用户没空逐条看、逐条收藏，
+所以日报一生成就按日报里的排序自动挑几条出片，收藏只是补充。
 """
 from __future__ import annotations
 
+import json
+import logging
+import re
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from ..config import settings
 from ..models import CreateTask, CreateTaskKind, CreateTaskStatus, Entry, Feed
 
 # A video legitimately runs for up to ~2h; a claim older than this means the
 # runner died mid-task and the slot is free again. The runner passes its own
 # value so both sides can be tuned from the deployment without a code change.
 DEFAULT_CLAIM_TIMEOUT = 3 * 60 * 60
+
+logger = logging.getLogger(__name__)
+
+# 一条任务最多被交给 agent 跑这么多次。**没有这个上限就是无限空跑**：
+# enqueue_* 会把 failed 原地改回 pending，而收藏项的任何一次周期性重扫
+# 都会触发它，于是同一条任务反复烧付费会话。2026-09-09 实测：一条
+# material 任务跑了三轮、每轮 3-4 小时，三次都停在 SCRIPT_LOCKED。
+#
+# 用满之后这一行保留 error 不再复活，要重试就把 attempts 清零——
+# 那是人看过日志、改过东西之后的动作，不该由一次扫描替人做主。
+MAX_ATTEMPTS = 3
+
+# 上传线认识的平台。设置里每个平台一个开关（createhub_upload_<平台>）。
+UPLOAD_PLATFORMS = ("douyin", "bilibili", "kuaishou", "xiaohongshu")
+
+# 教程库索引（2026-09-16 加）。宿主机上的出片调度（ops/create_runner.py）认领前用
+# Transfer_home/tools/content-factory/tutorial-library.mjs 刷新一份，写进只读挂给容器的
+# createhub/_status/——和系统总览的 system.json 同一个位置、同一个道理：容器看不见同步树里的素材。
+TUTORIAL_LIBRARY = Path(settings.data_dir) / "createhub" / "_status" / "tutorials.json"
+
+
+def _revive(task: CreateTask) -> bool:
+    """把失败任务放回队列；额度用完则拒绝，并保住现场的 error。"""
+    if (task.attempts or 0) >= MAX_ATTEMPTS:
+        return False
+    task.status = CreateTaskStatus.pending
+    task.error = None
+    task.requested_at = _now()
+    return True
 
 
 def _now() -> datetime:
@@ -61,8 +99,11 @@ def _material_extra(entry: Entry) -> str:
     return "\n".join(parts)
 
 
-def enqueue_material(db: Session, entry: Entry) -> tuple[CreateTask, bool]:
-    """Queue (or re-queue) one entry as source material. Returns (task, created)."""
+def enqueue_material(db: Session, entry: Entry, origin: str = "star") -> tuple[CreateTask, bool]:
+    """Queue (or re-queue) one entry as source material. Returns (task, created).
+
+    `origin` 只在新建时记下：一条先被自动挑中、后来又被人收藏的，仍算自动挑的额度。
+    """
     task = db.execute(
         select(CreateTask).where(
             CreateTask.kind == CreateTaskKind.material, CreateTask.entry_id == entry.id
@@ -70,10 +111,7 @@ def enqueue_material(db: Session, entry: Entry) -> tuple[CreateTask, bool]:
     ).scalar_one_or_none()
     if task is not None:
         if task.status == CreateTaskStatus.failed:
-            task.status = CreateTaskStatus.pending
-            task.error = None
-            task.requested_at = _now()
-            return task, True
+            return task, _revive(task)
         return task, False
 
     feed = db.get(Feed, entry.feed_id)
@@ -86,13 +124,14 @@ def enqueue_material(db: Session, entry: Entry) -> tuple[CreateTask, bool]:
         source=(feed.title if feed else None),
         url=entry.url,
         extra=_material_extra(entry) or None,
+        origin=origin,
     )
     db.add(task)
     db.flush()
     return task, True
 
 
-def enqueue_daily(db: Session, day: date) -> tuple[CreateTask, bool]:
+def enqueue_daily(db: Session, day: date, origin: str = "report") -> tuple[CreateTask, bool]:
     """Queue (or re-queue) one day's report as a video. Returns (task, created)."""
     task = db.execute(
         select(CreateTask).where(
@@ -101,10 +140,7 @@ def enqueue_daily(db: Session, day: date) -> tuple[CreateTask, bool]:
     ).scalar_one_or_none()
     if task is not None:
         if task.status == CreateTaskStatus.failed:
-            task.status = CreateTaskStatus.pending
-            task.error = None
-            task.requested_at = _now()
-            return task, True
+            return task, _revive(task)
         return task, False
 
     task = CreateTask(
@@ -114,10 +150,196 @@ def enqueue_daily(db: Session, day: date) -> tuple[CreateTask, bool]:
         slug=slug_for_daily(day),
         title=f"每日日报 {day.isoformat()}",
         source="InfoHub 每日日报",
+        origin=origin,
     )
     db.add(task)
     db.flush()
     return task, True
+
+
+def slug_for_tutorial(key: str) -> str:
+    """`wb-tutorial-<key>`。key 由教程库按「来源目录 + 小节标题」算出，素材库更新后不变。"""
+    return f"wb-tutorial-{key}"
+
+
+def load_tutorial_library() -> list[dict]:
+    """教程库索引里的单元，按出片顺序。索引不在或坏了就当空的：排不出教程片，不影响别的。
+
+    **但要在日志里说一声。** 2026-09-16 worker 容器漏挂了 createhub 目录，这里静默返回空，
+    教程片一条都没排，而日志里 tutorial_pass 每 5 分钟报一次「执行成功」——
+    查了半天才发现是挂载，不是逻辑。
+    """
+    try:
+        data = json.loads(TUTORIAL_LIBRARY.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        logger.warning("教程库索引读不到（%s）：%s。这一轮排不了教程片。", TUTORIAL_LIBRARY, exc)
+        return []
+    items = data.get("items") if isinstance(data, dict) else None
+    return [
+        item
+        for item in (items or [])
+        if isinstance(item, dict) and re.fullmatch(r"[a-f0-9]{6,16}", str(item.get("key") or ""))
+    ]
+
+
+def enqueue_tutorial(db: Session, item: dict, origin: str = "auto") -> tuple[CreateTask, bool]:
+    """Queue (or re-queue) one tutorial-library section as a video. Returns (task, created)."""
+    slug = slug_for_tutorial(str(item["key"]))
+    task = db.execute(select(CreateTask).where(CreateTask.slug == slug)).scalar_one_or_none()
+    if task is not None:
+        if task.status == CreateTaskStatus.failed:
+            return task, _revive(task)
+        return task, False
+
+    task = CreateTask(
+        kind=CreateTaskKind.tutorial,
+        status=CreateTaskStatus.pending,
+        slug=slug,
+        title=str(item.get("title") or "(无标题教程)")[:600],
+        source=str(item.get("source") or "WorkBuddy 教程库")[:200],
+        url=str(item["url"])[:2000] if item.get("url") else None,
+        # 内容工厂按 key 回教程库取正文和图；其余几项只是给人看的。
+        extra=json.dumps(
+            {k: item.get(k) for k in ("key", "part", "chapter", "section", "images", "chars")},
+            ensure_ascii=False,
+        ),
+        origin=origin,
+    )
+    db.add(task)
+    db.flush()
+    return task, True
+
+
+def tutorial_pass(db: Session, conf: dict, tz) -> list[CreateTask]:
+    """到日报的钟点之后，把今天的教程片补够「每天几条」。返回这次新排进队列的任务。
+
+    按教程库的顺序往下取，出过的、排着的、失败过的都跳过——失败的要人看过再重试，不自动复活。
+    额度按「今天自动排的」算：人手动排的不占，一天里轮询多少次也不会超。
+    """
+    if not conf.get("createhub_tutorial_enabled"):
+        return []
+    per_day = max(int(conf.get("createhub_tutorial_per_day") or 0), 0)
+    if per_day == 0:
+        return []
+    now_local = datetime.now(tz)
+    if now_local.hour < int(conf.get("report_hour") or 8):
+        return []
+
+    midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
+    queued_today = db.scalar(
+        select(func.count(CreateTask.id)).where(
+            CreateTask.kind == CreateTaskKind.tutorial,
+            CreateTask.origin == "auto",
+            CreateTask.requested_at >= midnight,
+        )
+    ) or 0
+    room = per_day - queued_today
+    if room <= 0:
+        return []
+
+    library = load_tutorial_library()
+    if not library:
+        return []
+    taken = set(
+        db.execute(select(CreateTask.slug).where(CreateTask.kind == CreateTaskKind.tutorial)).scalars()
+    )
+    picked: list[CreateTask] = []
+    for item in library:
+        if len(picked) >= room:
+            break
+        if slug_for_tutorial(str(item["key"])) in taken:
+            continue
+        task, created = enqueue_tutorial(db, item, origin="auto")
+        if created:
+            picked.append(task)
+    return picked
+
+
+def _report_items(payload: dict) -> list[dict]:
+    """日报里带 entry_id 的条目，按日报自己的顺序，同一条只留第一次出现。
+
+    顺序就是排名：日报提示词要求分类按重要程度排，条目在分类里也有先后。
+    """
+    out: list[dict] = []
+    seen: set[int] = set()
+    for section in payload.get("sections") or []:
+        for item in section.get("items") or []:
+            entry_id = item.get("entry_id")
+            if isinstance(entry_id, int) and entry_id not in seen:
+                seen.add(entry_id)
+                out.append(item)
+    return out
+
+
+def autoselect_from_report(db: Session, payload: dict, conf: dict) -> list[CreateTask]:
+    """从一份日报里自动挑几条，各自排成素材视频。返回这次新排进队列的任务。
+
+    不另起一套打分：日报本身就是模型对当天条目的一次挑选和排序，而且每条都带
+    entry_id。所以按日报顺序往下取，跳过排除词、没有原文链接、已经在队列里的，
+    取满为止。值不值得做还有第二道判断——写稿时 pi 按写作规范再判一次，撑不起
+    一条片子的会退回（任务记成失败，原因写明「没做」）。
+
+    额度按「这一份日报」算：同一天的日报被重新生成、结果再提交一次时，已经为它
+    自动挑过的要先扣掉，否则每重新生成一次就多排 N 条。
+    """
+    per_report = max(int(conf.get("createhub_autoselect_per_day") or 0), 0)
+    items = _report_items(payload)
+    if per_report == 0 or not items:
+        return []
+
+    ids = [item["entry_id"] for item in items]
+    already = db.scalar(
+        select(func.count(CreateTask.id)).where(
+            CreateTask.kind == CreateTaskKind.material,
+            CreateTask.origin == "auto",
+            CreateTask.entry_id.in_(ids),
+        )
+    ) or 0
+    room = per_report - already
+    if room <= 0:
+        return []
+
+    exclude = [
+        word.strip().lower()
+        for word in str(conf.get("createhub_autoselect_exclude") or "").replace("，", ",").split(",")
+        if word.strip()
+    ]
+
+    picked: list[CreateTask] = []
+    for item in items:
+        if len(picked) >= room:
+            break
+        haystack = " ".join(str(item.get(k) or "") for k in ("title", "source", "note")).lower()
+        if any(word in haystack for word in exclude):
+            continue
+        entry = db.get(Entry, item["entry_id"])
+        # 被清理掉的条目、或者没有原文链接的（写稿第一步就是抓原文），都不挑。
+        if entry is None or not entry.url:
+            continue
+        task, created = enqueue_material(db, entry, origin="auto")
+        if created:
+            picked.append(task)
+    return picked
+
+
+def job_options(conf: dict, kind: CreateTaskKind | None = None) -> dict:
+    """认领时随任务一起交给 runner 的开关。
+
+    在认领这一刻取值，不在出片结束时再问一遍：一条片子要跑几十分钟，中途改了设置，
+    这一条按开跑时的算、下一条按新的算——行为可预期，也不用让宿主机脚本再去调设置接口。
+
+    教程片两处不一样：不截网页（画面就是教程自带的截图）；自动上传要总开关和教程片开关都开着
+    （素材是别人写的教程，默认出完停在待确认等人看）。
+    """
+    tutorial = kind is CreateTaskKind.tutorial
+    auto_upload = bool(conf.get("createhub_auto_upload", False))
+    if tutorial:
+        auto_upload = auto_upload and bool(conf.get("createhub_tutorial_auto_upload", False))
+    return {
+        "screenshots": False if tutorial else bool(conf.get("createhub_screenshots", True)),
+        "auto_upload": auto_upload,
+        "upload_platforms": [p for p in UPLOAD_PLATFORMS if conf.get(f"createhub_upload_{p}")],
+    }
 
 
 def claim_next(
@@ -182,4 +404,5 @@ def claim_next(
 
     task.status = CreateTaskStatus.running
     task.started_at = _now()
+    task.attempts = (task.attempts or 0) + 1
     return task

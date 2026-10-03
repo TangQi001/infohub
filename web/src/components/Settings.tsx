@@ -1,19 +1,9 @@
-import { useEffect, useState } from 'react'
-import { api, GROUP_LABEL, type SettingField } from '../lib/api'
-import type { Prefs, Theme } from '../lib/prefs'
+import type { SettingField } from '../lib/api'
 
-interface Props {
-  prefs: Prefs
-  onPrefChange: <K extends keyof Prefs>(key: K, value: Prefs[K]) => void
-  onClose: () => void
-  onSaved: () => void
-}
-
-const THEMES: { value: Theme; label: string }[] = [
-  { value: 'light', label: '浅色' },
-  { value: 'dark', label: '深色' },
-  { value: 'system', label: '跟随系统' },
-]
+/**
+ * 设置页的基础控件。原来的设置弹窗已经并进了「设置中心」（SettingsCenter），
+ * 这里只留各页共用的排版和一个按字段类型渲染输入框的 FieldControl。
+ */
 
 function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
@@ -42,7 +32,7 @@ function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
       role="switch"
       aria-checked={on}
       onClick={() => onChange(!on)}
-      className={`relative h-6 w-11 rounded-full transition-colors ${on ? 'bg-accent' : 'bg-line'}`}
+      className={`relative h-6 w-11 shrink-0 rounded-full transition-colors ${on ? 'bg-accent' : 'bg-line'}`}
     >
       <span
         className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${
@@ -56,174 +46,40 @@ function Toggle({ on, onChange }: { on: boolean; onChange: (v: boolean) => void 
 const inputClass =
   'w-56 rounded-md border border-line bg-surface px-2 py-1 text-sm outline-none focus:border-accent'
 
-export default function Settings({ prefs, onPrefChange, onClose, onSaved }: Props) {
-  const [fields, setFields] = useState<SettingField[] | null>(null)
-  const [draft, setDraft] = useState<Record<string, unknown>>({})
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
+const numberClass =
+  'w-24 rounded-md border border-line bg-surface px-2 py-1 text-sm outline-none focus:border-accent'
 
-  useEffect(() => {
-    api
-      .settings()
-      .then((f) => {
-        setFields(f)
-        setDraft(Object.fromEntries(f.map((x) => [x.key, x.value])))
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-  }, [])
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
-
-  const save = async () => {
-    setSaving(true)
-    setError(null)
-    try {
-      const fresh = await api.saveSettings(draft)
-      setFields(fresh)
-      setDraft(Object.fromEntries(fresh.map((x) => [x.key, x.value])))
-      setSaved(true)
-      setTimeout(() => setSaved(false), 2000)
-      onSaved()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  const groups = [...new Set((fields ?? []).map((f) => f.group))]
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-6"
-      onClick={onClose}
-      role="presentation"
-    >
-      <div
-        className="my-auto w-full max-w-xl rounded-xl border border-line bg-surface shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <header className="flex items-center justify-between border-b border-line px-5 py-3.5">
-          <h2 className="text-base font-semibold">设置</h2>
-          <button onClick={onClose} className="rounded px-2 py-1 text-ink-soft hover:bg-surface-alt">
-            ✕
-          </button>
-        </header>
-
-        {/* ---- stored in this browser ---- */}
-        <Section title="外观">
-          <Row label="主题">
-            <div className="flex rounded-md border border-line p-0.5">
-              {THEMES.map((t) => (
-                <button
-                  key={t.value}
-                  onClick={() => onPrefChange('theme', t.value)}
-                  className={`rounded px-2.5 py-1 text-xs ${
-                    prefs.theme === t.value ? 'bg-accent text-white' : 'text-ink-soft hover:text-ink'
-                  }`}
-                >
-                  {t.label}
-                </button>
-              ))}
-            </div>
-          </Row>
-          <Row label="正文字号" help={`${Math.round(prefs.articleScale * 100)}%`}>
-            <input
-              type="range"
-              min={0.85}
-              max={1.4}
-              step={0.05}
-              value={prefs.articleScale}
-              onChange={(e) => onPrefChange('articleScale', Number(e.target.value))}
-              className="w-40 accent-accent"
-            />
-          </Row>
-        </Section>
-
-        <Section title="阅读">
-          <Row label="打开后自动标为已读">
-            <Toggle on={prefs.markReadOnOpen} onChange={(v) => onPrefChange('markReadOnOpen', v)} />
-          </Row>
-          <Row label="自动翻译" help="每打开一篇文章就自动翻译一次。">
-            <Toggle on={prefs.autoTranslate} onChange={(v) => onPrefChange('autoTranslate', v)} />
-          </Row>
-          <Row label="自动生成摘要" help="每打开一篇都会消耗一次 AI 调用。">
-            <Toggle on={prefs.autoSummarise} onChange={(v) => onPrefChange('autoSummarise', v)} />
-          </Row>
-          <p className="pt-1 text-xs text-ink-soft">
-            以上偏好只保存在当前浏览器；下面的设置对整个服务端生效。
-          </p>
-        </Section>
-
-        {/* ---- stored on the server ---- */}
-        {error && <p className="px-5 py-3 text-sm text-accent">{error}</p>}
-        {!fields && !error && <p className="px-5 py-6 text-sm text-ink-soft">加载中…</p>}
-
-        {groups.map((group) => (
-          <Section key={group} title={GROUP_LABEL[group] ?? group}>
-            {fields!
-              .filter((f) => f.group === group)
-              .map((f) => (
-                <Row
-                  key={f.key}
-                  label={f.label}
-                  help={f.kind === 'secret' && f.is_set ? `${f.help} （已保存密钥，留空则不改动）` : f.help}
-                >
-                  {f.kind === 'bool' ? (
-                    <Toggle
-                      on={Boolean(draft[f.key])}
-                      onChange={(v) => setDraft((d) => ({ ...d, [f.key]: v }))}
-                    />
-                  ) : f.kind === 'choice' ? (
-                    <select
-                      value={String(draft[f.key] ?? '')}
-                      onChange={(e) => setDraft((d) => ({ ...d, [f.key]: e.target.value }))}
-                      className={inputClass}
-                    >
-                      {f.choices.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  ) : (
-                    <input
-                      type={f.kind === 'int' ? 'number' : f.kind === 'secret' ? 'password' : 'text'}
-                      value={String(draft[f.key] ?? '')}
-                      placeholder={f.kind === 'secret' && f.is_set ? '••••••••' : ''}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          [f.key]: f.kind === 'int' ? Number(e.target.value) : e.target.value,
-                        }))
-                      }
-                      className={inputClass}
-                    />
-                  )}
-                </Row>
-              ))}
-          </Section>
+/** 一个服务端设置项的输入控件：开关、下拉、数字、文本或密钥。 */
+function FieldControl({
+  field, value, onChange,
+}: {
+  field: SettingField
+  value: unknown
+  onChange: (v: unknown) => void
+}) {
+  if (field.kind === 'bool') return <Toggle on={Boolean(value)} onChange={onChange} />
+  if (field.kind === 'choice') {
+    return (
+      <select value={String(value ?? '')} onChange={(e) => onChange(e.target.value)} className={inputClass}>
+        {/* 当前值不在候选里时（比如手改过数据库）也要显示出来，别悄悄换成第一项。 */}
+        {!field.choices.includes(String(value ?? '')) && <option value={String(value ?? '')}>{String(value ?? '')}</option>}
+        {field.choices.map((c) => (
+          <option key={c} value={c}>
+            {c}
+          </option>
         ))}
-
-        <footer className="flex items-center justify-end gap-3 border-t border-line px-5 py-3.5">
-          {saved && <span className="text-xs text-ink-soft">已保存</span>}
-          <button onClick={onClose} className="rounded-md px-3 py-1.5 text-sm text-ink-soft hover:bg-surface-alt">
-            关闭
-          </button>
-          <button
-            onClick={save}
-            disabled={saving || !fields}
-            className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40"
-          >
-            {saving ? '保存中…' : '保存'}
-          </button>
-        </footer>
-      </div>
-    </div>
+      </select>
+    )
+  }
+  return (
+    <input
+      type={field.kind === 'int' ? 'number' : field.kind === 'secret' ? 'password' : 'text'}
+      value={String(value ?? '')}
+      placeholder={field.kind === 'secret' && field.is_set ? '••••••••（已保存，留空不改）' : ''}
+      onChange={(e) => onChange(field.kind === 'int' ? Number(e.target.value) : e.target.value)}
+      className={field.kind === 'int' ? numberClass : inputClass}
+    />
   )
 }
+
+export { Section, Row, Toggle, FieldControl, inputClass }

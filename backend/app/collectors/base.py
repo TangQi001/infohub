@@ -77,6 +77,11 @@ def _is_internal(url: str) -> bool:
         return False
     if host in {"localhost", "127.0.0.1", "::1"} or host.endswith(".local"):
         return True
+    # A sidecar running on the Docker host itself (e.g. xiaohongshu-mcp as a
+    # systemd service). It has dots, so the checks below would send it through
+    # the egress proxy, which cannot reach the host's own ports.
+    if host == "host.docker.internal":
+        return True
     # Bare service names ("rsshub", "db") have no dot.
     if "." not in host:
         return True
@@ -123,6 +128,13 @@ class Collector:
     # Seconds to wait between two feeds of this kind in the same pass. Zero for
     # sources that do not care; Reddit does care, a lot.
     pace_seconds: float = 0.0
+
+    # Settings key of this kind's interval, for sources that must not be asked
+    # more often than that no matter what. Scheduler passes are anchored at
+    # worker start, so without this every restart (a deploy, a reboot) is an
+    # extra round -- harmless for RSS, a spent daily search quota on a logged-in
+    # account for X or 小红书. None means "fetch whenever the pass comes round".
+    min_gap_key: str | None = None
 
     def fetch(self, feed: Feed) -> list[EntryDraft]:  # pragma: no cover - interface
         raise NotImplementedError
@@ -172,6 +184,22 @@ def upsert_entries(db: Session, feed: Feed, drafts: list[EntryDraft]) -> int:
         inserted += 1
 
     return inserted
+
+
+def fetched_recently(collector: Collector, feed: Feed, conf: dict) -> bool:
+    """True if this feed was fetched within ~90% of its kind's interval.
+
+    Only for collectors that set `min_gap_key`. The 10% slack keeps a daily
+    source on roughly the same hour instead of drifting later by a few minutes
+    every day.
+    """
+    if not collector.min_gap_key or feed.last_fetched_at is None:
+        return False
+    minutes = max(int(conf.get(collector.min_gap_key) or 0), 1)
+    last = feed.last_fetched_at
+    if last.tzinfo is None:
+        last = last.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - last).total_seconds() < minutes * 60 * 0.9
 
 
 def run_collector(db: Session, collector: Collector, feed: Feed) -> int:

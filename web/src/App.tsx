@@ -6,8 +6,10 @@ import {
   type Entry,
   type EntryQuery,
   type Feed,
+  type FeedKind,
   type Folder,
   type Report,
+  KIND_LABEL,
 } from './lib/api'
 import Sidebar, { type Selection } from './components/Sidebar'
 import EntryList from './components/EntryList'
@@ -15,8 +17,14 @@ import Reader from './components/Reader'
 import ReportList from './components/ReportList'
 import ReportView from './components/ReportView'
 import CreateHub from './components/CreateHub'
+import SystemOverview from './components/SystemOverview'
+import PipelineMap from './components/PipelineMap'
 import ShortcutHelp from './components/ShortcutHelp'
-import Settings from './components/Settings'
+import Home from './components/Home'
+import SettingsCenter from './components/SettingsCenter'
+import FeedIcon from './components/FeedIcon'
+import { useContextMenu } from './components/ContextMenu'
+import { entryMenuItems } from './lib/menus'
 import { usePrefs } from './lib/prefs'
 
 const PAGE = 50
@@ -29,7 +37,11 @@ export default function App() {
   const [feeds, setFeeds] = useState<Feed[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
   const [config, setConfig] = useState<ClientConfig | null>(null)
-  const [selection, setSelection] = useState<Selection>({ type: 'all' })
+  const { prefs, update: updatePref } = usePrefs()
+  // InfoHub 打开先落在首页；上次停在 CreateHub 的就回到素材视频。
+  const [selection, setSelection] = useState<Selection>(() =>
+    prefs.mode === 'createhub' ? { type: 'create-material' } : { type: 'home' },
+  )
   const [entries, setEntries] = useState<Entry[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
   // An entry opened from a daily report may not be in the loaded page at all.
@@ -42,7 +54,6 @@ export default function App() {
   const [hasMore, setHasMore] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [showHelp, setShowHelp] = useState(false)
-  const [showSettings, setShowSettings] = useState(false)
 
   const [reports, setReports] = useState<Report[]>([])
   const [reportsLoading, setReportsLoading] = useState(false)
@@ -57,13 +68,23 @@ export default function App() {
   const [createError, setCreateError] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
 
-  const { prefs, update: updatePref } = usePrefs()
-
+  const isHome = selection.type === 'home'
   const isReports = selection.type === 'report'
   const isPain = selection.type === 'pain'
-  const isCreate = selection.type === 'create-material' || selection.type === 'create-daily'
-  const createMode: 'material' | 'daily' =
-    selection.type === 'create-daily' ? 'daily' : 'material'
+  // 设置中心和系统总览也归在 CreateHub 这一侧：它们都没有条目列表，
+  // 沿用 isCreate，加载条目、j/k 快捷键这些逻辑就会一起跳过。
+  const isCreateSettings = selection.type === 'create-settings'
+  const isSystem = selection.type === 'system'
+  const isPipeline = selection.type === 'pipeline'
+  const isCreate =
+    selection.type === 'create-material' ||
+    selection.type === 'create-daily' ||
+    selection.type === 'create-tutorial' ||
+    isCreateSettings ||
+    isPipeline ||
+    isSystem
+  const createMode: 'material' | 'daily' | 'tutorial' =
+    selection.type === 'create-daily' ? 'daily' : selection.type === 'create-tutorial' ? 'tutorial' : 'material'
 
   const active = useMemo(() => {
     const found = entries.find((e) => e.id === activeId)
@@ -98,7 +119,7 @@ export default function App() {
   }, [selection, unreadOnly, search, config])
 
   const loadEntries = useCallback(async () => {
-    if (isReports || isCreate) return
+    if (isReports || isCreate || isHome) return
     setLoading(true)
     setError(null)
     try {
@@ -111,14 +132,14 @@ export default function App() {
     } finally {
       setLoading(false)
     }
-  }, [query, isReports, isCreate])
+  }, [query, isReports, isCreate, isHome])
 
   const entriesRef = useRef(entries)
   entriesRef.current = entries
 
   const loadMore = useCallback(async () => {
     const current = entriesRef.current
-    if (loadingMore || !hasMore || current.length === 0 || isReports || isCreate) return
+    if (loadingMore || !hasMore || current.length === 0 || isReports || isCreate || isHome) return
     setLoadingMore(true)
     try {
       const last = current[current.length - 1]
@@ -139,7 +160,7 @@ export default function App() {
     } finally {
       setLoadingMore(false)
     }
-  }, [query, hasMore, loadingMore, isReports, isPain, isCreate])
+  }, [query, hasMore, loadingMore, isReports, isPain, isCreate, isHome])
 
   useEffect(() => {
     void loadFeeds()
@@ -213,12 +234,13 @@ export default function App() {
     [loadReports, loadReport],
   )
 
-  const openEntryById = useCallback(async (entryId: number) => {
+  /** 按 id 打开一条内容。where = 'pain' 时落在痛点雷达里（首页的雷达推荐），否则落在它自己的源里。 */
+  const openEntryById = useCallback(async (entryId: number, where: 'pain' | 'feed' = 'feed') => {
     try {
       const entry = await api.entry(entryId)
       setPinned(entry)
       setActiveId(entry.id)
-      setSelection({ type: 'feed', feedId: entry.feed_id })
+      setSelection(where === 'pain' ? { type: 'pain' } : { type: 'feed', feedId: entry.feed_id })
     } catch {
       /* The entry was pruned or deleted since the report named it. */
     }
@@ -256,7 +278,7 @@ export default function App() {
     const next = prefs.mode === 'infohub' ? 'createhub' : 'infohub'
     updatePref('mode', next)
     // Land on something meaningful instead of whatever the other mode had open.
-    setSelection(next === 'createhub' ? { type: 'create-material' } : { type: 'all' })
+    setSelection(next === 'createhub' ? { type: 'create-material' } : { type: 'home' })
     setActiveId(null)
     setPinned(null)
   }, [prefs.mode, updatePref])
@@ -352,7 +374,9 @@ export default function App() {
         ? { feed_id: selection.feedId }
         : selection.type === 'folder'
           ? { folder: selection.folder }
-          : {}
+          : selection.type === 'kind'
+            ? { kind: selection.kind }
+            : {}
     await api.markAllRead(body)
     await Promise.all([loadEntries(), loadFeeds()])
   }, [selection, loadEntries, loadFeeds])
@@ -373,8 +397,8 @@ export default function App() {
   activeIdRef.current = activeId
   const isReportsRef = useRef(isReports)
   isReportsRef.current = isReports
-  const isCreateRef = useRef(isCreate)
-  isCreateRef.current = isCreate
+  const isCreateRef = useRef(isCreate || isHome)
+  isCreateRef.current = isCreate || isHome
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
@@ -431,7 +455,7 @@ export default function App() {
           setShowHelp((v) => !v)
           break
         case ',':
-          setShowSettings(true)
+          setSelection({ type: 'create-settings' })
           break
         case 'Escape':
           setShowHelp(false)
@@ -442,10 +466,62 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, toggleRead, toggleStar, loadEntries, loadFeeds, loadMore])
 
+  // 「来源类型」记住上次看的类型，下次从侧栏点进来接着看。
+  useEffect(() => {
+    if (selection.type === 'kind' && prefs.lastKind !== selection.kind) updatePref('lastKind', selection.kind)
+  }, [selection, prefs.lastKind, updatePref])
+
+  const select = useCallback((s: Selection) => {
+    setSelection(s)
+    setActiveId(null)
+    setPinned(null)
+  }, [])
+
+  const openSettings = useCallback((module?: string) => select({ type: 'create-settings', module }), [select])
+
+  /** 从首页去 CreateHub：模式一起切过去，侧栏才对得上。 */
+  const openCreate = useCallback(() => {
+    if (prefs.mode !== 'createhub') updatePref('mode', 'createhub')
+    select({ type: 'create-material' })
+  }, [prefs.mode, updatePref, select])
+
+  // 来源类型的顶栏：有哪些类型、各有多少未读。
+  const kindTabs = useMemo(() => {
+    const m = new Map<FeedKind, number>()
+    for (const f of feeds) {
+      if (f.external_id === '__seeded__') continue
+      m.set(f.kind, (m.get(f.kind) ?? 0) + f.unread)
+    }
+    return [...m.entries()].map(([kind, unread]) => ({ kind, unread }))
+  }, [feeds])
+
+  const entryCtx = useContextMenu()
+  const feedById = useMemo(() => new Map(feeds.map((f) => [f.id, f])), [feeds])
+  const onEntryMenu = useCallback(
+    (ev: React.MouseEvent, entry: Entry) =>
+      entryCtx.open(
+        ev,
+        entryMenuItems(entry, {
+          feed: feedById.get(entry.feed_id),
+          folders,
+          onToggleStar: (e) => void toggleStar(e),
+          onToggleRead: (e) => void toggleRead(e),
+          onFeedsChanged: () => {
+            void loadFeeds()
+            void loadEntries()
+          },
+          onShowFeed: (feedId) => select({ type: 'feed', feedId }),
+        }),
+        entry.title_translated || entry.title,
+      ),
+    [entryCtx, feedById, folders, toggleStar, toggleRead, loadFeeds, loadEntries, select],
+  )
+
   const createCounts = useMemo(
     () => ({
       material: createTasks.filter((t) => t.kind === 'material' && t.status !== 'failed').length,
       daily: createTasks.filter((t) => t.kind === 'daily' && t.status !== 'failed').length,
+      tutorial: createTasks.filter((t) => t.kind === 'tutorial' && t.status !== 'failed').length,
     }),
     [createTasks],
   )
@@ -462,11 +538,7 @@ export default function App() {
         collapsed={prefs.collapsedFolders}
         createCounts={createCounts}
         onToggleCollapse={toggleCollapse}
-        onSelect={(s) => {
-          setSelection(s)
-          setActiveId(null)
-          setPinned(null)
-        }}
+        onSelect={select}
         onChanged={() => {
           void loadFeeds()
           void loadEntries()
@@ -476,15 +548,39 @@ export default function App() {
         onCycleTheme={() =>
           updatePref('theme', prefs.theme === 'light' ? 'dark' : prefs.theme === 'dark' ? 'system' : 'light')
         }
-        onOpenSettings={() => setShowSettings(true)}
+        onOpenSettings={() => openSettings()}
+        hidden={prefs.sidebarHidden}
+        lastKind={(prefs.lastKind as FeedKind | null) ?? null}
       />
 
-      {isCreate ? (
+      {isHome ? (
+        <Home
+          hidden={prefs.homeHidden}
+          onSelect={select}
+          onOpenEntry={(id, where) => void openEntryById(id, where)}
+          onOpenSettings={openSettings}
+          onOpenCreate={openCreate}
+        />
+      ) : isSystem ? (
+        <SystemOverview />
+      ) : isPipeline ? (
+        <PipelineMap />
+      ) : isCreateSettings ? (
+        <SettingsCenter
+          initialModule={selection.type === 'create-settings' ? selection.module : undefined}
+          feeds={feeds}
+          folders={folders}
+          prefs={prefs}
+          onPrefChange={updatePref}
+          onFeedsChanged={() => void loadFeeds()}
+          // Server-side changes can flip which buttons the reader shows.
+          onSaved={() => void api.config().then(setConfig).catch(() => undefined)}
+          onCreateChanged={() => void loadCreateTasks()}
+        />
+      ) : isCreate ? (
         <CreateHub
           mode={createMode}
-          tasks={createTasks.filter((t) =>
-            createMode === 'daily' ? t.kind === 'daily' : t.kind === 'material',
-          )}
+          tasks={createTasks.filter((t) => t.kind === createMode)}
           loading={createLoading}
           error={createError}
           onChanged={() => void loadCreateTasks()}
@@ -511,7 +607,36 @@ export default function App() {
           />
         </>
       ) : (
-        <>
+        <div className="flex min-w-0 flex-1 flex-col">
+          {selection.type === 'kind' && (
+            // 来源类型：侧栏只有一个入口，具体哪一类在这条顶栏里切。
+            // 类型多（十几种），换行排开，不出横向滚动条。
+            <nav className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-surface px-3 py-2">
+              <span className="mr-1 shrink-0 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
+                🧩 来源类型
+              </span>
+              {kindTabs.map(({ kind, unread }) => (
+                <button
+                  key={kind}
+                  onClick={() => select({ type: 'kind', kind })}
+                  className={`flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] transition-colors ${
+                    selection.kind === kind
+                      ? 'bg-accent text-white'
+                      : 'bg-surface-alt text-ink-soft hover:bg-accent/10 hover:text-ink'
+                  }`}
+                >
+                  <FeedIcon kind={kind} size={14} />
+                  {KIND_LABEL[kind]}
+                  {unread > 0 && (
+                    <span className={`text-[11px] ${selection.kind === kind ? 'text-white/80' : 'text-ink-soft'}`}>
+                      {unread}
+                    </span>
+                  )}
+                </button>
+              ))}
+            </nav>
+          )}
+          <div className="flex min-h-0 flex-1">
           <EntryList
             entries={entries}
             feeds={feeds}
@@ -529,6 +654,7 @@ export default function App() {
             onOpen={open}
             onToggleStar={toggleStar}
             onLoadMore={loadMore}
+            onEntryMenu={onEntryMenu}
           />
 
           <Reader
@@ -540,19 +666,12 @@ export default function App() {
             onEnriched={patch}
             onShowHelp={() => setShowHelp(true)}
           />
-        </>
+          </div>
+        </div>
       )}
 
       {showHelp && <ShortcutHelp onClose={() => setShowHelp(false)} />}
-      {showSettings && (
-        <Settings
-          prefs={prefs}
-          onPrefChange={updatePref}
-          onClose={() => setShowSettings(false)}
-          // Server-side changes can flip which buttons the reader shows.
-          onSaved={() => void api.config().then(setConfig).catch(() => undefined)}
-        />
-      )}
+      {entryCtx.menu}
       {toast && (
         <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-accent px-4 py-2 text-sm text-white shadow-lg">
           {toast}

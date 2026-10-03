@@ -18,18 +18,24 @@ from datetime import datetime, timedelta, timezone
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import delete, select
 
-from .collectors.base import Collector, run_collector
+from .collectors.base import Collector, fetched_recently, run_collector
+from .collectors.epwk import EpwkCollector
 from .collectors.github_trending import GithubTrendingCollector
+from .collectors.douyin_hot import DouyinHotCollector
 from .collectors.hackernews import HackerNewsCollector
 from .collectors.mediacrawler import MediaCrawlerCollector
 from .collectors.reddit import RedditCollector
 from .collectors.rss import RssCollector
 from .collectors.telegram import collect_telegram
 from .collectors.twitter import TwitterCollector
+from .collectors.v2ex import V2exCollector
+from .collectors.x_search import XSearchCollector
+from .collectors.xhs_hot_60s import XhsHot60sCollector
+from .collectors.xhs_search import XhsSearchCollector
 from .config import settings
 from .db import init_db, session_scope
 from .models import DailyReport, Entry, Feed, FeedKind
-from .services import auto_translate, pain, reports, runtime_settings
+from .services import auto_translate, createhub, pain, reports, runtime_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("infohub.worker")
@@ -39,6 +45,10 @@ COLLECTORS = {
     FeedKind.github_trending: GithubTrendingCollector(),
     FeedKind.hackernews: HackerNewsCollector(),
     FeedKind.reddit: RedditCollector(),
+    FeedKind.douyin_hot: DouyinHotCollector(),
+    # 第三方接口（60s.viki.moe），随时可能失效；失败会计入错误数，不会静默。
+    FeedKind.xhs_hot_60s: XhsHot60sCollector(),
+    FeedKind.v2ex: V2exCollector(),
 }
 
 
@@ -50,6 +60,22 @@ def _collector_for(kind: FeedKind, conf: dict) -> Collector:
         return TwitterCollector(str(conf.get("twitter_bridge") or ""))
     if kind is FeedKind.mediacrawler:
         return MediaCrawlerCollector(str(conf.get("mediacrawler_url") or ""))
+    # 需求雷达里要账号或边车的几类：每轮按设置现建，改了设置下一轮就生效；
+    # 一轮里碰墙后后面的词不再请求，这个状态也只活一轮。
+    if kind is FeedKind.x_search:
+        return XSearchCollector(
+            str(conf.get("x_search_auth_token") or ""),
+            per_query=int(conf.get("x_search_per_query") or 20),
+            data_dir=settings.data_dir,
+        )
+    if kind is FeedKind.xhs_search:
+        return XhsSearchCollector(
+            str(conf.get("xhs_mcp_url") or ""),
+            token=str(conf.get("xhs_mcp_token") or ""),
+            details_per_query=int(conf.get("xhs_search_details") or 0),
+        )
+    if kind is FeedKind.epwk:
+        return EpwkCollector(details_per_category=int(conf.get("epwk_details") or 0))
     return COLLECTORS[kind]
 
 
@@ -74,12 +100,18 @@ def collect_kind(kind: FeedKind) -> None:
         )
 
     total = 0
-    for index, feed_id in enumerate(feed_ids):
-        if collector.pace_seconds and index:
-            time.sleep(collector.pace_seconds)
+    asked = 0
+    for feed_id in feed_ids:
         with session_scope() as db:
             feed = db.get(Feed, feed_id)
             # It may have been deleted or switched off while the pass was pacing.
+            if feed is None or not feed.is_active or fetched_recently(collector, feed, conf):
+                continue
+        if collector.pace_seconds and asked:
+            time.sleep(collector.pace_seconds)
+        asked += 1
+        with session_scope() as db:
+            feed = db.get(Feed, feed_id)
             if feed is not None and feed.is_active:
                 total += run_collector(db, collector, feed)
 
@@ -131,11 +163,12 @@ def pain_pass() -> None:
 def report_pass() -> None:
     """Queue yesterday's report once the configured hour has passed.
 
-    Hourly rather than a cron trigger at the exact hour, because the hour is a
-    runtime setting: a cron trigger would need rescheduling every time it
-    changed, and a missed firing (container restarting at 07:00) would silently
-    skip a day. Checking "is it past the hour and is yesterday missing" is
-    idempotent, so it also self-heals after downtime.
+    Polled (every minute, see main) rather than a cron trigger at the exact
+    hour, because the hour is a runtime setting: a cron trigger would need
+    rescheduling every time it changed, and a missed firing (container
+    restarting at 08:00) would silently skip a day. Checking "is it past the
+    hour and is yesterday missing" is idempotent, so it also self-heals after
+    downtime.
     """
     try:
         with session_scope() as db:
@@ -161,6 +194,24 @@ def report_pass() -> None:
             logger.info("queued daily report for %s", target)
     except Exception:
         logger.exception("report scheduling pass failed")
+
+
+def tutorial_pass() -> None:
+    """到日报的钟点之后，把今天的教程片补够（CreateHub 设置里的「每天出几条教程片」）。
+
+    和 report_pass 一样是轮询不是定点触发：钟点是运行时设置，错过了（容器重启）也能自己补上。
+    教程库索引由宿主机的出片调度写，容器里只读。
+    """
+    try:
+        with session_scope() as db:
+            conf = runtime_settings.load(db)
+            tz = reports.get_tz(str(conf.get("report_timezone") or ""))
+            picked = createhub.tutorial_pass(db, conf, tz)
+            db.commit()
+            if picked:
+                logger.info("queued %d tutorial video(s): %s", len(picked), ", ".join(t.slug for t in picked))
+    except Exception:
+        logger.exception("tutorial scheduling pass failed")
 
 
 def prune() -> None:
@@ -198,7 +249,22 @@ INTERVAL_KEYS = {
     "reddit": "reddit_interval_minutes",
     "mediacrawler": "mediacrawler_interval_minutes",
     "pain": "pain_interval_minutes",
+    "douyin_hot": "douyin_hot_interval_minutes",
+    "xhs_hot_60s": "xhs_hot_60s_interval_minutes",
+    "x_search": "x_search_interval_minutes",
+    "xhs_search": "xhs_search_interval_minutes",
+    "v2ex": "v2ex_interval_minutes",
+    "epwk": "epwk_interval_minutes",
 }
+
+# 需求雷达的四类：(job id, kind, 启动后多久跑第一轮)。间隔都由设置页控制（apply_schedule）；
+# 按天的几类在采集器里还有「距上次抓取不足一个间隔就跳过」的保护，重启不会多搜一轮。
+RADAR_JOBS = (
+    ("v2ex", FeedKind.v2ex, 40),
+    ("epwk", FeedKind.epwk, 50),
+    ("x_search", FeedKind.x_search, 70),
+    ("xhs_search", FeedKind.xhs_search, 100),
+)
 
 
 def apply_schedule(scheduler) -> None:
@@ -256,6 +322,27 @@ def main() -> None:
         args=[FeedKind.mediacrawler], id="mediacrawler", max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=120),
     )
+    scheduler.add_job(
+        collect_kind, "interval", minutes=60,
+        args=[FeedKind.douyin_hot], id="douyin_hot", max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=25),
+    )
+    scheduler.add_job(
+        collect_kind, "interval", minutes=120,
+        args=[FeedKind.xhs_hot_60s], id="xhs_hot_60s", max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=35),
+    )
+    # 间隔必须一开始就按设置给：给个占位值再让 apply_schedule 改，reschedule 会把下一轮
+    # 推到「现在 + 一个间隔」，按天的源就要等一整天才跑第一轮（2026-09-30 实测踩到）。
+    # 重启后不会多搜一轮，靠的是采集器里的 fetched_recently。
+    with session_scope() as db:
+        conf = runtime_settings.load(db)
+    for job_id, kind, delay in RADAR_JOBS:
+        scheduler.add_job(
+            collect_kind, "interval", minutes=max(int(conf.get(INTERVAL_KEYS[job_id]) or 0), 1),
+            args=[kind], id=job_id, max_instances=1, coalesce=True,
+            next_run_time=datetime.now(timezone.utc) + timedelta(seconds=delay),
+        )
     if settings.telegram_enabled:
         scheduler.add_job(
             collect_telegram_pass, "interval", minutes=settings.telegram_interval_minutes,
@@ -272,10 +359,18 @@ def main() -> None:
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=150),
     )
+    # 每分钟一次，不是每小时。按小时轮询时触发点跟着 worker 启动时刻走，
+    # 实测是 07:11 这种钟点；用户要的是「每天八点准时」。一分钟一次的代价只是
+    # 一条按日期查的 SELECT（设置本身有 15 秒缓存）。
     scheduler.add_job(
-        report_pass, "interval", minutes=60, id="report",
+        report_pass, "interval", minutes=1, id="report",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=180),
+    )
+    scheduler.add_job(
+        tutorial_pass, "interval", minutes=5, id="tutorial",
+        max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=200),
     )
     scheduler.add_job(prune, "interval", hours=24, id="prune", max_instances=1, coalesce=True)
     scheduler.add_job(

@@ -105,6 +105,38 @@ PDF 由 WeasyPrint 在 api 容器里排版，中文字形来自镜像里的 `fon
 
 **国内平台**（小红书 / 抖音 / 快手 / B站 / 微博 / 贴吧 / 知乎）走 MediaCrawler 边车，
 需要你本人登录一次。见 [ops/mediacrawler/README.md](ops/mediacrawler/README.md)。
+注意 MediaCrawler 的许可证禁止商用。
+
+### 需求雷达
+
+每天按关键词去几个地方搜「有人在找工具 / 愿意付钱 / 嫌手工太麻烦」的帖子，全部进痛点打分，
+在「痛点雷达」里看高分的。**一个源 = 一个搜索词**：想换方向就在侧栏加删源，不用改代码。
+第一次用：侧栏「＋」→ 最下面「需求雷达」，一键加一套 44 个源（已有的不会重复加）；
+或者 `docker compose run --rm -T worker python -m app.add_feeds --preset demand_radar`。
+预设在 [backend/app/presets/demand_radar.json](backend/app/presets/demand_radar.json)，可以照着写自己的。
+
+| 来源 | 源类型 | 要准备什么 | 默认频率 |
+| --- | --- | --- | --- |
+| Reddit 版块 / 全站搜索 | `reddit` | 无（要能出境） | 30 分钟 |
+| Ask HN 短语搜索 | `hackernews`（`ask:"短语"`） | 无 | 30 分钟 |
+| V2EX 节点 | `v2ex` | 无（要能出境） | 3 小时 |
+| 一品威客任务大厅 | `epwk` | 无（国内站，直连） | 1 天 |
+| X 搜索 | `x_search` | 一个 X 小号的 `auth_token`（设置 → 需求雷达） | 1 天 |
+| 小红书搜索 | `xhs_search` | 部署 xiaohongshu-mcp 边车并扫码，见 [ops/xhs-mcp/README.md](ops/xhs-mcp/README.md) | 1 天 |
+
+频率都在「设置 → 需求雷达 / 抓取」里改。X 和小红书是拿一个登录的号去搜，**务必用小号**：
+平台用户协议不允许自动化采集，被限制的是那个号。按天的几类在一个间隔内最多搜一次，
+重启 worker 不会多搜一轮；碰到限流、验证页、未登录，本轮后面的词都不再请求，原因写在源上。
+
+X 搜索用的是 [twscrape](https://github.com/vladkens/twscrape)（MIT）。只需要填 `auth_token`，
+对应的 `ct0` 由采集器自己向 x.com 换。搜索词就是 X 的高级搜索语法，引号里的短语会再核对一遍
+必须出现在正文里（X 的短语搜索也会命中引用推文和链接卡片）。
+
+抖音没有接：找不到许可证允许商用、又能按关键词搜索的工具。
+
+还有一种接法：不由服务器抓，外部程序往 `外部推送`（`push`）源推条目 ——
+`POST /api/feeds/{id}/entries`，请求头带 `X-Push-Token`（`.env` 里的 `INFOHUB_PUSH_TOKEN`，
+不设则这个接口关闭）。适合只能在有桌面的电脑上跑的采集器。
 
 ### 侧栏分组
 
@@ -113,6 +145,22 @@ PDF 由 WeasyPrint 在 api 容器里排版，中文字形来自镜像里的 `fon
 拖订阅源换组、拖分组换顺序、改名、换图标、折叠都在侧栏里直接做。
 删除分组默认把里面的源移到「未分组」而不是一起删：误删的代价应该是拖回来，
 不是重新订阅一遍。
+
+源、分组头、条目列表都能**右键**（滴答清单式菜单）：移到分组（二级菜单，可当场新建）、
+设为常用（`feeds.is_favorite`，钉在侧栏「常用源」）、全部已读、痛点扫描、暂停、重命名、删除。
+菜单内容统一在 `web/src/lib/menus.ts`，哪儿右键都是同一套动作。
+
+### 首页、来源类型、设置中心
+
+- **首页**（`GET /api/home`）：顶栏切「概览 / 痛点推荐 / 渠道」，概览是卡片——今日抓取、
+  已翻译、雷达命中、可用渠道、24 小时节奏、最新日报、雷达推荐、活跃来源、视频队列、随手翻一条。
+  「今天」按日报时区零点算。
+- **来源类型**在侧栏只占一行，点进去在顶栏切 RSS / Reddit / HN …；侧栏主体留给自己的分组。
+- **设置中心**（侧栏 ⚙️、快捷键 `,`、CreateHub 侧栏）：左边模块（渠道与分组 / 信息采集 /
+  内容处理 / 日报与出片 / 界面模块），顶上标签切子页。服务端设置项由
+  `runtime_settings.EDITABLE` 定义，没被任何一页认领的会自动落进「其他」，不会凭空消失。
+  「渠道与分组」里有全部源的表格：改分组、批量移组、常用、抓取、痛点扫描。
+  「界面模块」（首页卡片、侧栏模块显隐、主题、阅读习惯）只存在当前浏览器。
 
 ### Translation
 
@@ -139,8 +187,13 @@ It is applied to every collector and to Telethon.
 | `rss` | feed URL | `https://news.ycombinator.com/rss` |
 | `telegram` | chat id or @name | `-1001234567890`, `@durov` |
 | `github_trending` | `language:window` | `` (all), `python:daily`, `rust:weekly` |
-| `hackernews` | `front_page` or `story:N` | `front_page`, `story:100` |
+| `hackernews` | `front_page`, `story:N`, `search:"phrase"` or `ask:"phrase"` | `front_page`, `story:100`, `ask:"is there a tool"` |
 | `twitter` | account handle, no `@` | `dotey`, `simonw` |
+| `x_search` | X search query | `"is there a tool" -filter:links lang:en` |
+| `xhs_search` | 小红书搜索词 | `有没有工具能` |
+| `v2ex` | `node[:ask\|gig]` | `qna:ask`, `outsourcing`, `jobs:gig` |
+| `epwk` | 任务大厅分类路径，`all` 为全部 | `all`, `qtkf`, `aigc` |
+| `push` | any id; filled by `POST /api/feeds/{id}/entries` | `my-collector` |
 
 ### A note on X / Twitter
 

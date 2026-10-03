@@ -48,6 +48,9 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("entries", "pain_at", "TIMESTAMP WITH TIME ZONE"),
     ("feeds", "sort_order", "INTEGER NOT NULL DEFAULT 0"),
     ("feeds", "pain_scan", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("create_tasks", "attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("create_tasks", "origin", "VARCHAR(20)"),
+    ("feeds", "is_favorite", "BOOLEAN NOT NULL DEFAULT FALSE"),
 )
 
 

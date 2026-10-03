@@ -2,18 +2,21 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import date, datetime, timezone
+import secrets
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from email.utils import format_datetime
 from urllib.parse import quote
 from xml.sax.saxutils import escape
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
+from ..collectors.base import EntryDraft, http_client, upsert_entries
 from ..config import settings
 from ..db import get_db
 from ..models import (
@@ -27,7 +30,7 @@ from ..models import (
     Folder,
     ReportStatus,
 )
-from ..services import createhub, report_pdf, reports, runtime_settings
+from ..services import createhub, presets, report_pdf, reports, runtime_settings
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
 
@@ -67,6 +70,7 @@ class FeedOut(BaseModel):
     is_active: bool
     sort_order: int
     pain_scan: bool
+    is_favorite: bool = False
     unread: int
     last_fetched_at: datetime | None
     last_error: str | None
@@ -76,7 +80,8 @@ def _feed_out(feed: Feed, unread: int = 0) -> FeedOut:
     return FeedOut(
         id=feed.id, kind=feed.kind, external_id=feed.external_id, title=feed.title,
         site_url=feed.site_url, folder=feed.folder, is_active=feed.is_active,
-        sort_order=feed.sort_order, pain_scan=feed.pain_scan, unread=unread,
+        sort_order=feed.sort_order, pain_scan=feed.pain_scan,
+        is_favorite=bool(feed.is_favorite), unread=unread,
         last_fetched_at=feed.last_fetched_at, last_error=feed.last_error,
     )
 
@@ -132,7 +137,17 @@ def list_feeds(db: Session = Depends(get_db)) -> list[FeedOut]:
 
 # Community sources exist to be mined, so they arrive with scanning already on;
 # an RSS feed of release notes does not.
-_PAIN_BY_DEFAULT = {FeedKind.reddit, FeedKind.mediacrawler}
+_PAIN_BY_DEFAULT = {
+    FeedKind.reddit, FeedKind.mediacrawler, FeedKind.push,
+    FeedKind.x_search, FeedKind.xhs_search, FeedKind.v2ex, FeedKind.epwk,
+}
+
+
+def _pain_by_default(kind: FeedKind, external_id: str) -> bool:
+    # HN front page is news; an HN keyword search is the radar looking for asks.
+    if kind is FeedKind.hackernews:
+        return external_id.strip().startswith(("search:", "ask:"))
+    return kind in _PAIN_BY_DEFAULT
 
 
 @router.post("/feeds", response_model=FeedOut, status_code=201)
@@ -152,7 +167,7 @@ def add_feed(payload: FeedIn, db: Session = Depends(get_db)) -> FeedOut:
         title=payload.title or payload.external_id,
         folder=payload.folder,
         sort_order=_next_feed_order(db, payload.folder),
-        pain_scan=payload.kind in _PAIN_BY_DEFAULT,
+        pain_scan=_pain_by_default(payload.kind, payload.external_id),
     )
     db.add(feed)
     db.commit()
@@ -165,6 +180,7 @@ class FeedPatch(BaseModel):
     folder: str | None = Field(default=None, max_length=120)
     is_active: bool | None = None
     pain_scan: bool | None = None
+    is_favorite: bool | None = None
 
 
 @router.patch("/feeds/{feed_id}", response_model=FeedOut)
@@ -184,6 +200,8 @@ def update_feed(feed_id: int, payload: FeedPatch, db: Session = Depends(get_db))
             feed.last_error = None
     if payload.pain_scan is not None:
         feed.pain_scan = payload.pain_scan
+    if payload.is_favorite is not None:
+        feed.is_favorite = payload.is_favorite
     if payload.folder is not None:
         target = payload.folder.strip() or None
         if target != feed.folder:
@@ -233,6 +251,68 @@ def delete_feed(feed_id: int, db: Session = Depends(get_db)) -> Response:
     db.delete(feed)
     db.commit()
     return Response(status_code=204)
+
+
+# -- push ingestion ----------------------------------------------------------
+# Sources that need a logged-in browser (小红书、抖音、闲鱼、X 搜索) cannot be
+# fetched from the server, so their collectors run on the desktop and send
+# drafts here. The drafts go through the same upsert as every pulled source,
+# so dedupe and pain scoring behave identically.
+
+
+class PushItem(BaseModel):
+    external_id: str = Field(min_length=1, max_length=500)
+    title: str = Field(default="", max_length=600)
+    url: str | None = Field(default=None, max_length=2000)
+    author: str | None = Field(default=None, max_length=300)
+    content_text: str | None = None
+    content_html: str | None = None
+    published_at: datetime | None = None
+
+
+class PushPayload(BaseModel):
+    entries: list[PushItem] = Field(default_factory=list, max_length=500)
+    # A collector that hit a login wall or captcha reports it instead of
+    # pushing nothing silently; it lands in the feed's error box in the UI.
+    error: str | None = Field(default=None, max_length=2000)
+
+
+@router.post("/feeds/{feed_id}/entries")
+def push_entries(
+    feed_id: int,
+    body: PushPayload,
+    db: Session = Depends(get_db),
+    x_push_token: str | None = Header(default=None),
+) -> dict[str, int]:
+    if not settings.push_token:
+        raise HTTPException(503, "push is disabled: INFOHUB_PUSH_TOKEN is not set")
+    if not x_push_token or not secrets.compare_digest(x_push_token, settings.push_token):
+        raise HTTPException(401, "bad push token")
+    feed = db.get(Feed, feed_id)
+    if feed is None:
+        raise HTTPException(404, "feed not found")
+    if feed.kind is not FeedKind.push:
+        raise HTTPException(409, "only feeds of kind 'push' accept pushed entries")
+
+    now = datetime.now(timezone.utc)
+    drafts = [
+        EntryDraft(
+            external_id=i.external_id,
+            title=i.title,
+            url=i.url,
+            author=i.author,
+            content_text=i.content_text,
+            content_html=i.content_html,
+            published_at=i.published_at or now,
+        )
+        for i in body.entries
+    ]
+    added = upsert_entries(db, feed, drafts)
+    feed.last_fetched_at = now
+    feed.last_error = body.error or None
+    feed.error_count = 0
+    db.commit()
+    return {"received": len(drafts), "added": added}
 
 
 @router.get("/feeds/{feed_id}/rss.xml")
@@ -365,8 +445,14 @@ def update_entry(entry_id: int, payload: MarkPayload, db: Session = Depends(get_
         # enqueue happens on the False -> True edge only, so re-starring,
         # unstarring and restarring never duplicate queue rows. A failed task
         # is re-queued in place by the service.
-        if payload.is_starred and not was_starred:
-            created_task, _ = createhub.enqueue_material(db, entry)
+        # 这条连线可以在设置里断开（createhub_material_on_star）：自动挑选打开之后，
+        # 收藏可能只是个标记，不该每颗星都烧一条片子。
+        if (
+            payload.is_starred
+            and not was_starred
+            and runtime_settings.load(db).get("createhub_material_on_star", True)
+        ):
+            created_task, _ = createhub.enqueue_material(db, entry, origin="star")
     db.commit()
     out = _entry_out(entry, db.get(Feed, entry.feed_id))
     if created_task is not None:
@@ -377,6 +463,8 @@ def update_entry(entry_id: int, payload: MarkPayload, db: Session = Depends(get_
 class MarkAllPayload(BaseModel):
     feed_id: int | None = None
     folder: str | None = None
+    # 「来源类型」视图里的全部已读只动这一类，不能把别的类型也一起标掉。
+    kind: FeedKind | None = None
     before: datetime | None = None
 
 
@@ -388,6 +476,8 @@ def mark_all_read(payload: MarkAllPayload, db: Session = Depends(get_db)) -> dic
     if payload.folder:
         feed_ids = select(Feed.id).where(Feed.folder == payload.folder)
         stmt = stmt.where(Entry.feed_id.in_(feed_ids))
+    if payload.kind is not None:
+        stmt = stmt.where(Entry.feed_id.in_(select(Feed.id).where(Feed.kind == payload.kind)))
     stmt = stmt.where(Entry.published_at < (payload.before or datetime.now(timezone.utc)))
 
     result = db.execute(stmt.values(is_read=True))
@@ -692,6 +782,12 @@ def generate_report(day: date, db: Session = Depends(get_db)) -> ReportOut:
     couple of minutes. The UI polls.
     """
     conf = runtime_settings.load(db)
+    # The runner's claim (/reports/jobs/next) checks this same switch, so with it
+    # off a queued row is never handed out: the day just sits at "排队中" with
+    # nothing on screen saying why -- 2026-09-11 to 09-13 waited days that way.
+    # Refuse up front and name the switch instead.
+    if not conf.get("report_enabled"):
+        raise HTTPException(409, "日报已关闭：先在设置里打开「启用每日日报」，再点生成")
     tz = reports.get_tz(str(conf.get("report_timezone") or ""))
     if day > reports.today_in(tz):
         raise HTTPException(400, "不能给未来的日期生成日报")
@@ -782,7 +878,15 @@ def submit_report(day: date, body: ReportResult, db: Session = Depends(get_db)) 
     # The report is final content now, which is exactly CreateHub's daily-mode
     # trigger: a ready day queues its own video (idempotent -- re-generating a
     # day reuses the same task, and a failed one is re-queued in place).
-    _, task_created = createhub.enqueue_daily(db, day)
+    #
+    # 两个自动动作各挂一个设置（系统总览页上的两条连线），都能单独断开。
+    # 日报片先排：认领按 id 先进先出，它要排在同一份日报挑出来的素材片前面。
+    conf = runtime_settings.load(db, fresh=True)
+    task_created = False
+    if conf.get("createhub_daily_auto", True):
+        _, task_created = createhub.enqueue_daily(db, day)
+    if conf.get("createhub_autoselect_enabled"):
+        createhub.autoselect_from_report(db, payload, conf)
     db.commit()
     db.refresh(report)
     out = _report_out(report, full=True)
@@ -798,6 +902,8 @@ class CreateTaskOut(BaseModel):
     id: int
     kind: CreateTaskKind
     status: CreateTaskStatus
+    # star / auto / report / manual；这一列加上之前排的任务是 null。
+    origin: str | None
     slug: str
     title: str
     source: str | None
@@ -816,7 +922,7 @@ class CreateTaskOut(BaseModel):
 
 def _task_out(task: CreateTask) -> CreateTaskOut:
     return CreateTaskOut(
-        id=task.id, kind=task.kind, status=task.status, slug=task.slug,
+        id=task.id, kind=task.kind, status=task.status, origin=task.origin, slug=task.slug,
         title=task.title, source=task.source, url=task.url,
         entry_id=task.entry_id, report_date=task.report_date,
         video_path=task.video_path, final_phase=task.final_phase,
@@ -873,27 +979,72 @@ def claim_create_job(
             "extra": task.extra,
             "report_date": task.report_date.isoformat() if task.report_date else None,
             "entry_id": task.entry_id,
+            "origin": task.origin,
+            # 认领这一刻的设置快照：截不截网页、要不要自动上传、传哪几个平台。
+            "options": createhub.job_options(runtime_settings.load(db, fresh=True), task.kind),
         }
     }
 
 
 class CreateTaskIn(BaseModel):
-    """Manual enqueue: one of the two fields, matching the kind to queue."""
+    """Manual enqueue: exactly one of the fields, matching the kind to queue."""
 
     entry_id: int | None = None
     report_date: date | None = None
+    # 教程库单元的 key（GET /createhub/tutorials 列出来的）。手动排的不占「每天出几条」的额度。
+    tutorial_key: str | None = None
+
+
+@router.get("/createhub/tutorials")
+def list_tutorials(db: Session = Depends(get_db)) -> dict[str, object]:
+    """教程库里的单元（按出片顺序），带上每条在队列里的状态。
+
+    索引是宿主机的出片调度写进只读挂载的（容器看不见同步树里的素材），这里只读它、
+    再拼上队列里的状态。`remaining` 是还没进过队列的条数。
+    """
+    library = createhub.load_tutorial_library()
+    tasks = {
+        t.slug: t
+        for t in db.execute(
+            select(CreateTask).where(CreateTask.kind == CreateTaskKind.tutorial)
+        ).scalars()
+    }
+    try:
+        updated_at: str | None = datetime.fromtimestamp(
+            createhub.TUTORIAL_LIBRARY.stat().st_mtime, timezone.utc
+        ).isoformat()
+    except OSError:
+        updated_at = None
+    items = []
+    for item in library:
+        task = tasks.get(createhub.slug_for_tutorial(str(item["key"])))
+        items.append({**item, "task": {"id": task.id, "status": task.status.value} if task else None})
+    return {
+        "updated_at": updated_at,
+        "count": len(items),
+        "remaining": sum(1 for i in items if i["task"] is None),
+        "items": items,
+    }
 
 
 @router.post("/createhub/tasks", status_code=201)
 def enqueue_create_task(payload: CreateTaskIn, db: Session = Depends(get_db)) -> dict[str, object]:
-    if (payload.entry_id is None) == (payload.report_date is None):
-        raise HTTPException(400, "entry_id 和 report_date 恰好给一个")
+    given = [payload.entry_id is not None, payload.report_date is not None, bool(payload.tutorial_key)]
+    if sum(given) != 1:
+        raise HTTPException(400, "entry_id、report_date、tutorial_key 恰好给一个")
 
-    if payload.entry_id is not None:
+    if payload.tutorial_key:
+        item = next(
+            (i for i in createhub.load_tutorial_library() if i.get("key") == payload.tutorial_key), None
+        )
+        if item is None:
+            raise HTTPException(404, "教程库里没有这一条（索引可能还没刷新：出片调度认领前会写一份）")
+        task, created = createhub.enqueue_tutorial(db, item, origin="manual")
+    elif payload.entry_id is not None:
         entry = db.get(Entry, payload.entry_id)
         if not entry:
             raise HTTPException(404, "没有这条内容")
-        task, created = createhub.enqueue_material(db, entry)
+        task, created = createhub.enqueue_material(db, entry, origin="manual")
     else:
         assert payload.report_date is not None
         report = db.execute(
@@ -903,7 +1054,7 @@ def enqueue_create_task(payload: CreateTaskIn, db: Session = Depends(get_db)) ->
             raise HTTPException(404, "这一天还没有日报")
         if report.status is not ReportStatus.ready:
             raise HTTPException(409, "这一天的日报还没生成好，不能进视频队列")
-        task, created = createhub.enqueue_daily(db, payload.report_date)
+        task, created = createhub.enqueue_daily(db, payload.report_date, origin="manual")
 
     db.commit()
     return {"task": _task_out(task).model_dump(mode="json"), "created": created}
@@ -1020,4 +1171,417 @@ def client_config(db: Session = Depends(get_db)) -> dict[str, object]:
         "pain_enabled": bool(conf.get("pain_enabled") and has_key),
         "pain_min_score": int(conf.get("pain_min_score") or 0),
         "mediacrawler_enabled": bool(str(conf.get("mediacrawler_url") or "").strip()),
+        # 需求雷达里要先配置才会抓的两类，侧栏加源时据此提示
+        "x_search_enabled": bool(str(conf.get("x_search_auth_token") or "").strip()),
+        "xhs_search_enabled": bool(str(conf.get("xhs_mcp_url") or "").strip()),
+    }
+
+
+# ------------------------------------------------------------------ 小红书登录
+# The sidecar holds the login; these two routes only relay its status and QR
+# code so the scan can happen from the settings page instead of a terminal.
+def _xhs_sidecar(db: Session, method: str, path: str) -> dict:
+    conf = runtime_settings.load(db)
+    base = str(conf.get("xhs_mcp_url") or "").strip().rstrip("/")
+    if not base:
+        raise HTTPException(409, "还没填 xiaohongshu-mcp 地址（设置 → 需求雷达）")
+    headers = {}
+    token = str(conf.get("xhs_mcp_token") or "").strip()
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        # Getting a QR code opens a browser page on the sidecar: tens of seconds.
+        with http_client(timeout=150, url=base) as client:
+            resp = client.request(method, base + path, headers=headers)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"连不上 xiaohongshu-mcp（{base}）：{exc}")
+    if resp.status_code == 401:
+        raise HTTPException(502, "xiaohongshu-mcp 口令不对（设置 → 需求雷达）")
+    if resp.status_code >= 400:
+        raise HTTPException(502, f"xiaohongshu-mcp 返回 {resp.status_code}：{resp.text[:200]}")
+    return resp.json().get("data") or {}
+
+
+@router.get("/radar/xhs/status")
+def xhs_login_status(db: Session = Depends(get_db)) -> dict[str, object]:
+    data = _xhs_sidecar(db, "GET", "/api/v1/login/status")
+    return {"logged_in": bool(data.get("is_logged_in")), "username": data.get("username") or None}
+
+
+@router.post("/radar/xhs/qrcode")
+def xhs_login_qrcode(db: Session = Depends(get_db)) -> dict[str, object]:
+    data = _xhs_sidecar(db, "GET", "/api/v1/login/qrcode")
+    return {
+        "logged_in": bool(data.get("is_logged_in")),
+        "img": data.get("img") or None,
+        "timeout": data.get("timeout") or None,
+    }
+
+
+# ------------------------------------------------------------------ presets
+@router.get("/presets")
+def list_presets() -> list[dict[str, object]]:
+    return presets.available()
+
+
+@router.post("/presets/{name}")
+def apply_preset(name: str, db: Session = Depends(get_db)) -> dict[str, int]:
+    """Add every feed of a preset that is not there yet; existing ones are untouched."""
+    try:
+        result = presets.apply(db, name)
+    except KeyError:
+        raise HTTPException(404, "no such preset")
+    db.commit()
+    return result
+
+
+# ------------------------------------------------------------------ autoselect
+class AutoselectIn(BaseModel):
+    report_date: date | None = None
+
+
+@router.post("/createhub/autoselect")
+def run_autoselect(payload: AutoselectIn, db: Session = Depends(get_db)) -> dict[str, object]:
+    """按一份日报现在就自动挑一次选题（不给日期就用最新一份已生成的）。
+
+    和日报生成后自动触发的是同一个函数，额度也按同一份日报算，所以点多少次都不会
+    超过「每份日报自动挑几条」。这里不看「自动挑选」开关：人手动点了，就是要挑。
+    """
+    stmt = select(DailyReport).where(DailyReport.status == ReportStatus.ready)
+    if payload.report_date is not None:
+        stmt = stmt.where(DailyReport.report_date == payload.report_date)
+    report = db.execute(stmt.order_by(DailyReport.report_date.desc()).limit(1)).scalar_one_or_none()
+    if report is None or not report.payload:
+        raise HTTPException(404, "没有已生成的日报可以挑")
+    conf = runtime_settings.load(db, fresh=True)
+    picked = createhub.autoselect_from_report(db, json.loads(report.payload), conf)
+    db.commit()
+    return {
+        "report_date": report.report_date.isoformat(),
+        "limit": int(conf.get("createhub_autoselect_per_day") or 0),
+        "picked": [_task_out(t).model_dump(mode="json") for t in picked],
+    }
+
+
+# ---------------------------------------------------------------------- system
+# 系统总览：服务器上各个模块现在怎么样、彼此怎么连。
+#
+# 容器看不见宿主机的 systemd 和 docker，所以状态由宿主机采集器
+# （Transfer_home/tools/system/collect.py，每分钟一次）写成 JSON，放进已经只读挂进来的
+# createhub 目录下的 _status/（`_` 开头，不会和视频的 slug 撞）。这里只负责拼上
+# 数据库里现成的数字和设置值。
+SYSTEM_STATUS = Path(settings.data_dir) / "createhub" / "_status" / "system.json"
+# 采集器每分钟写一次。三分钟没更新就说出来，别让页面装作是实时的。
+SYSTEM_STALE_SECONDS = 180
+
+
+def _system_live(db: Session, conf: dict) -> dict[str, list[str]]:
+    """数据库里现成的数字，按模块 id 挂到总览页的卡片上。"""
+    now = datetime.now(timezone.utc)
+    tz = reports.get_tz(str(conf.get("report_timezone") or ""))
+    local_midnight = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    live: dict[str, list[str]] = {}
+
+    new_entries = db.scalar(
+        select(func.count(Entry.id)).where(Entry.fetched_at >= now - timedelta(days=1))
+    ) or 0
+    feeds_on = db.scalar(select(func.count(Feed.id)).where(Feed.is_active.is_(True))) or 0
+    feeds_bad = db.scalar(
+        select(func.count(Feed.id)).where(Feed.is_active.is_(True), Feed.error_count > 0)
+    ) or 0
+    live["infohub-collect"] = [
+        f"近 24 小时新增 {new_entries} 条",
+        f"{feeds_on} 个源在抓" + (f"，{feeds_bad} 个在报错" if feeds_bad else ""),
+    ]
+
+    hour = int(conf.get("report_hour") or 8)
+    report_lines = [f"每天 {hour:02d}:00 为前一天生成"]
+    latest = db.execute(
+        select(DailyReport).order_by(DailyReport.report_date.desc()).limit(1)
+    ).scalar_one_or_none()
+    if latest is not None:
+        word = {"pending": "排队中", "running": "生成中", "ready": "已生成", "failed": "生成失败"}
+        report_lines.append(
+            f"最新一份 {latest.report_date.isoformat()}：{word.get(latest.status.value, latest.status.value)}"
+        )
+    live["daily-report"] = report_lines
+
+    counts = dict(
+        db.execute(
+            select(CreateTask.status, func.count(CreateTask.id)).group_by(CreateTask.status)
+        ).all()
+    )
+
+    def n(status: CreateTaskStatus) -> int:
+        return int(counts.get(status, 0))
+
+    queue_lines = [
+        f"排队 {n(CreateTaskStatus.pending)} · 生成中 {n(CreateTaskStatus.running)} · "
+        f"完成 {n(CreateTaskStatus.ready)} · 失败 {n(CreateTaskStatus.failed)}"
+    ]
+    running = db.execute(
+        select(CreateTask)
+        .where(CreateTask.status == CreateTaskStatus.running)
+        .order_by(CreateTask.started_at)
+        .limit(1)
+    ).scalar_one_or_none()
+    if running is not None:
+        queue_lines.append(f"正在做：{running.title[:40]}")
+    live["createhub-queue"] = queue_lines
+
+    auto_today = db.scalar(
+        select(func.count(CreateTask.id)).where(
+            CreateTask.origin == "auto", CreateTask.requested_at >= local_midnight
+        )
+    ) or 0
+    live["autoselect"] = [
+        f"每份日报挑 {int(conf.get('createhub_autoselect_per_day') or 0)} 条 · 今天挑了 {auto_today} 条"
+    ]
+
+    done_today = db.scalar(
+        select(func.count(CreateTask.id)).where(
+            CreateTask.status == CreateTaskStatus.ready, CreateTask.finished_at >= local_midnight
+        )
+    ) or 0
+    live["create-runner"] = [f"今天出片 {done_today} 条"]
+    return live
+
+
+@router.get("/system")
+def system_overview(db: Session = Depends(get_db)) -> dict[str, object]:
+    snapshot: dict[str, object] = {}
+    problem: str | None = None
+    try:
+        snapshot = json.loads(SYSTEM_STATUS.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        problem = "还没有状态文件：宿主机上的采集器（infohub-system-status.timer）没装，或者还没跑过。"
+    except (OSError, ValueError) as exc:
+        problem = f"状态文件读不了：{exc}"
+
+    age: float | None = None
+    generated = snapshot.get("generated_at")
+    if isinstance(generated, str):
+        try:
+            stamp = datetime.fromisoformat(generated.replace("Z", "+00:00"))
+            age = (datetime.now(timezone.utc) - stamp).total_seconds()
+        except ValueError:
+            age = None
+    if problem is None and (age is None or age > SYSTEM_STALE_SECONDS):
+        problem = f"状态文件已经 {int((age or 0) // 60)} 分钟没更新，采集器可能停了，下面显示的不是最新状态。"
+
+    conf = runtime_settings.load(db, fresh=True)
+    # 设置关着的模块直接显示「关着」，不管宿主机那边探测到什么：关掉的连线就是断开的。
+    modules = []
+    for module in snapshot.get("modules") or []:
+        key = module.get("enabled_setting")
+        if key and not conf.get(key):
+            label = runtime_settings.BY_KEY[key].label if key in runtime_settings.BY_KEY else key
+            module = {
+                **module,
+                "status": {**(module.get("status") or {}), "state": "off", "text": f"已关闭（设置里的「{label}」）"},
+            }
+        modules.append(module)
+
+    return {
+        **snapshot,
+        "modules": modules,
+        "age_seconds": age,
+        "problem": problem,
+        "live": _system_live(db, conf),
+        # 连线开关要知道当前值。密钥一律不回传。
+        "settings": {f.key: conf[f.key] for f in runtime_settings.EDITABLE if f.kind != "secret"},
+    }
+
+
+# ------------------------------------------------------------------------ home
+# 首页：一屏看完今天进了多少、处理了多少、哪些渠道能用、雷达挑出了什么。
+# 全是数据库里现成的列，不新增任何采集。「今天」按日报时区的零点算，和日报口径一致。
+SEEDED = "__seeded__"
+
+
+def _entry_brief(entry: Entry, feed: Feed) -> dict[str, object]:
+    return {
+        "id": entry.id,
+        "feed_id": feed.id,
+        "feed_title": feed.title,
+        "feed_kind": feed.kind.value,
+        "title": entry.title,
+        "title_translated": entry.title_translated,
+        "url": entry.url,
+        "published_at": entry.published_at.isoformat() if entry.published_at else None,
+        "is_read": entry.is_read,
+        "is_starred": entry.is_starred,
+    }
+
+
+@router.get("/home")
+def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
+    conf = runtime_settings.load(db)
+    now = datetime.now(timezone.utc)
+    tz = reports.get_tz(str(conf.get("report_timezone") or ""))
+    midnight = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
+    day_ago = now - timedelta(days=1)
+    pain_min = max(int(conf.get("pain_min_score") or 0), 1)
+    real_feed = Feed.external_id != SEEDED
+
+    def count(*where) -> int:
+        stmt = select(func.count(Entry.id)).join(Feed, Feed.id == Entry.feed_id).where(real_feed, *where)
+        return int(db.scalar(stmt) or 0)
+
+    entries = {
+        "today": count(Entry.fetched_at >= midnight),
+        "last_24h": count(Entry.fetched_at >= day_ago),
+        "translated_today": count(Entry.translated_at >= midnight, Entry.title_translated.is_not(None)),
+        "pain_scored_today": count(Entry.pain_at >= midnight),
+        "pain_hits_today": count(Entry.pain_at >= midnight, Entry.pain_score >= pain_min),
+        "unread": count(Entry.is_read.is_(False)),
+        "starred": count(Entry.is_starred.is_(True)),
+    }
+
+    # 24 小时节奏：每小时进来多少条，最后一格是当前这一小时。
+    age_h = func.floor(
+        (func.extract("epoch", func.now()) - func.extract("epoch", Entry.fetched_at)) / 3600
+    ).label("h")
+    hourly = [0] * 24
+    for h, c in db.execute(
+        select(age_h, func.count(Entry.id)).where(Entry.fetched_at >= day_ago).group_by(age_h)
+    ).all():
+        if h is not None and 0 <= int(h) < 24:
+            hourly[23 - int(h)] += int(c)
+
+    # 渠道：可用 = 开着且最近一次没报错。
+    feed_rows = db.execute(select(Feed).where(real_feed)).scalars().all()
+    today_by_feed = {
+        fid: int(c)
+        for fid, c in db.execute(
+            select(Entry.feed_id, func.count(Entry.id))
+            .where(Entry.fetched_at >= midnight)
+            .group_by(Entry.feed_id)
+        ).all()
+    }
+    kinds: dict[str, dict[str, int]] = {}
+    for f in feed_rows:
+        k = kinds.setdefault(f.kind.value, {"feeds": 0, "active": 0, "healthy": 0, "erroring": 0, "today": 0})
+        k["feeds"] += 1
+        k["today"] += today_by_feed.get(f.id, 0)
+        if f.is_active:
+            k["active"] += 1
+            k["erroring" if f.error_count else "healthy"] += 1
+    active = [f for f in feed_rows if f.is_active]
+    feeds = {
+        "total": len(feed_rows),
+        "active": len(active),
+        "healthy": sum(1 for f in active if not f.error_count),
+        "erroring": sum(1 for f in active if f.error_count),
+        "paused": len(feed_rows) - len(active),
+        "silent_today": sum(1 for f in active if not today_by_feed.get(f.id)),
+        "by_kind": [{"kind": k, **v} for k, v in sorted(kinds.items(), key=lambda kv: -kv[1]["today"])],
+        "top_today": [
+            {"id": f.id, "title": f.title, "kind": f.kind.value, "count": today_by_feed[f.id]}
+            for f in sorted((f for f in feed_rows if today_by_feed.get(f.id)), key=lambda f: -today_by_feed[f.id])[:6]
+        ],
+        "problems": [
+            {
+                "id": f.id, "title": f.title, "kind": f.kind.value,
+                "error": (f.last_error or "")[:200], "error_count": f.error_count,
+            }
+            for f in sorted((f for f in active if f.error_count), key=lambda f: -f.error_count)[:8]
+        ],
+    }
+
+    # 雷达推荐：最近一周、过了显示下限的，分数最高的几条。
+    pain_picks = []
+    if conf.get("pain_enabled"):
+        for entry, feed in db.execute(
+            select(Entry, Feed)
+            .join(Feed, Feed.id == Entry.feed_id)
+            .where(
+                Entry.pain_score.is_not(None),
+                Entry.pain_score >= pain_min,
+                Entry.pain_at >= now - timedelta(days=7),
+            )
+            .order_by(Entry.pain_score.desc(), Entry.published_at.desc())
+            .limit(8)
+        ).all():
+            verdict = _loads(entry.pain_json) or {}
+            pain_picks.append({
+                **_entry_brief(entry, feed),
+                "score": entry.pain_score,
+                "one_liner": verdict.get("one_liner"),
+                "who": verdict.get("who"),
+                "opportunity": verdict.get("opportunity"),
+            })
+
+    report = None
+    latest = db.execute(
+        select(DailyReport).order_by(DailyReport.report_date.desc()).limit(1)
+    ).scalar_one_or_none()
+    if latest is not None:
+        payload = _loads(latest.payload) or {}
+        report = {
+            "date": latest.report_date.isoformat(),
+            "status": latest.status.value,
+            "headline": payload.get("headline"),
+            "overview": payload.get("overview"),
+            "entry_count": latest.entry_count,
+            "sections": [
+                {"category": s.get("category"), "count": len(s.get("items") or [])}
+                for s in (payload.get("sections") or [])
+                if isinstance(s, dict)
+            ],
+        }
+
+    status_counts = dict(
+        db.execute(select(CreateTask.status, func.count(CreateTask.id)).group_by(CreateTask.status)).all()
+    )
+    running = db.execute(
+        select(CreateTask)
+        .where(CreateTask.status == CreateTaskStatus.running)
+        .order_by(CreateTask.started_at)
+        .limit(1)
+    ).scalar_one_or_none()
+    last_ready = db.execute(
+        select(CreateTask)
+        .where(CreateTask.status == CreateTaskStatus.ready)
+        .order_by(CreateTask.finished_at.desc().nulls_last())
+        .limit(1)
+    ).scalar_one_or_none()
+    create = {
+        **{s.value: int(status_counts.get(s, 0)) for s in CreateTaskStatus},
+        "ready_today": int(
+            db.scalar(
+                select(func.count(CreateTask.id)).where(
+                    CreateTask.status == CreateTaskStatus.ready, CreateTask.finished_at >= midnight
+                )
+            )
+            or 0
+        ),
+        "running_title": running.title if running else None,
+        "last_ready": {"id": last_ready.id, "title": last_ready.title, "kind": last_ready.kind.value}
+        if last_ready
+        else None,
+    }
+
+    # 随手翻一条：过去 24 小时里随机挑一条，给首页一点意外。
+    lucky = db.execute(
+        select(Entry, Feed)
+        .join(Feed, Feed.id == Entry.feed_id)
+        # 回填进来的老文章 fetched_at 也是今天，按发布时间再卡一道，翻到的才是新东西。
+        .where(real_feed, Entry.fetched_at >= day_ago, Entry.published_at >= now - timedelta(days=3))
+        .order_by(func.random())
+        .limit(1)
+    ).first()
+
+    return {
+        "generated_at": now.isoformat(),
+        "today": midnight.date().isoformat(),
+        "pain_min_score": pain_min,
+        "pain_enabled": bool(conf.get("pain_enabled")),
+        "entries": entries,
+        "hourly": hourly,
+        "feeds": feeds,
+        "pain_picks": pain_picks,
+        "report": report,
+        "create": create,
+        "lucky": _entry_brief(*lucky) if lucky else None,
     }

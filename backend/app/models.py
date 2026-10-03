@@ -96,6 +96,21 @@ class FeedKind(str, enum.Enum):
     # kind would mean a new enum member, a new collector registration and a new
     # UI label for what is one integration behind one set of credentials.
     mediacrawler = "mediacrawler"
+    # 抖音网页热搜榜：匿名接口，直连不走代理（collectors/douyin_hot.py）。
+    douyin_hot = "douyin_hot"
+    # 小红书热榜，经第三方公开接口 60s.viki.moe —— 第三方，随时可能失效（collectors/xhs_hot_60s.py）。
+    xhs_hot_60s = "xhs_hot_60s"
+    # Filled from outside: collectors that need a logged-in browser run on the
+    # desktop and POST their drafts to /api/feeds/{id}/entries. The worker never
+    # fetches these, so there is deliberately no entry in worker.COLLECTORS.
+    push = "push"
+    # 需求雷达：按关键词搜「有人在找工具 / 愿意付钱」的帖子，默认开痛点扫描。
+    # external_id 就是搜索词（v2ex 是节点名、epwk 是任务大厅的分类路径），
+    # 想换方向在侧栏加删源即可，不用改代码。
+    x_search = "x_search"  # X 搜索，twscrape + 一个 X 账号的 auth_token
+    xhs_search = "xhs_search"  # 小红书搜索，经 xiaohongshu-mcp 边车
+    v2ex = "v2ex"  # V2EX 节点最新主题（公开 API）
+    epwk = "epwk"  # 一品威客任务大厅（公开页面，只看第一页）
 
 
 class Feed(Base):
@@ -123,6 +138,10 @@ class Feed(Base):
     # default: scoring the whole timeline would spend tokens reading release
     # notes. Reddit and MediaCrawler feeds turn it on when they are created.
     pain_scan: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+
+    # 「常用源」：侧栏右键收藏的源，钉在分组上面。存在服务端而不是浏览器里，
+    # 和分组一样换台设备也还在。
+    is_favorite: Mapped[bool] = mapped_column(Boolean, default=False)
 
     # Collector-private resume point. Telegram stores the last synced message id
     # here so a pass only asks for what it has not seen; RSS does not use it.
@@ -241,14 +260,17 @@ class DailyReport(Base):
 
 
 class CreateTaskKind(str, enum.Enum):
-    """The two CreateHub modes.
+    """The CreateHub modes.
 
     material -- one starred entry turned into a video about that article/repo.
     daily    -- one day's daily report turned into a "what happened today" video.
+    tutorial -- one section of a ready-made illustrated WorkBuddy tutorial
+                (Transfer_home/tools/content-factory/tutorial-library.mjs) turned into a how-to video.
     """
 
     material = "material"
     daily = "daily"
+    tutorial = "tutorial"
 
 
 class CreateTaskStatus(str, enum.Enum):
@@ -300,6 +322,10 @@ class CreateTask(Base):
     url: Mapped[str | None] = mapped_column(String(2000), default=None)
     # Summary / body snippet / report JSON -- the prompt's 补充信息 block.
     extra: Mapped[str | None] = mapped_column(Text, default=None)
+    # 这条任务是怎么进队列的：star 收藏、auto 从日报自动挑、report 日报片、manual 手动排。
+    # 用来展示，也用来算额度——「每份日报自动挑几条」只数 auto，不能把人亲手收藏的算进去。
+    # 这一列加上之前排的任务是 NULL。
+    origin: Mapped[str | None] = mapped_column(String(20), default=None)
 
     model: Mapped[str | None] = mapped_column(String(120), default=None)
     # Absolute path of the finalized mp4 inside the InfoHub store.
@@ -307,6 +333,14 @@ class CreateTask(Base):
     final_phase: Mapped[str | None] = mapped_column(String(60), default=None)
     duration_seconds: Mapped[int | None] = mapped_column(Integer, default=None)
     error: Mapped[str | None] = mapped_column(Text, default=None)
+
+    # 这条任务被交给 agent 跑过几次。认领时 +1，不是入队时——入队可能被
+    # 周期性扫描调用很多次，只有真正开跑才算一次。超过 MAX_ATTEMPTS 之后
+    # 队列不再复活它（见 services/createhub.py），因为同一条任务连着失败
+    # 三次，第四次也会失败，而每次都是几小时的付费会话。
+    attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
 
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

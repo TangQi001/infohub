@@ -10,6 +10,13 @@ export const KIND_EMOJI: Record<FeedKind, string> = {
   twitter: '𝕏',
   reddit: '👽',
   mediacrawler: '📕',
+  douyin_hot: '🎵',
+  xhs_hot_60s: '📒',
+  push: '📥',
+  x_search: '🔎',
+  xhs_search: '📕',
+  v2ex: '💬',
+  epwk: '💼',
 }
 
 function faviconFor(siteUrl: string | null | undefined): string | null {

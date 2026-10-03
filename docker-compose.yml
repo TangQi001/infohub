@@ -57,6 +57,10 @@ services:
       - "host.docker.internal:host-gateway"
     volumes:
       - ${INFOHUB_STORE:-./store}/app:/data
+      # 教程库索引也在这儿（宿主机的 create_runner 写）。worker 的 tutorial_pass 要按它排片——
+      # 2026-09-16 漏了这一行：api 挂了、worker 没挂，网页上教程库有 37 条，
+      # 排片那一轮却读到 0 条，安安静静什么都不排。只读，理由和 api 那边一样。
+      - ${INFOHUB_STORE:-./store}/createhub:/data/createhub:ro
     command: ["python", "-m", "app.worker"]
 
   web:

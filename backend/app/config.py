@@ -27,6 +27,10 @@ class Settings(BaseSettings):
     # Optional single-user gate. Empty means the API is open (fine behind a VPN,
     # not fine on a public port).
     auth_token: str = ""
+    # Shared secret for POST /api/feeds/{id}/entries. Empty disables the route:
+    # every other endpoint only reads or edits what is already stored, this one
+    # lets an outside process write content, so it must not be open by default.
+    push_token: str = ""
 
     # -- egress --------------------------------------------------------------
     http_proxy: str = ""

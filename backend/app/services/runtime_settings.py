@@ -40,6 +40,19 @@ class Field:
     help: str = ""
 
 
+# 实测能用的模型（2026-09-10 / 09-14 经 pi 实跑，过程记在 tools/content-pipeline/models.yaml）。
+# 只做下拉选项：真正生效的是宿主机上的 models.env，由 create_runner 按下面这几个设置渲染。
+# pi 的请求全走 7890 代理，到得了境外、到不了国内 —— deepseek 官方、硅基流动这类
+# 国内直连网关在这台机器上用不了，所以不列进来。
+MODEL_CHOICES: tuple[str, ...] = (
+    "nai-chat/deepseek-v4.1-flash",
+    "nai-chat/deepseek-v4-pro",
+    "nai-chat/hy4-preview",
+    "nai-chat/kimi-k3",
+    "nai-chat/glm-5.3",
+    "nai-chat/gpt-5.6-sol",
+)
+
 EDITABLE: tuple[Field, ...] = (
     # -- translation --------------------------------------------------------
     Field("translate_provider", "choice", env.translate_provider, "translation",
@@ -83,8 +96,9 @@ EDITABLE: tuple[Field, ...] = (
 
     # -- daily report -------------------------------------------------------
     Field("report_enabled", "bool", True, "report", "启用每日日报"),
-    Field("report_hour", "int", 7, "report", "生成时刻（几点）", (),
-          "按下面的时区算。到点后为「前一天」排一个生成任务。"),
+    Field("report_hour", "int", 8, "report", "生成时刻（几点）", (),
+          "按下面的时区算。到点后一分钟内为「前一天」排一个生成任务，生成本身还要几分钟；"
+          "日报一出来，就按「CreateHub 视频」里的开关自动出片。"),
     Field("report_timezone", "str", "Asia/Shanghai", "report", "日报时区", (),
           "决定「一天」从几点到几点。服务器时钟是 UTC，这里不填对会整体偏 8 小时。"),
     Field("report_provider", "str", "nai-chat", "report", "pi 的 provider", (),
@@ -94,6 +108,58 @@ EDITABLE: tuple[Field, ...] = (
     Field("report_model", "str", "glm-5.3-flash", "report", "日报模型", (),
           "runner 调 `pi --model` 用。"),
     Field("report_retention_days", "int", 120, "report", "日报保留天数", (), "填 0 表示永久保留。"),
+
+    # -- createhub ----------------------------------------------------------
+    # 视频线的开关。每一个都是系统总览页上的一条「连线」：关掉就是把两个模块断开，
+    # 不用改代码，也不用去动 systemd 单元。
+    Field("createhub_daily_auto", "bool", True, "createhub", "日报生成后自动出日报片", (),
+          "日报一生成完就排一条日报视频。关掉后日报照常生成，视频要在 CreateHub 里手动排。"),
+    Field("createhub_material_on_star", "bool", True, "createhub", "收藏的文章自动出片", (),
+          "在阅读器里点 ★ 收藏的文章自动进素材队列。"),
+    Field("createhub_autoselect_enabled", "bool", True, "createhub", "从日报里自动挑选题出片", (),
+          "不用收藏：日报生成后，按日报里的排序自动挑几条单独做成视频。"
+          "写稿时 pi 还会按写作规范再判一次，撑不起一条片子的会自动退回。"),
+    Field("createhub_autoselect_per_day", "int", 2, "createhub", "每份日报自动挑几条", (),
+          "一条片子在服务器上要跑四五十分钟，而且同一时间只出一条，挑多了会排到第二天。"),
+    Field("createhub_autoselect_exclude", "str", "", "createhub", "自动挑选时排除的关键词", (),
+          "逗号分隔。标题、来源或日报点评里出现任何一个就跳过，例如：招聘,融资,抽奖。"),
+    Field("createhub_tutorial_enabled", "bool", False, "createhub", "每天自动出 WorkBuddy 教程片", (),
+          "从 WorkBuddy 实战蓝皮书和社区案例里带截图的小节，按顺序每天排几条做成教程视频"
+          "（一个小节一条，不经 pi 写稿，排过的不再排）。到上面日报的钟点之后排。"),
+    Field("createhub_tutorial_per_day", "int", 3, "createhub", "每天出几条教程片", (),
+          "和新闻片排同一个队，按先来后到出，同一时间只出一条。"),
+    Field("createhub_tutorial_auto_upload", "bool", False, "createhub", "教程片也自动上传", (),
+          "教程片用的是别人写的教程和截图（简介里会带上出处），默认出完停在「待确认」等你看。"
+          "要「出片后自动上传」也开着，这个开关才起作用。"),
+    Field("createhub_screenshots", "bool", True, "createhub", "新闻片自动截原网页", (),
+          "写稿时把原文、官方公告、讨论串截下来，关键那句标黄；片子讲到那条事实就切到截图。"),
+    Field("createhub_auto_upload", "bool", False, "createhub", "出片后自动上传（跳过人工确认）", (),
+          "打开后新出的片子不再停在「待确认」，直接交给上传线发出去。"
+          "发出去就收不回，建议先看几条片子的质量再打开。只影响打开之后才开始出的片子。"),
+    Field("createhub_upload_douyin", "bool", True, "createhub", "上传到抖音"),
+    Field("createhub_upload_bilibili", "bool", True, "createhub", "上传到 B 站"),
+    Field("createhub_upload_kuaishou", "bool", True, "createhub", "上传到快手"),
+    Field("createhub_upload_xiaohongshu", "bool", False, "createhub", "上传到小红书", (),
+          "小红书每次发布都要扫码验证，自动上传基本发不出去，默认关。"),
+
+    # -- models -------------------------------------------------------------
+    # 产线上调模型的三处。值写成 provider/model。
+    #
+    # 键名和 models.yaml 里的渠道名是**一一对应的**：`model_` + 渠道名（横杠换下划线）。
+    # 宿主机上的 create_runner 每 2 分钟按这个约定把值写回 models.yaml，再渲染成
+    # systemd 读的 models.env（tools/content-pipeline/apply.mjs）。所以改模型在网页上改就行，
+    # 不用 ssh 上去改文件；下一次跑的那个单元就用新值。
+    Field("model_infohub_report", "choice", "nai-chat/deepseek-v4.1-flash", "models",
+          "日报写稿模型", MODEL_CHOICES,
+          "每天把前一天的信息源汇总成日报。改完下一份日报生效。"),
+    Field("model_content_factory_daily", "choice", "nai-chat/deepseek-v4.1-flash", "models",
+          "视频写稿 · 外行复述 · 每日图文模型", MODEL_CHOICES,
+          "CreateHub 新闻片的写稿、写完之后的外行复述，以及内容工厂每天 07:00 的图文稿，"
+          "用的都是它。只影响改完之后才认领的任务。"),
+    Field("model_tuoken_pi", "choice", "nai-chat/deepseek-v4.1-flash", "models",
+          "教程写稿 · 成稿分镜模型", MODEL_CHOICES,
+          "tuoken 调 pi 的两处：每天 06:00 写教程草稿，和出片前把稿子拆成分镜 plan.mjs。"
+          "这两处读的是同一对环境变量，只能一起换。"),
 
     # -- collection ---------------------------------------------------------
     Field("rss_interval_minutes", "int", env.rss_interval_minutes, "collection",
@@ -118,12 +184,42 @@ EDITABLE: tuple[Field, ...] = (
           "MediaCrawler 服务地址", (),
           "国内平台（小红书/抖音/B站/知乎等）的采集边车，例如 http://mediacrawler:8000。"
           "留空则这些源不抓取。"),
+    Field("douyin_hot_interval_minutes", "int", 60, "collection",
+          "抖音热榜抓取间隔（分钟）", (),
+          "匿名网页接口，直连不走代理。返回空内容会记为失败。"),
+    Field("xhs_hot_60s_interval_minutes", "int", 120, "collection",
+          "小红书热榜（第三方 60s 接口）抓取间隔（分钟）", (),
+          "经第三方公开接口 60s.viki.moe 获取，随时可能失效；不想用就在侧栏停用这个源。"),
     Field("twitter_bridge", "str", "", "collection",
           "X (Twitter) 桥接地址", (),
           "X 没有免费 RSS，需自备桥接。填含 {handle} 占位符的地址，"
           "例如自建 RSSHub 的 https://your-rsshub/twitter/user/{handle}。留空则 X 源不抓取。"),
     Field("retention_days", "int", env.retention_days, "collection",
           "内容保留天数", (), "填 0 表示永久保留。加星的内容永远不会被清理。"),
+
+    # -- demand radar -------------------------------------------------------
+    # 按关键词找「有人在求工具 / 愿意付钱」的帖子。搜索词本身是侧栏里的源（加删源就是改方向），
+    # 这里只放账号、边车地址和频率。这几类源默认开痛点扫描，打分见上面的「痛点雷达」。
+    Field("x_search_auth_token", "secret", "", "radar", "X 账号 auth_token", (),
+          "X 搜索要一个登录的 X 账号：浏览器登录 x.com 后，在开发者工具 → Application → Cookies 里"
+          "复制 auth_token 的值。务必用小号——自动搜索有被限制的风险。留空则 X 搜索源不抓取。"),
+    Field("x_search_interval_minutes", "int", 1440, "radar", "X 搜索间隔（分钟）", (),
+          "默认一天一轮。每个搜索词一轮请求一次；调太密容易被 X 限流。"),
+    Field("x_search_per_query", "int", 20, "radar", "X 每个搜索词取几条"),
+    Field("xhs_mcp_url", "str", "", "radar", "xiaohongshu-mcp 地址", (),
+          "小红书搜索靠这个边车（ops/xhs-mcp/README.md），例如 http://host.docker.internal:18060。"
+          "留空则小红书搜索源不抓取。"),
+    Field("xhs_mcp_token", "secret", "", "radar", "xiaohongshu-mcp 口令", (),
+          "边车启动时 -token 设的值；边车只监听本机、没设口令就留空。"),
+    Field("xhs_search_interval_minutes", "int", 1440, "radar", "小红书搜索间隔（分钟）", (),
+          "默认一天一轮。登录的那个号每搜一次、每开一条详情都会被平台记账，别调太密。"),
+    Field("xhs_search_details", "int", 3, "radar", "小红书每个词开几条详情", (),
+          "搜索结果只有标题；标题像在求助的才开详情取正文。填 0 只要标题。"),
+    Field("v2ex_interval_minutes", "int", 180, "radar", "V2EX 抓取间隔（分钟）"),
+    Field("epwk_interval_minutes", "int", 1440, "radar", "一品威客抓取间隔（分钟）", (),
+          "任务大厅只能匿名看第一页，一天一轮足够。"),
+    Field("epwk_details", "int", 8, "radar", "一品威客每个分类开几条详情", (),
+          "按任务号取最新的几条开详情拿需求描述；其余只有标题和预算。"),
 )
 
 BY_KEY = {f.key: f for f in EDITABLE}

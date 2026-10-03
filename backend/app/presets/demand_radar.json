@@ -1,0 +1,57 @@
+{
+  "title": "需求雷达",
+  "description": "按关键词搜「有人在求工具 / 愿意付钱 / 嫌手工太麻烦」的帖子，全部开痛点扫描。X 要在设置里填账号，小红书要部署 xiaohongshu-mcp 边车，其余开箱即用。",
+  "folder": "需求雷达",
+  "pain_scan": true,
+  "feeds": [
+    {"kind": "reddit", "external_id": "SomebodyMakeThis", "title": "r/SomebodyMakeThis"},
+    {"kind": "reddit", "external_id": "AppIdeas", "title": "r/AppIdeas"},
+    {"kind": "reddit", "external_id": "smallbusiness", "title": "r/smallbusiness"},
+    {"kind": "reddit", "external_id": "forhire", "title": "r/forhire"},
+    {"kind": "reddit", "external_id": "slavelabour", "title": "r/slavelabour"},
+    {"kind": "reddit", "external_id": "Automate", "title": "r/Automate"},
+    {"kind": "reddit", "external_id": "search:\"is there a tool\"", "title": "Reddit 搜：\"is there a tool\""},
+    {"kind": "reddit", "external_id": "search:\"is there an app\"", "title": "Reddit 搜：\"is there an app\""},
+    {"kind": "reddit", "external_id": "search:\"would pay for\"", "title": "Reddit 搜：\"would pay for\""},
+    {"kind": "reddit", "external_id": "search:\"willing to pay\" tool", "title": "Reddit 搜：\"willing to pay\" tool"},
+    {"kind": "reddit", "external_id": "search:\"someone should build\"", "title": "Reddit 搜：\"someone should build\""},
+    {"kind": "reddit", "external_id": "search:\"wish there was an app\"", "title": "Reddit 搜：\"wish there was an app\""},
+
+    {"kind": "hackernews", "external_id": "ask:\"is there a tool\"", "title": "Ask HN：\"is there a tool\""},
+    {"kind": "hackernews", "external_id": "ask:\"would pay for\"", "title": "Ask HN：\"would pay for\""},
+    {"kind": "hackernews", "external_id": "ask:\"looking for a tool\"", "title": "Ask HN：\"looking for a tool\""},
+    {"kind": "hackernews", "external_id": "ask:\"is there a way to automate\"", "title": "Ask HN：\"is there a way to automate\""},
+
+    {"kind": "v2ex", "external_id": "qna:ask", "title": "V2EX 问与答（求工具 / 有偿）"},
+    {"kind": "v2ex", "external_id": "outsourcing", "title": "V2EX 外包"},
+    {"kind": "v2ex", "external_id": "jobs:gig", "title": "V2EX 酷工作（外包 / 兼职）"},
+    {"kind": "v2ex", "external_id": "programmer:ask", "title": "V2EX 程序员（求工具）"},
+
+    {"kind": "epwk", "external_id": "all", "title": "一品威客 · 全部任务"},
+    {"kind": "epwk", "external_id": "qtkf", "title": "一品威客 · 其他软件开发"},
+    {"kind": "epwk", "external_id": "zhinengtidingzhi", "title": "一品威客 · 智能体定制"},
+    {"kind": "epwk", "external_id": "aigc", "title": "一品威客 · AIGC 技术"},
+
+    {"kind": "x_search", "external_id": "\"is there a tool\" -filter:links -filter:replies lang:en", "title": "X 搜：is there a tool"},
+    {"kind": "x_search", "external_id": "\"I would pay for\" (app OR tool OR software) -filter:links lang:en", "title": "X 搜：I would pay for"},
+    {"kind": "x_search", "external_id": "\"someone should build\" -filter:links lang:en", "title": "X 搜：someone should build"},
+    {"kind": "x_search", "external_id": "\"wish there was an app\" -filter:links lang:en", "title": "X 搜：wish there was an app"},
+    {"kind": "x_search", "external_id": "\"is there an AI that\" -filter:links -filter:replies lang:en", "title": "X 搜：is there an AI that"},
+    {"kind": "x_search", "external_id": "\"looking for a tool\" -filter:links lang:en", "title": "X 搜：looking for a tool"},
+    {"kind": "x_search", "external_id": "\"有没有什么工具\" -filter:links lang:zh", "title": "X 搜：有没有什么工具"},
+    {"kind": "x_search", "external_id": "\"有没有软件\" -filter:links lang:zh", "title": "X 搜：有没有软件"},
+    {"kind": "x_search", "external_id": "\"求推荐\" (软件 OR 工具 OR 插件) -filter:links lang:zh", "title": "X 搜：求推荐 软件/工具"},
+    {"kind": "x_search", "external_id": "\"有偿\" (脚本 OR 小程序 OR 自动化) -filter:links lang:zh", "title": "X 搜：有偿 脚本/小程序"},
+
+    {"kind": "xhs_search", "external_id": "有没有工具能", "title": "小红书搜：有没有工具能"},
+    {"kind": "xhs_search", "external_id": "求推荐软件", "title": "小红书搜：求推荐软件"},
+    {"kind": "xhs_search", "external_id": "有没有软件可以", "title": "小红书搜：有没有软件可以"},
+    {"kind": "xhs_search", "external_id": "每天手动 太麻烦", "title": "小红书搜：每天手动 太麻烦"},
+    {"kind": "xhs_search", "external_id": "求一个小程序", "title": "小红书搜：求一个小程序"},
+    {"kind": "xhs_search", "external_id": "找人做 小程序", "title": "小红书搜：找人做 小程序"},
+    {"kind": "xhs_search", "external_id": "AI 能不能帮我", "title": "小红书搜：AI 能不能帮我"},
+    {"kind": "xhs_search", "external_id": "有偿求助 软件", "title": "小红书搜：有偿求助 软件"},
+    {"kind": "xhs_search", "external_id": "自动化 求助", "title": "小红书搜：自动化 求助"},
+    {"kind": "xhs_search", "external_id": "excel 太麻烦", "title": "小红书搜：excel 太麻烦"}
+  ]
+}

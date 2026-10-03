@@ -8,6 +8,13 @@ export type FeedKind =
   | 'twitter'
   | 'reddit'
   | 'mediacrawler'
+  | 'douyin_hot'
+  | 'xhs_hot_60s'
+  | 'push'
+  | 'x_search'
+  | 'xhs_search'
+  | 'v2ex'
+  | 'epwk'
 
 export interface Feed {
   id: number
@@ -20,6 +27,8 @@ export interface Feed {
   sort_order: number
   /** Whether the pain-point scorer reads this feed's entries. */
   pain_scan: boolean
+  /** 「常用源」：右键收藏的源，侧栏钉在分组上面。 */
+  is_favorite: boolean
   unread: number
   last_fetched_at: string | null
   last_error: string | null
@@ -122,21 +131,35 @@ export interface ClientConfig {
   pain_enabled: boolean
   pain_min_score: number
   mediacrawler_enabled: boolean
+  x_search_enabled: boolean
+  xhs_search_enabled: boolean
+}
+
+export interface Preset {
+  name: string
+  title: string
+  description: string
+  count: number
 }
 
 // ---------------------------------------------------------------- CreateHub --
-// The video queue. Tasks are created by starring an entry (material) or by a
-// daily report finishing (daily), and produced on the host by the CreateHub
-// runner -- the UI only lists, manually enqueues and reads status.
+// The video queue. Tasks are created by starring an entry (material), by a
+// daily report finishing (daily), or by the daily tutorial pass picking sections
+// from the illustrated tutorial library (tutorial), and produced on the host by
+// the CreateHub runner -- the UI only lists, manually enqueues and reads status.
 
-export type CreateTaskKind = 'material' | 'daily'
+export type CreateTaskKind = 'material' | 'daily' | 'tutorial'
 
 export type CreateTaskStatus = 'pending' | 'running' | 'ready' | 'failed'
+
+/** How a task got into the queue. Null for tasks queued before the field existed. */
+export type CreateTaskOrigin = 'star' | 'auto' | 'report' | 'manual'
 
 export interface CreateTask {
   id: number
   kind: CreateTaskKind
   status: CreateTaskStatus
+  origin: CreateTaskOrigin | null
   slug: string
   title: string
   source: string | null
@@ -151,6 +174,29 @@ export interface CreateTask {
   requested_at: string
   started_at: string | null
   finished_at: string | null
+}
+
+/** 教程库里的一个单元：现成带图教程的一个小节，做成一条教程片。 */
+export interface TutorialItem {
+  key: string
+  order: number
+  title: string
+  lib: string
+  source: string
+  part: string | null
+  chapter: string
+  section: string
+  images: number
+  chars: number
+  url: string | null
+  task: { id: number; status: CreateTaskStatus } | null
+}
+
+export interface TutorialLibrary {
+  updated_at: string | null
+  count: number
+  remaining: number
+  items: TutorialItem[]
 }
 
 export type SettingKind = 'str' | 'int' | 'bool' | 'secret' | 'choice'
@@ -172,7 +218,10 @@ export const GROUP_LABEL: Record<string, string> = {
   ai: 'AI 通路',
   pain: '痛点雷达',
   report: '每日日报',
+  createhub: 'CreateHub 视频',
+  models: '模型',
   collection: '抓取',
+  radar: '需求雷达',
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -214,9 +263,27 @@ export const api = {
   addFeed: (body: { kind: FeedKind; external_id: string; title?: string; folder?: string }) =>
     request<Feed>('/feeds', { method: 'POST', body: JSON.stringify(body) }),
 
+  presets: () => request<Preset[]>('/presets'),
+
+  xhsStatus: () => request<{ logged_in: boolean; username: string | null }>('/radar/xhs/status'),
+
+  xhsQrcode: () =>
+    request<{ logged_in: boolean; img: string | null; timeout: string | null }>('/radar/xhs/qrcode', {
+      method: 'POST',
+    }),
+
+  applyPreset: (name: string) =>
+    request<{ added: number; skipped: number }>(`/presets/${encodeURIComponent(name)}`, { method: 'POST' }),
+
   updateFeed: (
     id: number,
-    body: { title?: string; folder?: string | null; is_active?: boolean; pain_scan?: boolean },
+    body: {
+      title?: string
+      folder?: string | null
+      is_active?: boolean
+      pain_scan?: boolean
+      is_favorite?: boolean
+    },
   ) => request<Feed>(`/feeds/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
   deleteFeed: (id: number) => request<void>(`/feeds/${id}`, { method: 'DELETE' }),
@@ -265,7 +332,7 @@ export const api = {
   update: (id: number, body: { is_read?: boolean; is_starred?: boolean }) =>
     request<Entry>(`/entries/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
-  markAllRead: (body: { feed_id?: number; folder?: string }) =>
+  markAllRead: (body: { feed_id?: number; folder?: string; kind?: FeedKind }) =>
     request<{ updated: number }>('/entries/mark-all-read', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -299,7 +366,7 @@ export const api = {
   createTasks: (kind?: CreateTaskKind) =>
     request<CreateTask[]>(`/createhub/tasks${kind ? `?kind=${kind}` : ''}`),
 
-  enqueueCreate: (body: { entry_id?: number; report_date?: string }) =>
+  enqueueCreate: (body: { entry_id?: number; report_date?: string; tutorial_key?: string }) =>
     request<{ task: CreateTask; created: boolean }>('/createhub/tasks', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -314,6 +381,170 @@ export const api = {
   /** The produced mp4 is streamed by the API from the store; a plain link so
    *  the browser's own player handles it (and "save as" comes for free). */
   createVideoUrl: (id: number) => `${BASE}/createhub/tasks/${id}/video`,
+
+  /** 教程库：带图教程的小节，按出片顺序，带每条在队列里的状态。 */
+  tutorials: () => request<TutorialLibrary>('/createhub/tutorials'),
+
+  /** 按一份日报（默认最新）现在就自动挑一次选题。额度和日报生成后自动触发的是同一份。 */
+  autoselect: (reportDate?: string) =>
+    request<{ report_date: string; limit: number; picked: CreateTask[] }>('/createhub/autoselect', {
+      method: 'POST',
+      body: JSON.stringify(reportDate ? { report_date: reportDate } : {}),
+    }),
+
+  // ---- 首页 -----------------------------------------------------------------
+  home: () => request<HomeStats>('/home'),
+
+  // ---- 系统总览 -------------------------------------------------------------
+  system: () => request<SystemOverview>('/system'),
+}
+
+// -------------------------------------------------------------------- 首页 --
+// 后端 /home 一次算好：今天进了多少、处理了多少、渠道能不能用、雷达挑了什么。
+
+/** 首页卡片里引用的一条内容，只带列表需要的字段。 */
+export interface EntryBrief {
+  id: number
+  feed_id: number
+  feed_title: string
+  feed_kind: FeedKind
+  title: string
+  title_translated: string | null
+  url: string | null
+  published_at: string | null
+  is_read: boolean
+  is_starred: boolean
+}
+
+export interface PainPick extends EntryBrief {
+  score: number
+  one_liner: string | null
+  who: string | null
+  opportunity: string | null
+}
+
+export interface KindStat {
+  kind: FeedKind
+  feeds: number
+  active: number
+  healthy: number
+  erroring: number
+  today: number
+}
+
+export interface HomeStats {
+  generated_at: string
+  today: string
+  pain_min_score: number
+  pain_enabled: boolean
+  entries: {
+    today: number
+    last_24h: number
+    translated_today: number
+    pain_scored_today: number
+    pain_hits_today: number
+    unread: number
+    starred: number
+  }
+  /** 过去 24 小时每小时新增条数，最后一格是当前这一小时。 */
+  hourly: number[]
+  feeds: {
+    total: number
+    active: number
+    healthy: number
+    erroring: number
+    paused: number
+    silent_today: number
+    by_kind: KindStat[]
+    top_today: { id: number; title: string; kind: FeedKind; count: number }[]
+    problems: { id: number; title: string; kind: FeedKind; error: string; error_count: number }[]
+  }
+  pain_picks: PainPick[]
+  report: {
+    date: string
+    status: ReportStatus
+    headline: string | null
+    overview: string | null
+    entry_count: number
+    sections: { category: string; count: number }[]
+  } | null
+  create: {
+    pending: number
+    running: number
+    ready: number
+    failed: number
+    ready_today: number
+    running_title: string | null
+    last_ready: { id: number; title: string; kind: CreateTaskKind } | null
+  }
+  lucky: EntryBrief | null
+}
+
+// ---------------------------------------------------------------- 系统总览 --
+// 线、模块、连线来自宿主机采集器（tools/system/collect.py 按 modules.json 每分钟探测一次），
+// 后端再补上数据库里的数字（live）和设置值（settings，不含密钥）。
+
+export type ModuleState = 'ok' | 'warn' | 'error' | 'off' | 'unknown'
+
+export interface SystemLine {
+  id: string
+  name: string
+  desc: string
+  /** 这条线上的模块是不是一条先后相接的流水线（画箭头）。基础设施这种就不是。 */
+  flow?: boolean
+}
+
+export interface SystemModule {
+  id: string
+  line: string
+  name: string
+  kind: string
+  desc?: string
+  schedule?: string
+  entry?: string
+  /**
+   * 这个模块调模型时用的渠道（models.yaml 里的渠道名）。设置键就是 `model_` 加上它、
+   * 横杠换下划线 —— 流程图页按这个约定找出该模块的模型选项，不另外维护一张对照表。
+   */
+  model_channel?: string
+  config?: { label: string; path?: string; setting_group?: string; note?: string }[]
+  status?: {
+    state: ModuleState
+    text: string
+    last_run?: string | null
+    next_run?: string | null
+    detail?: string | null
+  }
+}
+
+export interface SystemEdge {
+  from: string
+  to: string
+  label: string
+  /** 控制这条连线的设置键；没有就是固定的数据流。 */
+  setting?: string | null
+  /** 设置为 true 时连线反而是断开的。 */
+  invert?: boolean
+}
+
+export interface SystemOverview {
+  generated_at?: string
+  age_seconds: number | null
+  problem: string | null
+  host?: {
+    name?: string
+    uptime?: string
+    load?: number[]
+    mem?: { used_gb: number; total_gb: number }
+    disk?: { used_gb: number; total_gb: number }
+  }
+  lines?: SystemLine[]
+  modules?: SystemModule[]
+  edges?: SystemEdge[]
+  /** 流程图页画哪几条线、哪些模块不画（modules.json 的 map 段，采集器原样带过来）。 */
+  map?: { lines?: string[]; hide?: string[] }
+  live: Record<string, string[]>
+  settings: Record<string, string | number | boolean>
 }
 
 export const KIND_LABEL: Record<FeedKind, string> = {
@@ -324,4 +555,11 @@ export const KIND_LABEL: Record<FeedKind, string> = {
   twitter: 'X',
   reddit: 'Reddit',
   mediacrawler: '国内社区',
+  douyin_hot: '抖音热榜',
+  xhs_hot_60s: '小红书热榜（第三方）',
+  push: '外部推送',
+  x_search: 'X 搜索',
+  xhs_search: '小红书搜索',
+  v2ex: 'V2EX',
+  epwk: '一品威客',
 }

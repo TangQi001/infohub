@@ -27,3 +27,9 @@ dist/
 .DS_Store
 .idea/
 .vscode/
+
+# Agent scratch and hand-made backups (kept on disk, never committed)
+.agent-tmp/
+*.bak
+*.bak-*
+*.bak[0-9]*

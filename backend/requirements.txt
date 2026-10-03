@@ -11,3 +11,4 @@ APScheduler==3.11.0
 telethon==1.38.1
 PySocks==1.7.1
 weasyprint==63.1
+twscrape==0.20.1
