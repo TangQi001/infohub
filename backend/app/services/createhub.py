@@ -275,6 +275,36 @@ def enqueue_file(
     return task, True
 
 
+def enqueue_files(
+    db: Session, items: list[dict], title: str, brief: str = "", origin: str = "manual", source: str = "素材"
+) -> tuple[CreateTask, bool]:
+    """选中的几项（文件 / 文件夹，可以跨根目录）加一句提示词，做成**一条**视频。Returns (task, created).
+
+    和 enqueue_file 的区别：slug 把提示词也算进去——同一批素材换个说法再做一条是常事，
+    不能因为「这几个文件做过了」就挡回去。一模一样的素材加一模一样的提示词才算同一条。
+    """
+    norm = [{"root": i["root"], "path": i["path"]} for i in items]
+    key = json.dumps({"items": norm, "brief": brief.strip()}, ensure_ascii=False, sort_keys=True)
+    slug = f"assets-{hashlib.sha1(key.encode('utf-8')).hexdigest()[:14]}"
+    task = db.execute(select(CreateTask).where(CreateTask.slug == slug)).scalar_one_or_none()
+    if task is not None:
+        if task.status == CreateTaskStatus.failed:
+            return task, _revive(task)
+        return task, False
+    task = CreateTask(
+        kind=CreateTaskKind.file,
+        status=CreateTaskStatus.pending,
+        slug=slug,
+        title=(title or "(未命名)")[:600],
+        source=source[:200],
+        extra=json.dumps({"items": norm, "brief": brief}, ensure_ascii=False),
+        origin=origin,
+    )
+    db.add(task)
+    db.flush()
+    return task, True
+
+
 def tutorial_pass(db: Session, conf: dict, tz) -> list[CreateTask]:
     """到日报的钟点之后，把今天的教程片补够「每天几条」。返回这次新排进队列的任务。
 

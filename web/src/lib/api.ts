@@ -323,6 +323,40 @@ export interface FileListing {
   task: { id: number; status: CreateTaskStatus } | null
 }
 
+/** 「文件」页的素材分组：一张收藏夹，带自由的键值标签。 */
+export interface AssetGroup {
+  id: number
+  name: string
+  tags: [string, string][]
+  note: string
+  count: number
+  created_at: string | null
+}
+
+export interface GroupItem {
+  id: number
+  root: string
+  root_label: string
+  path: string
+  name: string
+  type: 'dir' | 'file' | 'missing'
+  size?: number
+  count?: number | null
+  task?: { id: number; status: CreateTaskStatus } | null
+}
+
+export interface AssetRef {
+  root: string
+  path: string
+}
+
+/** AI 规划出来的一条视频（还没排队，人改完再确认）。 */
+export interface PlannedVideo {
+  title: string
+  brief: string
+  items: (AssetRef & { name: string })[]
+}
+
 export type BeatreelSection = 'llm' | 'image' | 'tts' | 'video'
 
 export interface BeatreelSectionConfig {
@@ -602,6 +636,50 @@ export const api = {
   /** 开关一个定时器（enable --now / disable --now），宿主机助手去做。 */
   setUnit: (unit: string, on: boolean) =>
     request<OpsRequest>('/workbench/units', { method: 'POST', body: JSON.stringify({ unit, on }) }),
+
+  groups: () => request<AssetGroup[]>('/workbench/groups'),
+  createGroup: (body: { name: string; tags?: [string, string][]; note?: string }) =>
+    request<AssetGroup>('/workbench/groups', { method: 'POST', body: JSON.stringify(body) }),
+  updateGroup: (id: number, body: { name?: string; tags?: [string, string][]; note?: string }) =>
+    request<AssetGroup>(`/workbench/groups/${id}`, { method: 'PATCH', body: JSON.stringify({ name: '', ...body }) }),
+  deleteGroup: (id: number) => request<void>(`/workbench/groups/${id}`, { method: 'DELETE' }),
+  groupItems: (id: number) => request<{ group: AssetGroup; items: GroupItem[] }>(`/workbench/groups/${id}/items`),
+  addGroupItems: (id: number, items: AssetRef[]) =>
+    request<{ added: number }>(`/workbench/groups/${id}/items`, { method: 'POST', body: JSON.stringify({ items }) }),
+  removeGroupItem: (gid: number, itemId: number) =>
+    request<void>(`/workbench/groups/${gid}/items/${itemId}`, { method: 'DELETE' }),
+  /** 往分组里传一个文件；relPath 带着文件夹结构（传整个文件夹时）。请求体就是文件本身。 */
+  uploadToGroup: async (gid: number, relPath: string, file: File): Promise<{ path: string; size: number }> => {
+    const res = await fetch(`${BASE}/workbench/groups/${gid}/upload?path=${encodeURIComponent(relPath)}`, {
+      method: 'PUT',
+      body: file,
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail ?? detail
+      } catch {
+        /* no JSON body */
+      }
+      throw new Error(`${relPath}：${detail}`)
+    }
+    return res.json()
+  },
+  assetsVideo: (body: { items: AssetRef[]; title?: string; prompt?: string }) =>
+    request<{ task: { id: number; status: CreateTaskStatus; slug: string; title: string }; created: boolean }>(
+      '/workbench/assets/video',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  planAssets: (body: { items: AssetRef[]; instruction: string; max_videos: number }) =>
+    request<{ videos: PlannedVideo[]; note: string; units: number }>('/workbench/assets/plan', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  commitPlan: (videos: { title: string; brief: string; items: AssetRef[] }[]) =>
+    request<{ tasks: { id: number; title: string; created: boolean; status: CreateTaskStatus }[] }>(
+      '/workbench/assets/plan/commit',
+      { method: 'POST', body: JSON.stringify({ videos }) },
+    ),
 
   fileRoots: () => request<FileRoot[]>('/workbench/files/roots'),
   files: (root: string, path: string) =>

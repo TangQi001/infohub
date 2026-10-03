@@ -3,9 +3,12 @@ import {
   api,
   type CreateTaskStatus,
   type EngineInfo,
+  type AssetGroup,
   type FileItem,
   type FileListing,
   type FileRoot,
+  type GroupItem,
+  type PlannedVideo,
   type FactoryBoard,
   type FactoryItem,
   type FactoryItemFull,
@@ -950,7 +953,6 @@ function EnginePage() {
 const PREVIEW_TEXT = /\.(md|markdown|txt|json|ya?ml|csv|log)$/i
 const PREVIEW_IMAGE = /\.(png|jpe?g|webp|gif|svg)$/i
 const PREVIEW_VIDEO = /\.(mp4|webm|mov)$/i
-const VIDEO_OK = /\.(md|markdown|txt|png|jpe?g|webp|gif)$/i
 
 /** 相对路径拼接，处理 ./ 和 ../（Markdown 里的图片地址都是相对那篇文章的）。 */
 function joinRel(dir: string, rel: string): string | null {
@@ -1035,248 +1037,694 @@ function FilePreview({ root, path, onClose }: { root: string; path: string; onCl
   )
 }
 
+type FilesView = { kind: 'group'; id: number } | { kind: 'root'; root: string; path: string }
+type Picked = { root: string; path: string; name: string; type: string }
+const pickKey = (root: string, path: string) => `${root}:${path}`
+const GROUP_EXTS = /\.(md|markdown|txt|png|jpe?g|webp|gif|mp4|mov|pdf)$/i
+
+/**
+ * 「文件」页（2026-10-03 第二版）：左边是分组和目录，右边是内容，底下是选中栏。
+ *
+ * - 分组：一张收藏夹，带自由的键值标签（只用来归类、筛选）。往组里能传文件和整个文件夹，
+ *   也能把目录里现有的东西加进来（勾上 → 加入分组）。
+ * - 选中：在分组里、在任何目录里都能勾，跨页面保留，底下的选中栏一直在。
+ *   写一句提示词 →「生成一条视频」；或者「让 AI 规划多条」：AI 读完素材给出几条方案，
+ *   你改标题、要求、删掉不要的，确认后才排进队列。
+ */
 function FilesPage({ onQueued }: { onQueued: () => void }) {
-  const [roots, setRoots] = useState<FileRoot[] | null>(null)
-  const [root, setRoot] = useState<string>(() => {
+  const [roots, setRoots] = useState<FileRoot[]>([])
+  const [groups, setGroups] = useState<AssetGroup[]>([])
+  const [view, setView] = useState<FilesView>(() => {
     try {
-      return window.localStorage.getItem('infohub.files.root') || 'wb'
+      const raw = window.localStorage.getItem('infohub.files.view')
+      if (raw) return JSON.parse(raw) as FilesView
     } catch {
-      return 'wb'
+      /* 记不住就从 WorkBuddy 教程开始 */
     }
+    return { kind: 'root', root: 'wb', path: '' }
   })
-  const [path, setPath] = useState('')
   const [listing, setListing] = useState<FileListing | null>(null)
+  const [groupData, setGroupData] = useState<{ group: AssetGroup; items: GroupItem[] } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loading, setLoading] = useState(false)
-  const [preview, setPreview] = useState<string | null>(null)
+  const [preview, setPreview] = useState<{ root: string; path: string } | null>(null)
   const [filter, setFilter] = useState('')
-  // 「做成视频」的小表单：对哪个路径、标题、要求。
-  const [making, setMaking] = useState<{ path: string; title: string; brief: string } | null>(null)
-  const [busy, setBusy] = useState(false)
+  const [tagFilter, setTagFilter] = useState<string | null>(null)
+  const [picked, setPicked] = useState<Map<string, Picked>>(new Map())
+  const [prompt, setPrompt] = useState('')
+  const [title, setTitle] = useState('')
+  const [maxVideos, setMaxVideos] = useState(5)
+  const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [plan, setPlan] = useState<{ videos: PlannedVideo[]; note: string } | null>(null)
+  const [newGroup, setNewGroup] = useState<string | null>(null)
+  const [newTag, setNewTag] = useState('')
+  const fileInput = useRef<HTMLInputElement>(null)
+  const dirInput = useRef<HTMLInputElement>(null)
+
+  // 上传文件夹用的 webkitdirectory 不在 React 的类型里，挂载后手动设上。
+  useEffect(() => {
+    dirInput.current?.setAttribute('webkitdirectory', '')
+  }, [])
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem('infohub.files.view', JSON.stringify(view))
+    } catch {
+      /* 无所谓 */
+    }
+  }, [view])
+
+  const loadGroups = useCallback(() => {
+    api.groups().then(setGroups).catch((err) => setError(errText(err)))
+  }, [])
 
   useEffect(() => {
     api.fileRoots().then(setRoots).catch((err) => setError(errText(err)))
-  }, [])
+    loadGroups()
+  }, [loadGroups])
 
   const load = useCallback(() => {
     setLoading(true)
-    api
-      .files(root, path)
-      .then((l) => {
-        setListing(l)
-        setError(null)
-      })
-      .catch((err) => {
-        setListing(null)
-        setError(errText(err))
-      })
-      .finally(() => setLoading(false))
-  }, [root, path])
+    setError(null)
+    const p =
+      view.kind === 'group'
+        ? api.groupItems(view.id).then((d) => {
+            setGroupData(d)
+            setListing(null)
+          })
+        : api.files(view.root, view.path).then((l) => {
+            setListing(l)
+            setGroupData(null)
+          })
+    p.catch((err) => setError(errText(err))).finally(() => setLoading(false))
+  }, [view])
 
   useEffect(() => {
     load()
   }, [load])
 
-  const openRoot = (id: string) => {
-    setRoot(id)
-    setPath('')
+  const go = (v: FilesView) => {
+    setView(v)
     setPreview(null)
     setFilter('')
-    try {
-      window.localStorage.setItem('infohub.files.root', id)
-    } catch {
-      /* 记不住就算了 */
-    }
+    setPlan(null)
   }
-  const go = (p: string) => {
-    setPath(p)
-    setPreview(null)
-    setFilter('')
-  }
-  const childPath = (name: string) => (path ? `${path}/${name}` : name)
 
-  const submit = async () => {
-    if (!making) return
-    setBusy(true)
+  const toggle = (p: Picked) =>
+    setPicked((prev) => {
+      const next = new Map(prev)
+      const k = pickKey(p.root, p.path)
+      if (next.has(k)) next.delete(k)
+      else next.set(k, p)
+      return next
+    })
+  const isPicked = (root: string, path: string) => picked.has(pickKey(root, path))
+  const pickedList = [...picked.values()]
+
+  const run = async (label: string, fn: () => Promise<string>) => {
+    setBusy(label)
     setMsg(null)
     try {
-      const r = await api.fileToVideo({ root, path: making.path, title: making.title, brief: making.brief })
-      setMsg({
-        ok: true,
-        text: r.created ? `已排进视频队列：「${making.title}」（beatreel 引擎，在「视频 → 文件做的」里看进度）` : '这个已经在队列里了（或做过了）',
-      })
-      setMaking(null)
-      onQueued()
+      setMsg({ ok: true, text: await fn() })
+    } catch (err) {
+      setMsg({ ok: false, text: errText(err) })
+    } finally {
+      setBusy(null)
+    }
+  }
+
+  // ---- 分组 ----
+  const createGroup = (name: string) =>
+    run('group', async () => {
+      const g = await api.createGroup({ name })
+      setNewGroup(null)
+      loadGroups()
+      go({ kind: 'group', id: g.id })
+      return `建好了分组「${g.name}」：可以往里传文件，或者在目录里勾选后「加入分组」`
+    })
+
+  const saveTags = (g: AssetGroup, tags: [string, string][]) =>
+    run('tags', async () => {
+      await api.updateGroup(g.id, { tags })
+      loadGroups()
+      load()
+      return '标签已保存'
+    })
+
+  const addTag = (g: AssetGroup) => {
+    const raw = newTag.trim()
+    if (!raw) return
+    const [k, ...rest] = raw.split(/[=＝:：]/)
+    setNewTag('')
+    void saveTags(g, [...g.tags, [k.trim(), rest.join('=').trim()]])
+  }
+
+  const upload = async (gid: number, files: File[]) => {
+    const ok = files.filter((f) => GROUP_EXTS.test(f.name))
+    const skipped = files.length - ok.length
+    if (!ok.length) {
+      setMsg({ ok: false, text: '没有能传的文件：只收 md / txt / 图片 / mp4 / mov / pdf' })
+      return
+    }
+    setBusy('upload')
+    setMsg(null)
+    try {
+      for (let i = 0; i < ok.length; i++) {
+        const f = ok[i]
+        const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name
+        setMsg({ ok: true, text: `上传中 ${i + 1}/${ok.length}：${rel}` })
+        await api.uploadToGroup(gid, rel, f)
+      }
+      setMsg({ ok: true, text: `传好了 ${ok.length} 个文件${skipped ? `（跳过 ${skipped} 个不支持的）` : ''}` })
+      loadGroups()
       load()
     } catch (err) {
       setMsg({ ok: false, text: errText(err) })
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
 
-  const crumbs = path ? path.split('/') : []
-  const items = (listing?.items ?? []).filter((i) => !filter || i.name.toLowerCase().includes(filter.toLowerCase()))
-  const rootMeta = roots?.find((r) => r.id === root)
+  const addToGroup = (gid: number) =>
+    run('add', async () => {
+      const r = await api.addGroupItems(gid, pickedList.map(({ root, path }) => ({ root, path })))
+      loadGroups()
+      if (view.kind === 'group' && view.id === gid) load()
+      return `加进了 ${r.added} 项（已经在组里的跳过）`
+    })
+
+  // ---- 出片 ----
+  const makeOne = () =>
+    run('video', async () => {
+      const r = await api.assetsVideo({
+        items: pickedList.map(({ root, path }) => ({ root, path })),
+        title: title.trim(),
+        prompt: prompt.trim(),
+      })
+      onQueued()
+      load()
+      return r.created
+        ? `已排进视频队列：「${r.task.title}」（beatreel 引擎，在「视频 → 文件做的」里看进度）`
+        : '同样的素材加同样的提示词已经排过了；换个说法会排成新的一条'
+    })
+
+  const makePlan = () =>
+    run('plan', async () => {
+      const r = await api.planAssets({
+        items: pickedList.map(({ root, path }) => ({ root, path })),
+        instruction: prompt.trim(),
+        max_videos: maxVideos,
+      })
+      setPlan({ videos: r.videos, note: r.note })
+      return `AI 读了 ${r.units} 个素材单元，规划了 ${r.videos.length} 条。看一遍，改好再确认。`
+    })
+
+  const commitPlan = () =>
+    run('commit', async () => {
+      if (!plan) return ''
+      const videos = plan.videos.filter((v) => v.title.trim() && v.items.length)
+      const r = await api.commitPlan(
+        videos.map((v) => ({ title: v.title, brief: v.brief, items: v.items.map(({ root, path }) => ({ root, path })) })),
+      )
+      setPlan(null)
+      onQueued()
+      const fresh = r.tasks.filter((t) => t.created).length
+      return `排进队列 ${fresh} 条${fresh < r.tasks.length ? `（${r.tasks.length - fresh} 条之前排过）` : ''}，在「视频 → 文件做的」里看进度`
+    })
+
+  const editPlan = (i: number, patch: Partial<PlannedVideo> | null) =>
+    setPlan((p) =>
+      p && {
+        ...p,
+        videos: patch === null ? p.videos.filter((_, j) => j !== i) : p.videos.map((v, j) => (j === i ? { ...v, ...patch } : v)),
+      },
+    )
+
+  // ---- 渲染 ----
+  const allTags = [...new Set(groups.flatMap((g) => g.tags.map(([k, v]) => (v ? `${k}=${v}` : k))))]
+  const shownGroups = tagFilter
+    ? groups.filter((g) => g.tags.some(([k, v]) => (v ? `${k}=${v}` : k) === tagFilter))
+    : groups
+  const currentGroup = view.kind === 'group' ? groupData?.group : undefined
+  const rootMeta = view.kind === 'root' ? roots.find((r) => r.id === view.root) : undefined
+  const crumbs = view.kind === 'root' && view.path ? view.path.split('/') : []
+  const childPath = (name: string) => (view.kind === 'root' && view.path ? `${view.path}/${name}` : name)
+  const rows =
+    view.kind === 'root'
+      ? (listing?.items ?? []).filter((i) => !filter || i.name.toLowerCase().includes(filter.toLowerCase()))
+      : []
+  const groupRows = (groupData?.items ?? []).filter((i) => !filter || i.name.toLowerCase().includes(filter.toLowerCase()))
+
+  const sideBtn = (active: boolean) =>
+    `flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs ${active ? 'bg-accent/12 font-medium text-accent' : 'hover:bg-surface-alt'}`
+
+  const Check = ({ on, onChange }: { on: boolean; onChange: () => void }) => (
+    <input type="checkbox" checked={on} onChange={onChange} className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]" />
+  )
 
   return (
-    <section className="flex min-w-[24rem] flex-1 flex-col overflow-hidden">
-      <header className="border-b border-line bg-surface px-5 py-3">
-        <h2 className="text-sm font-semibold">📁 文件</h2>
-        <p className="mt-0.5 text-xs text-ink-soft">
-          产线用到的素材和稿件都在这里：一层层点进去，点文件在右边预览；挑一个文件或整个文件夹「做成视频」（beatreel 引擎，文字和图一起交给它）。同步树和 tuoken 两处只读。
-        </p>
-        <div className="mt-2.5 flex flex-wrap gap-1.5">
-          {(roots ?? []).map((r) => (
-            <button
-              key={r.id}
-              onClick={() => openRoot(r.id)}
-              title={r.desc}
-              className={`rounded-full border px-3 py-1 text-xs ${
-                r.id === root ? 'border-accent bg-accent/10 font-medium text-accent' : 'border-line hover:bg-surface-alt'
-              } ${r.mounted ? '' : 'opacity-50'}`}
-            >
-              {r.label}
-            </button>
-          ))}
+    <section className="flex min-w-[24rem] flex-1 overflow-hidden">
+      {/* ---------------- 左：分组和目录 ---------------- */}
+      <aside className="flex w-56 shrink-0 flex-col overflow-y-auto border-r border-line bg-surface-alt/30 px-2 py-3">
+        <div className="flex items-center px-2 pb-1">
+          <p className="flex-1 text-[11px] font-semibold tracking-wide text-ink-soft">分组</p>
+          <button onClick={() => setNewGroup('')} className="rounded px-1.5 text-xs text-ink-soft hover:bg-surface-alt hover:text-ink">
+            ＋ 新建
+          </button>
         </div>
-      </header>
-
-      <div className="flex min-h-0 flex-1">
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex flex-wrap items-center gap-1 border-b border-line px-5 py-2 text-xs">
-            <button onClick={() => go('')} className="rounded px-1.5 py-0.5 font-medium hover:bg-surface-alt">
-              {rootMeta?.label ?? root}
-            </button>
-            {crumbs.map((c, i) => (
-              <span key={i} className="flex items-center gap-1">
-                <span className="text-ink-soft">/</span>
-                <button
-                  onClick={() => go(crumbs.slice(0, i + 1).join('/'))}
-                  className="max-w-[14rem] truncate rounded px-1.5 py-0.5 hover:bg-surface-alt"
-                >
-                  {c}
-                </button>
-              </span>
+        {newGroup !== null && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault()
+              if (newGroup.trim()) void createGroup(newGroup.trim())
+            }}
+            className="px-1 pb-2"
+          >
+            <input
+              autoFocus
+              value={newGroup}
+              onChange={(e) => setNewGroup(e.target.value)}
+              onBlur={() => !newGroup.trim() && setNewGroup(null)}
+              placeholder="分组名，回车建好"
+              className="w-full rounded-md border border-line bg-surface px-2 py-1 text-xs outline-none focus:border-accent"
+            />
+          </form>
+        )}
+        {allTags.length > 0 && (
+          <div className="flex flex-wrap gap-1 px-2 pb-2">
+            {allTags.map((t) => (
+              <button
+                key={t}
+                onClick={() => setTagFilter((cur) => (cur === t ? null : t))}
+                className={`rounded-full border px-1.5 text-[10.5px] ${tagFilter === t ? 'border-accent bg-accent/10 text-accent' : 'border-line text-ink-soft hover:text-ink'}`}
+              >
+                {t}
+              </button>
             ))}
-            <div className="ml-auto flex items-center gap-2">
-              <input
-                value={filter}
-                onChange={(e) => setFilter(e.target.value)}
-                placeholder="在这一层里筛"
-                className="w-36 rounded-md border border-line bg-surface px-2 py-1 outline-none focus:border-accent"
-              />
-              {path && (
-                <button
-                  onClick={() => setMaking({ path, title: crumbs[crumbs.length - 1], brief: '' })}
-                  className={btnPrimary}
-                  title="把这个文件夹里的文字和图片一起做成一条视频"
-                >
-                  🎬 这个文件夹做成视频
-                </button>
-              )}
-            </div>
           </div>
+        )}
+        {shownGroups.map((g) => (
+          <button key={g.id} onClick={() => go({ kind: 'group', id: g.id })} className={sideBtn(view.kind === 'group' && view.id === g.id)}>
+            <span>🗂️</span>
+            <span className="min-w-0 flex-1 truncate">{g.name}</span>
+            <span className="text-ink-soft">{g.count}</span>
+          </button>
+        ))}
+        {groups.length === 0 && newGroup === null && (
+          <p className="px-2 py-1 text-[11px] leading-relaxed text-ink-soft">还没有分组。点「＋ 新建」建一个，给它加标签、往里传素材。</p>
+        )}
 
-          {(making || msg) && (
-            <div className="space-y-2 border-b border-line bg-surface-alt/40 px-5 py-3 text-xs">
-              {making && (
-                <>
-                  <p className="font-medium">
-                    做成视频：<span className="font-mono">{making.path}</span>
-                  </p>
-                  <input
-                    value={making.title}
-                    onChange={(e) => setMaking({ ...making, title: e.target.value })}
-                    placeholder="片子的标题"
-                    className="w-full rounded-md border border-line bg-surface px-2 py-1.5 outline-none focus:border-accent"
-                  />
-                  <textarea
-                    value={making.brief}
-                    onChange={(e) => setMaking({ ...making, brief: e.target.value })}
-                    rows={2}
-                    placeholder="要求（可选）：面向谁、重点讲哪几步、不要提什么……"
-                    className="w-full rounded-md border border-line bg-surface px-2 py-1.5 outline-none focus:border-accent"
-                  />
-                  <div className="flex gap-2">
-                    <button disabled={busy || !making.title.trim()} onClick={() => void submit()} className={btnPrimary}>
-                      {busy ? '排队中…' : '排进视频队列'}
+        <p className="mt-4 px-2 pb-1 text-[11px] font-semibold tracking-wide text-ink-soft">目录</p>
+        {roots.map((r) => (
+          <button
+            key={r.id}
+            onClick={() => go({ kind: 'root', root: r.id, path: '' })}
+            title={r.desc}
+            className={`${sideBtn(view.kind === 'root' && view.root === r.id)} ${r.mounted ? '' : 'opacity-50'}`}
+          >
+            <span>📁</span>
+            <span className="min-w-0 flex-1 truncate">{r.label}</span>
+          </button>
+        ))}
+      </aside>
+
+      {/* ---------------- 中：内容 + 选中栏 ---------------- */}
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <header className="border-b border-line bg-surface px-5 py-2.5">
+          {view.kind === 'group' && currentGroup ? (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-semibold">🗂️ {currentGroup.name}</h2>
+                <button
+                  onClick={() => {
+                    const name = window.prompt('分组改名', currentGroup.name)?.trim()
+                    if (name) void run('rename', async () => (await api.updateGroup(currentGroup.id, { name }), loadGroups(), load(), '改好了'))
+                  }}
+                  className="text-xs text-ink-soft hover:text-ink"
+                >
+                  改名
+                </button>
+                <div className="ml-auto flex items-center gap-2">
+                  <button disabled={!!busy} onClick={() => fileInput.current?.click()} className={btn}>
+                    ⬆ 上传文件
+                  </button>
+                  <button disabled={!!busy} onClick={() => dirInput.current?.click()} className={btn}>
+                    ⬆ 上传文件夹
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (!window.confirm(`删掉分组「${currentGroup.name}」？组里引用的文件不会删（传进这个组的文件还在「我的素材包 / groups」下面）。`)) return
+                      void run('del', async () => {
+                        await api.deleteGroup(currentGroup.id)
+                        loadGroups()
+                        go({ kind: 'root', root: 'wb', path: '' })
+                        return '分组删了，文件都还在'
+                      })
+                    }}
+                    className="rounded-md px-2 py-1.5 text-xs text-ink-soft hover:bg-surface-alt hover:text-accent"
+                  >
+                    删除分组
+                  </button>
+                </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                <span className="text-ink-soft">标签</span>
+                {currentGroup.tags.map(([k, v], i) => (
+                  <span key={i} className="flex items-center gap-1 rounded-full border border-line bg-surface-alt/60 px-2 py-0.5">
+                    {v ? (
+                      <>
+                        <span className="text-ink-soft">{k}</span>={v}
+                      </>
+                    ) : (
+                      k
+                    )}
+                    <button
+                      onClick={() => void saveTags(currentGroup, currentGroup.tags.filter((_, j) => j !== i))}
+                      className="text-ink-soft hover:text-accent"
+                    >
+                      ×
                     </button>
-                    <button onClick={() => setMaking(null)} className={btn}>
-                      取消
-                    </button>
-                  </div>
-                </>
-              )}
-              <Msg msg={msg} />
+                  </span>
+                ))}
+                <input
+                  value={newTag}
+                  onChange={(e) => setNewTag(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && addTag(currentGroup)}
+                  placeholder="加标签：键=值，回车"
+                  className="w-40 rounded-md border border-line bg-surface px-2 py-0.5 outline-none focus:border-accent"
+                />
+              </div>
+              <input
+                ref={fileInput}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = [...(e.target.files ?? [])]
+                  e.target.value = ''
+                  void upload(currentGroup.id, files)
+                }}
+              />
+              <input
+                ref={dirInput}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  const files = [...(e.target.files ?? [])]
+                  e.target.value = ''
+                  void upload(currentGroup.id, files)
+                }}
+              />
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center gap-1 text-xs">
+              <button onClick={() => view.kind === 'root' && go({ ...view, path: '' })} className="rounded px-1.5 py-0.5 font-semibold hover:bg-surface-alt">
+                📁 {rootMeta?.label ?? (view.kind === 'root' ? view.root : '')}
+              </button>
+              {crumbs.map((c, i) => (
+                <span key={i} className="flex items-center gap-1">
+                  <span className="text-ink-soft">/</span>
+                  <button
+                    onClick={() => view.kind === 'root' && go({ ...view, path: crumbs.slice(0, i + 1).join('/') })}
+                    className="max-w-[14rem] truncate rounded px-1.5 py-0.5 hover:bg-surface-alt"
+                  >
+                    {c}
+                  </button>
+                </span>
+              ))}
+              {rootMeta?.desc && <span className="ml-2 hidden truncate text-ink-soft xl:inline">{rootMeta.desc}</span>}
             </div>
           )}
+        </header>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
-            {error && <p className="px-2 py-3 text-xs text-accent">{error}</p>}
-            {loading && !listing && <p className="px-2 py-6 text-center text-xs text-ink-soft">加载中…</p>}
-            {listing && items.length === 0 && (
-              <p className="px-2 py-6 text-center text-xs text-ink-soft">{filter ? '这一层没有匹配的' : '空文件夹'}</p>
-            )}
-            <ul className="text-xs">
-              {path && (
-                <li>
-                  <button
-                    onClick={() => go(crumbs.slice(0, -1).join('/'))}
-                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-ink-soft hover:bg-surface-alt"
-                  >
-                    ↩ 上一层
-                  </button>
-                </li>
-              )}
-              {items.map((it) => {
-                const p = childPath(it.name)
-                const active = preview === p
-                return (
-                  <li
-                    key={it.name}
-                    className={`group flex items-center gap-2 rounded px-2 py-1.5 ${active ? 'bg-accent/10' : 'hover:bg-surface-alt'}`}
-                  >
-                    <button
-                      onClick={() => (it.type === 'dir' ? go(p) : setPreview(p))}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                      title={it.name}
-                    >
-                      <span>{fileIcon(it)}</span>
-                      <span className="min-w-0 flex-1 truncate">{it.name}</span>
-                    </button>
-                    {it.task && (
-                      <span className={`shrink-0 ${it.task.status === 'failed' ? 'text-accent' : 'text-ok'}`}>
-                        🎬 {TASK_STATUS[it.task.status]}
-                      </span>
-                    )}
-                    <span className="w-16 shrink-0 text-right text-ink-soft">
-                      {it.type === 'dir' ? (it.count != null ? `${it.count} 项` : '') : sizeLabel(it.size ?? 0)}
-                    </span>
-                    <span className="hidden w-20 shrink-0 text-right text-ink-soft md:inline">{timeLabel(it.mtime)}</span>
-                    {(it.type === 'dir' || VIDEO_OK.test(it.name)) && (
-                      <button
-                        onClick={() =>
-                          setMaking({ path: p, title: it.type === 'dir' ? it.name : it.name.replace(/\.[^.]+$/, ''), brief: '' })
-                        }
-                        className="shrink-0 rounded border border-line px-1.5 py-0.5 opacity-0 hover:bg-surface group-hover:opacity-100"
-                      >
-                        做成视频
-                      </button>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-            {listing?.truncated && <p className="px-2 py-2 text-xs text-ink-soft">这一层太多了，只列了前 2000 项，用上面的筛选找。</p>}
+        {msg && (
+          <div className="border-b border-line px-5 py-1.5">
+            <Msg msg={msg} />
           </div>
+        )}
+
+        <div className="flex min-h-0 flex-1">
+          <div
+            className="min-w-0 flex-1 overflow-y-auto px-3 py-2"
+            onDragOver={(e) => view.kind === 'group' && e.preventDefault()}
+            onDrop={(e) => {
+              if (view.kind !== 'group') return
+              e.preventDefault()
+              void upload(view.id, [...e.dataTransfer.files])
+            }}
+          >
+            {plan ? (
+              <div className="space-y-3 px-2 py-2 text-xs">
+                <div className="flex items-center gap-2">
+                  <p className="flex-1 font-semibold">🤖 AI 的方案：{plan.videos.length} 条</p>
+                  <button disabled={!!busy || plan.videos.length === 0} onClick={() => void commitPlan()} className={btnPrimary}>
+                    {busy === 'commit' ? '排队中…' : `确认，排进队列（${plan.videos.length} 条）`}
+                  </button>
+                  <button onClick={() => setPlan(null)} className={btn}>
+                    不要了
+                  </button>
+                </div>
+                {plan.note && <p className="leading-relaxed text-ink-soft">{plan.note}</p>}
+                {plan.videos.map((v, i) => (
+                  <div key={i} className="space-y-1.5 rounded-lg border border-line bg-surface p-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-ink-soft">#{i + 1}</span>
+                      <input
+                        value={v.title}
+                        onChange={(e) => editPlan(i, { title: e.target.value })}
+                        className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-1 font-medium outline-none focus:border-accent"
+                      />
+                      <button onClick={() => editPlan(i, null)} className="text-ink-soft hover:text-accent" title="这条不要">
+                        ✕
+                      </button>
+                    </div>
+                    <textarea
+                      value={v.brief}
+                      onChange={(e) => editPlan(i, { brief: e.target.value })}
+                      rows={3}
+                      className="w-full rounded-md border border-line bg-surface px-2 py-1 leading-relaxed outline-none focus:border-accent"
+                    />
+                    <div className="flex flex-wrap gap-1">
+                      {v.items.map((it, j) => (
+                        <span key={j} className="flex items-center gap-1 rounded bg-surface-alt px-1.5 py-0.5" title={`${it.root}/${it.path}`}>
+                          {it.name}
+                          {v.items.length > 1 && (
+                            <button onClick={() => editPlan(i, { items: v.items.filter((_, k) => k !== j) })} className="text-ink-soft hover:text-accent">
+                              ×
+                            </button>
+                          )}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center gap-2 px-2 pb-2 text-xs">
+                  {view.kind === 'root' && rows.length > 0 && (
+                    <label className="flex items-center gap-1.5 text-ink-soft">
+                      <Check
+                        on={rows.every((r) => isPicked(view.root, childPath(r.name)))}
+                        onChange={() => {
+                          const all = rows.every((r) => isPicked(view.root, childPath(r.name)))
+                          setPicked((prev) => {
+                            const next = new Map(prev)
+                            for (const r of rows) {
+                              const k = pickKey(view.root, childPath(r.name))
+                              if (all) next.delete(k)
+                              else next.set(k, { root: view.root, path: childPath(r.name), name: r.name, type: r.type })
+                            }
+                            return next
+                          })
+                        }}
+                      />
+                      全选这一层
+                    </label>
+                  )}
+                  <input
+                    value={filter}
+                    onChange={(e) => setFilter(e.target.value)}
+                    placeholder="筛选"
+                    className="ml-auto w-36 rounded-md border border-line bg-surface px-2 py-1 outline-none focus:border-accent"
+                  />
+                </div>
+                {error && <p className="px-2 py-3 text-xs text-accent">{error}</p>}
+                {loading && !listing && !groupData && <p className="px-2 py-6 text-center text-xs text-ink-soft">加载中…</p>}
+
+                <ul className="text-xs">
+                  {view.kind === 'root' && view.path && (
+                    <li>
+                      <button
+                        onClick={() => go({ ...view, path: crumbs.slice(0, -1).join('/') })}
+                        className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-ink-soft hover:bg-surface-alt"
+                      >
+                        ↩ 上一层
+                      </button>
+                    </li>
+                  )}
+                  {view.kind === 'root' &&
+                    rows.map((it) => {
+                      const p = childPath(it.name)
+                      return (
+                        <li
+                          key={it.name}
+                          className={`flex items-center gap-2 rounded px-2 py-1.5 ${preview?.path === p && preview.root === view.root ? 'bg-accent/10' : 'hover:bg-surface-alt'}`}
+                        >
+                          <Check on={isPicked(view.root, p)} onChange={() => toggle({ root: view.root, path: p, name: it.name, type: it.type })} />
+                          <button
+                            onClick={() => (it.type === 'dir' ? go({ ...view, path: p }) : setPreview({ root: view.root, path: p }))}
+                            className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                            title={it.name}
+                          >
+                            <span>{fileIcon(it)}</span>
+                            <span className="min-w-0 flex-1 truncate">{it.name}</span>
+                          </button>
+                          {it.task && <span className={`shrink-0 ${it.task.status === 'failed' ? 'text-accent' : 'text-ok'}`}>🎬 {TASK_STATUS[it.task.status]}</span>}
+                          <span className="w-16 shrink-0 text-right text-ink-soft">
+                            {it.type === 'dir' ? (it.count != null ? `${it.count} 项` : '') : sizeLabel(it.size ?? 0)}
+                          </span>
+                          <span className="hidden w-20 shrink-0 text-right text-ink-soft md:inline">{timeLabel(it.mtime)}</span>
+                        </li>
+                      )
+                    })}
+                  {view.kind === 'group' &&
+                    groupRows.map((it) => (
+                      <li key={it.id} className="group flex items-center gap-2 rounded px-2 py-1.5 hover:bg-surface-alt">
+                        <Check on={isPicked(it.root, it.path)} onChange={() => toggle({ root: it.root, path: it.path, name: it.name, type: it.type })} />
+                        <button
+                          onClick={() =>
+                            it.type === 'dir'
+                              ? go({ kind: 'root', root: it.root, path: it.path })
+                              : it.type === 'file' && setPreview({ root: it.root, path: it.path })
+                          }
+                          className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                          title={`${it.root_label} / ${it.path}`}
+                        >
+                          <span>{it.type === 'missing' ? '⚠️' : fileIcon({ name: it.name, type: it.type } as FileItem)}</span>
+                          <span className="min-w-0 truncate">{it.name}</span>
+                          <span className="min-w-0 flex-1 truncate text-ink-soft">{it.type === 'missing' ? '（找不到了）' : it.root_label}</span>
+                        </button>
+                        {it.task && <span className={`shrink-0 ${it.task.status === 'failed' ? 'text-accent' : 'text-ok'}`}>🎬 {TASK_STATUS[it.task.status]}</span>}
+                        <span className="w-16 shrink-0 text-right text-ink-soft">
+                          {it.type === 'dir' ? (it.count != null ? `${it.count} 项` : '') : it.size != null ? sizeLabel(it.size) : ''}
+                        </span>
+                        <button
+                          onClick={() =>
+                            void run('rm', async () => (await api.removeGroupItem(view.id, it.id), loadGroups(), load(), `已从组里拿掉「${it.name}」（文件还在）`))
+                          }
+                          className="shrink-0 text-ink-soft opacity-0 hover:text-accent group-hover:opacity-100"
+                          title="从组里拿掉（不删文件）"
+                        >
+                          ✕
+                        </button>
+                      </li>
+                    ))}
+                </ul>
+                {view.kind === 'group' && groupData && groupData.items.length === 0 && (
+                  <div className="mx-2 mt-4 rounded-lg border border-dashed border-line px-4 py-8 text-center text-xs leading-relaxed text-ink-soft">
+                    组里还是空的。
+                    <br />
+                    点上面「上传文件 / 上传文件夹」，或者把文件拖到这里；
+                    <br />
+                    也可以去左边的目录里勾选现有的文件，在底下点「加入分组」。
+                  </div>
+                )}
+                {listing?.truncated && <p className="px-2 py-2 text-xs text-ink-soft">这一层太多了，只列了前 2000 项，用上面的筛选找。</p>}
+              </>
+            )}
+          </div>
+
+          {preview && (
+            <aside className="w-[min(32rem,45%)] shrink-0 border-l border-line bg-surface">
+              <FilePreview root={preview.root} path={preview.path} onClose={() => setPreview(null)} />
+            </aside>
+          )}
         </div>
 
-        {preview && (
-          <aside className="w-[min(32rem,45%)] shrink-0 border-l border-line bg-surface">
-            <FilePreview root={root} path={preview} onClose={() => setPreview(null)} />
-          </aside>
+        {/* ---------------- 底：选中栏 ---------------- */}
+        {picked.size > 0 && (
+          <div className="space-y-2 border-t border-line bg-surface px-5 py-3 text-xs shadow-[0_-4px_12px_rgba(0,0,0,0.04)]">
+            <div className="flex items-center gap-2">
+              <span className="shrink-0 font-semibold">已选 {picked.size} 项</span>
+              <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
+                {pickedList.map((p) => (
+                  <span key={pickKey(p.root, p.path)} className="flex shrink-0 items-center gap-1 rounded bg-surface-alt px-1.5 py-0.5" title={`${p.root}/${p.path}`}>
+                    {p.type === 'dir' ? '📁' : '📄'} {p.name}
+                    <button onClick={() => toggle(p)} className="text-ink-soft hover:text-accent">
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <button onClick={() => setPicked(new Map())} className="shrink-0 text-ink-soft hover:text-ink">
+                清空
+              </button>
+            </div>
+            <div className="flex gap-2">
+              <textarea
+                value={prompt}
+                onChange={(e) => setPrompt(e.target.value)}
+                rows={2}
+                placeholder="提示词：想做成什么样的视频——面向谁、讲哪几点、什么口吻、不要提什么……（让 AI 规划多条时，这里写你想要几条、怎么分）"
+                className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-1.5 leading-relaxed outline-none focus:border-accent"
+              />
+              <input
+                value={title}
+                onChange={(e) => setTitle(e.target.value)}
+                placeholder="标题（可不填）"
+                className="w-40 shrink-0 rounded-md border border-line bg-surface px-2 py-1.5 outline-none focus:border-accent"
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button disabled={!!busy} onClick={() => void makeOne()} className={btnPrimary}>
+                {busy === 'video' ? '排队中…' : '🎬 生成一条视频'}
+              </button>
+              <button disabled={!!busy || !prompt.trim()} onClick={() => void makePlan()} className={btn} title={prompt.trim() ? '' : '先写一句提示词'}>
+                {busy === 'plan' ? 'AI 在读素材…（一两分钟）' : '🤖 让 AI 规划多条'}
+              </button>
+              <label className="flex items-center gap-1 text-ink-soft">
+                最多
+                <input
+                  type="number"
+                  min={1}
+                  max={12}
+                  value={maxVideos}
+                  onChange={(e) => setMaxVideos(Math.min(12, Math.max(1, Number(e.target.value) || 1)))}
+                  className="w-12 rounded-md border border-line bg-surface px-1 py-0.5 outline-none"
+                />
+                条
+              </label>
+              <select
+                value=""
+                disabled={!!busy}
+                onChange={(e) => {
+                  const v = e.target.value
+                  if (v === 'new') {
+                    const name = window.prompt('新分组的名字')?.trim()
+                    if (name)
+                      void run('group', async () => {
+                        const g = await api.createGroup({ name })
+                        await api.addGroupItems(g.id, pickedList.map(({ root, path }) => ({ root, path })))
+                        loadGroups()
+                        return `建了分组「${name}」，选中的 ${picked.size} 项都加进去了`
+                      })
+                  } else if (v) void addToGroup(Number(v))
+                }}
+                className="ml-auto rounded-md border border-line bg-surface px-2 py-1.5"
+              >
+                <option value="">加入分组…</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+                <option value="new">＋ 新建分组并加入</option>
+              </select>
+            </div>
+          </div>
         )}
       </div>
     </section>

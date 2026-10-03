@@ -422,3 +422,37 @@ class VideoPipeline(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class AssetGroup(Base):
+    """工作台「文件」页的一个素材分组（2026-10-03）。
+
+    分组只是一张「收藏夹」：组里的东西是对文件的引用（items），文件本身还在原来的根目录里；
+    往组里上传的文件落在 uploads/groups/<组 id>/ 下，再作为引用加进来。
+    tags 是用户自己加的键值标签（「客户=星联」「平台=抖音」），只用来归类和筛选，不影响出片。
+    """
+
+    __tablename__ = "asset_groups"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80))
+    # JSON：[["客户", "星联"], ["平台", "抖音"]]。保持顺序、允许同一个键出现多次。
+    tags: Mapped[str] = mapped_column(Text, default="[]")
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class AssetGroupItem(Base):
+    """分组里的一项：services/file_roots.py 的某个根目录下的一个文件或文件夹。"""
+
+    __tablename__ = "asset_group_items"
+    __table_args__ = (UniqueConstraint("group_id", "root", "path", name="uq_asset_group_item"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    group_id: Mapped[int] = mapped_column(ForeignKey("asset_groups.id", ondelete="CASCADE"), index=True)
+    root: Mapped[str] = mapped_column(String(20))
+    path: Mapped[str] = mapped_column(String(1000))
+    added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

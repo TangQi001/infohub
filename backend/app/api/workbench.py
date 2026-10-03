@@ -29,8 +29,8 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
-from ..services import createhub, runtime_settings
+from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
+from ..services import createhub, llm, runtime_settings
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 
 router = APIRouter(prefix="/workbench")
@@ -763,3 +763,382 @@ def set_unit(body: UnitIn, db: Session = Depends(get_db)) -> dict:
     r = _queue_ops(db, "unit_set", {"unit": body.unit, "on": body.on})
     db.commit()
     return _ops_out(r)
+
+
+# ------------------------------------------------------------------ 素材分组
+# 「文件」页的分组（2026-10-03）：一组是一张收藏夹，组里是对文件 / 文件夹的引用，可以跨根目录；
+# 往组里上传的东西落在 uploads/groups/<组 id>/，保留文件夹结构，再作为引用加进组。
+# 键值标签只用来归类、筛选。选中几项加一句提示词就出一条视频；也可以让 AI 先规划成几条，人看过再排。
+
+GROUP_UPLOAD_EXTS = UPLOAD_EXTS | {".gif", ".pdf"}
+MAX_ITEMS_PER_VIDEO = 40
+
+
+class TagsIn(BaseModel):
+    name: str = Field(default="", max_length=80)
+    tags: list[list[str]] | None = None
+    note: str | None = Field(default=None, max_length=4000)
+
+
+def _clean_tags(tags: list[list[str]] | None) -> list[list[str]]:
+    out: list[list[str]] = []
+    for pair in tags or []:
+        if not isinstance(pair, list) or not pair:
+            continue
+        k = str(pair[0]).strip()[:40]
+        v = str(pair[1]).strip()[:80] if len(pair) > 1 else ""
+        if k:
+            out.append([k, v])
+    return out[:30]
+
+
+def _group(db: Session, gid: int) -> AssetGroup:
+    g = db.get(AssetGroup, gid)
+    if g is None:
+        raise HTTPException(404, "没有这个分组")
+    return g
+
+
+def _group_out(db: Session, g: AssetGroup) -> dict:
+    count = len(db.execute(select(AssetGroupItem.id).where(AssetGroupItem.group_id == g.id)).all())
+    try:
+        tags = json.loads(g.tags or "[]")
+    except ValueError:
+        tags = []
+    return {"id": g.id, "name": g.name, "tags": tags, "note": g.note or "", "count": count,
+            "created_at": g.created_at.isoformat() if g.created_at else None}
+
+
+@router.get("/groups")
+def list_groups(db: Session = Depends(get_db)) -> list[dict]:
+    return [_group_out(db, g) for g in db.execute(select(AssetGroup).order_by(AssetGroup.id)).scalars()]
+
+
+@router.post("/groups", status_code=201)
+def create_group(body: TagsIn, db: Session = Depends(get_db)) -> dict:
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(400, "分组要有个名字")
+    g = AssetGroup(name=name, tags=json.dumps(_clean_tags(body.tags), ensure_ascii=False), note=body.note or "")
+    db.add(g)
+    db.commit()
+    return _group_out(db, g)
+
+
+@router.patch("/groups/{gid}")
+def update_group(gid: int, body: TagsIn, db: Session = Depends(get_db)) -> dict:
+    g = _group(db, gid)
+    if body.name.strip():
+        g.name = body.name.strip()
+    if body.tags is not None:
+        g.tags = json.dumps(_clean_tags(body.tags), ensure_ascii=False)
+    if body.note is not None:
+        g.note = body.note
+    db.commit()
+    return _group_out(db, g)
+
+
+@router.delete("/groups/{gid}", status_code=204)
+def delete_group(gid: int, db: Session = Depends(get_db)) -> Response:
+    """只删分组和组里的引用；文件本身（包括传进这个组的）都留着，在「我的素材包 / groups」下面。"""
+    g = _group(db, gid)
+    for it in db.execute(select(AssetGroupItem).where(AssetGroupItem.group_id == gid)).scalars():
+        db.delete(it)
+    db.delete(g)
+    db.commit()
+    return Response(status_code=204)
+
+
+def _item_info(db: Session, root: str, path: str) -> dict:
+    """一项引用现在的样子：在不在、是文件还是文件夹、多大、做过视频没有。"""
+    item = FILE_ROOTS.get(root)
+    out: dict = {"root": root, "root_label": item[0] if item else root, "path": path,
+                 "name": path.rsplit("/", 1)[-1] or (item[0] if item else root), "type": "missing"}
+    if item is None or not item[1].is_dir():
+        return out
+    try:
+        p = _inside(item[1], path) if path else item[1].resolve()
+    except HTTPException:
+        return out
+    if p.is_dir():
+        out["type"] = "dir"
+        try:
+            out["count"] = sum(1 for c in p.iterdir() if not c.name.startswith("."))
+        except OSError:
+            out["count"] = None
+    elif p.is_file():
+        out["type"] = "file"
+        out["size"] = p.stat().st_size
+    t = db.execute(
+        select(CreateTask).where(CreateTask.slug == createhub.slug_for_file(root, path))
+    ).scalar_one_or_none()
+    out["task"] = {"id": t.id, "status": t.status.value} if t else None
+    return out
+
+
+@router.get("/groups/{gid}/items")
+def group_items(gid: int, db: Session = Depends(get_db)) -> dict:
+    g = _group(db, gid)
+    rows = db.execute(
+        select(AssetGroupItem).where(AssetGroupItem.group_id == gid).order_by(AssetGroupItem.id)
+    ).scalars()
+    return {"group": _group_out(db, g), "items": [{"id": r.id, **_item_info(db, r.root, r.path)} for r in rows]}
+
+
+class ItemRef(BaseModel):
+    root: str = Field(min_length=1, max_length=20)
+    path: str = Field(default="", max_length=1000)
+
+
+class ItemsIn(BaseModel):
+    items: list[ItemRef] = Field(min_length=1, max_length=500)
+
+
+def _check_ref(ref: ItemRef) -> tuple[str, str]:
+    base = _file_root(ref.root)
+    p = _inside(base, ref.path) if ref.path else base.resolve()
+    if not p.exists():
+        raise HTTPException(404, f"没有这个文件或文件夹：{ref.path or ref.root}")
+    return ref.root, _file_rel(base, p)
+
+
+def _add_items(db: Session, gid: int, refs: list[tuple[str, str]]) -> int:
+    have = {(r.root, r.path) for r in db.execute(select(AssetGroupItem).where(AssetGroupItem.group_id == gid)).scalars()}
+    added = 0
+    for root, path in refs:
+        if (root, path) in have:
+            continue
+        db.add(AssetGroupItem(group_id=gid, root=root, path=path))
+        have.add((root, path))
+        added += 1
+    return added
+
+
+@router.post("/groups/{gid}/items", status_code=201)
+def add_group_items(gid: int, body: ItemsIn, db: Session = Depends(get_db)) -> dict:
+    _group(db, gid)
+    added = _add_items(db, gid, [_check_ref(r) for r in body.items])
+    db.commit()
+    return {"added": added}
+
+
+@router.delete("/groups/{gid}/items/{item_id}", status_code=204)
+def remove_group_item(gid: int, item_id: int, db: Session = Depends(get_db)) -> Response:
+    it = db.get(AssetGroupItem, item_id)
+    if it is None or it.group_id != gid:
+        raise HTTPException(404, "组里没有这一项")
+    db.delete(it)
+    db.commit()
+    return Response(status_code=204)
+
+
+@router.put("/groups/{gid}/upload")
+async def upload_to_group(
+    gid: int, request: Request, path: str = Query(min_length=1, max_length=1000), db: Session = Depends(get_db)
+) -> dict:
+    """往分组里传一个文件。path 是相对路径——传整个文件夹时带着文件夹结构（a/b/c.png）。
+
+    落在 uploads/groups/<组 id>/<path>，最上一层（单个文件，或文件夹名）作为一项加进组。
+    请求体就是文件本身，和素材包上传一样不走 multipart。
+    """
+    _group(db, gid)
+    parts = [_safe_name(seg) for seg in path.replace("\\", "/").split("/") if seg]
+    if not parts or len(parts) > 8:
+        raise HTTPException(400, "路径不合法")
+    if Path(parts[-1]).suffix.lower() not in GROUP_UPLOAD_EXTS:
+        raise HTTPException(400, f"只收这些类型：{'、'.join(sorted(GROUP_UPLOAD_EXTS))}")
+    base = UPLOADS / "groups" / str(gid)
+    target = base.joinpath(*parts)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.part")
+    size = 0
+    with tmp.open("wb") as fh:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                fh.close()
+                tmp.unlink(missing_ok=True)
+                raise HTTPException(413, "单个文件不能超过 200 MB")
+            fh.write(chunk)
+    if size == 0:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, "文件是空的")
+    tmp.replace(target)
+    _add_items(db, gid, [("uploads", f"groups/{gid}/{parts[0]}")])
+    db.commit()
+    return {"path": "/".join(parts), "size": size}
+
+
+class AssetVideoIn(BaseModel):
+    items: list[ItemRef] = Field(min_length=1, max_length=MAX_ITEMS_PER_VIDEO)
+    title: str = Field(default="", max_length=600)
+    prompt: str = Field(default="", max_length=4000)
+
+
+@router.post("/assets/video", status_code=201)
+def assets_to_video(body: AssetVideoIn, db: Session = Depends(get_db)) -> dict:
+    """选中的几项 + 一句提示词 → 一条视频（beatreel 引擎）。"""
+    refs = [_check_ref(r) for r in body.items]
+    title = body.title.strip() or (refs[0][1].rsplit("/", 1)[-1] if len(refs) == 1 else f"{len(refs)} 项素材")
+    task, created = createhub.enqueue_files(
+        db, [{"root": r, "path": p} for r, p in refs], title, body.prompt.strip(), origin="manual", source="文件 · 选中的素材"
+    )
+    db.commit()
+    return {"task": {"id": task.id, "status": task.status.value, "slug": task.slug, "title": task.title}, "created": created}
+
+
+# ---- AI 规划多条 ----
+PLAN_SYSTEM = """你是短视频编导，手上是一批素材（文字稿、截图、资料）。用户会说想做什么样的视频。
+你的任务：把素材规划成若干条短视频，每条讲清一件事。
+
+规则：
+- 只用给出的素材单元，用编号引用（units 里的 i）。一条视频可以用一个或几个单元；同一个单元一般只用一次。
+- 素材撑不起的不做；宁可少几条，也不要硬凑。条数不超过用户说的上限。
+- 每条给：title（片子标题，口语、具体，不超过 30 字）、units（编号列表）、brief（给出片引擎的要求：面向谁、讲哪几点、开头怎么抓人，60–200 字）。
+- note：一句话说你为什么这样分（给用户看的）。
+
+只输出 JSON：{"videos":[{"title":"...","units":[0,2],"brief":"..."}],"note":"..."}"""
+
+
+def _units(refs: list[tuple[str, str]]) -> list[dict]:
+    """把选中的几项展开成规划用的「素材单元」：文件是一个单元；文件夹里有文字或子文件夹的，
+    按它的直接子项展开（一个子文件夹 / 一篇文字一个单元），只有图片的文件夹整个算一个。"""
+    units: list[dict] = []
+    for root, path in refs:
+        base = FILE_ROOTS[root][1]
+        p = _inside(base, path) if path else base.resolve()
+        if p.is_file():
+            units.append({"root": root, "path": path, "p": p})
+            continue
+        kids = sorted(
+            (c for c in p.iterdir() if not c.name.startswith(".") and c.name not in FILE_SKIP
+             and (c.is_dir() or c.suffix.lower() in {".md", ".markdown", ".txt"})),
+            key=lambda c: c.name.lower(),
+        )
+        if kids:
+            for c in kids:
+                units.append({"root": root, "path": f"{path}/{c.name}" if path else c.name, "p": c})
+        else:
+            units.append({"root": root, "path": path, "p": p})
+    return units[:120]
+
+
+def _walk_limited(top: Path, limit: int, depth: int = 3) -> list[Path]:
+    """按名字顺序往下走，最多 depth 层、limit 个文件就停。不用 rglob：它要先把整棵树走完，
+    选中 tuoken 的内容目录时会一头扎进几十 G 的「成片」。"""
+    out: list[Path] = []
+
+    def go(d: Path, level: int) -> None:
+        try:
+            kids = sorted(d.iterdir(), key=lambda c: c.name.lower())
+        except OSError:
+            return
+        for c in kids:
+            if len(out) >= limit:
+                return
+            if c.name.startswith(".") or c.name in FILE_SKIP or c.name == "成片":
+                continue
+            if c.is_dir():
+                if level < depth:
+                    go(c, level + 1)
+            else:
+                out.append(c)
+
+    go(top, 1)
+    return out
+
+
+def _peek(p: Path, budget: int) -> str:
+    """给规划看的摘录：文字取开头，文件夹列出里面的文字（各取一点）和图片张数。"""
+    if p.is_file():
+        if p.suffix.lower() in {".md", ".markdown", ".txt"}:
+            try:
+                return p.read_text(encoding="utf-8", errors="replace")[:budget].strip()
+            except OSError:
+                return ""
+        return f"（图片 {p.name}）"
+    parts, images = [], 0
+    for f in _walk_limited(p, 300):
+        if f.is_file() and f.suffix.lower() in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+            images += 1
+        elif f.is_file() and f.suffix.lower() in {".md", ".markdown", ".txt"} and sum(map(len, parts)) < budget:
+            try:
+                text = f.read_text(encoding="utf-8", errors="replace")[:400].strip()
+            except OSError:
+                continue
+            parts.append(f"[{f.relative_to(p).as_posix()}] {text}")
+    return "\n".join(parts)[:budget] + (f"\n（另有 {images} 张图）" if images else "")
+
+
+class PlanIn(BaseModel):
+    items: list[ItemRef] = Field(min_length=1, max_length=200)
+    instruction: str = Field(min_length=1, max_length=2000)
+    max_videos: int = Field(default=5, ge=1, le=12)
+
+
+@router.post("/assets/plan")
+def plan_videos(body: PlanIn, db: Session = Depends(get_db)) -> dict:
+    """AI 读选中的素材，规划成几条视频。**不排队**：返回方案，人改完再调 /assets/plan/commit。"""
+    refs = [_check_ref(r) for r in body.items]
+    units = _units(refs)
+    budget = max(300, 14000 // max(1, len(units)))
+    listing = "\n\n".join(
+        f"### 单元 {i}：{u['path'] or u['root']}\n{_peek(u['p'], budget)}" for i, u in enumerate(units)
+    )
+    conf = runtime_settings.load(db)
+    _b, api_key, _m = llm.resolve(conf, model_key="pain_model")
+    if not api_key:
+        raise HTTPException(409, "没配 AI 密钥（设置 → 内容处理 → AI 通路）")
+    user = f"用户想要：{body.instruction.strip()}\n最多做 {body.max_videos} 条。\n\n素材单元：\n{listing}"
+    try:
+        # 用痛点打分那个模型：确认能通、便宜；默认模型 ai_model 在 nai 网关上没有渠道（见 pipelines.py）。
+        raw = llm.chat(
+            [{"role": "system", "content": PLAN_SYSTEM}, {"role": "user", "content": user}],
+            conf, model_key="pain_model", temperature=0.3, timeout=150.0,
+        )
+        data = llm.parse_json(raw)
+    except llm.LLMUnavailable as exc:
+        raise HTTPException(502, f"AI 没规划出来：{exc}") from exc
+    if not isinstance(data, dict):
+        raise HTTPException(502, "AI 返回的不是一个对象，再点一次试试")
+    videos = []
+    for v in (data.get("videos") or [])[: body.max_videos]:
+        if not isinstance(v, dict):
+            continue
+        idx = [i for i in (v.get("units") or []) if isinstance(i, int) and 0 <= i < len(units)]
+        if not idx:
+            continue
+        videos.append({
+            "title": str(v.get("title") or "").strip()[:120] or units[idx[0]]["path"].rsplit("/", 1)[-1],
+            "brief": str(v.get("brief") or "").strip()[:2000],
+            "items": [{"root": units[i]["root"], "path": units[i]["path"],
+                       "name": units[i]["path"].rsplit("/", 1)[-1] or units[i]["root"]} for i in dict.fromkeys(idx)],
+        })
+    if not videos:
+        raise HTTPException(502, "AI 没给出能用的方案（引用的素材编号不对），换个说法再试")
+    return {"videos": videos, "note": str(data.get("note") or "")[:500], "units": len(units)}
+
+
+class PlanVideo(BaseModel):
+    title: str = Field(min_length=1, max_length=600)
+    brief: str = Field(default="", max_length=4000)
+    items: list[ItemRef] = Field(min_length=1, max_length=MAX_ITEMS_PER_VIDEO)
+
+
+class PlanCommitIn(BaseModel):
+    videos: list[PlanVideo] = Field(min_length=1, max_length=12)
+
+
+@router.post("/assets/plan/commit", status_code=201)
+def commit_plan(body: PlanCommitIn, db: Session = Depends(get_db)) -> dict:
+    """人确认过的方案：每条排一个视频任务。"""
+    out = []
+    for v in body.videos:
+        refs = [_check_ref(r) for r in v.items]
+        task, created = createhub.enqueue_files(
+            db, [{"root": r, "path": p} for r, p in refs], v.title.strip(), v.brief.strip(),
+            origin="manual", source="文件 · AI 规划",
+        )
+        out.append({"id": task.id, "title": task.title, "created": created, "status": task.status.value})
+    db.commit()
+    return {"tasks": out}
