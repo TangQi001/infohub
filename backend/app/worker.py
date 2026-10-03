@@ -36,6 +36,7 @@ from .config import settings
 from .db import init_db, session_scope
 from .models import DailyReport, Entry, Feed, FeedKind
 from .services import auto_translate, createhub, pain, pipelines, reports, runtime_settings
+from .services import archive
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("infohub.worker")
@@ -235,6 +236,26 @@ def pipeline_pass() -> None:
         logger.exception("pipeline scheduling pass failed")
 
 
+def archive_pass() -> None:
+    """把新条目和网络教程存进文章存档（services/archive.py），条目到期被 prune 删了存档里还在。
+
+    第一次跑要补存一万多条：一批 2000 条一提交，90 秒预算内存几批算几批，剩下的下一轮接着存。
+    """
+    try:
+        res = archive.run_pass(session_scope, budget_seconds=90.0)
+        if res.busy:
+            logger.info("archive pass skipped: another pass is running")
+            return
+        logger.info(
+            "archive pass: entries=%d (left %d) web new=%d updated=%d (left %d) images=%d trained=%s %.1fs%s",
+            res.entries, res.entries_left, res.web_new, res.web_updated, res.web_left, res.blobs_new,
+            ",".join(res.trained) or "-", res.seconds,
+            (" errors=" + " | ".join(res.errors)) if res.errors else "",
+        )
+    except Exception:
+        logger.exception("archive pass failed")
+
+
 def prune() -> None:
     """Drop old, unstarred entries so the database does not grow forever."""
     with session_scope() as db:
@@ -397,6 +418,12 @@ def main() -> None:
         pipeline_pass, "interval", minutes=5, id="pipelines",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=210),
+    )
+    # 文章存档：半小时一轮足够——条目要 120 天后才会被 prune，网络教程一天才收一次。
+    scheduler.add_job(
+        archive_pass, "interval", minutes=30, id="archive",
+        max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=240),
     )
     scheduler.add_job(prune, "interval", hours=24, id="prune", max_instances=1, coalesce=True)
     scheduler.add_job(

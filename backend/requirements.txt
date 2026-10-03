@@ -12,3 +12,7 @@ telethon==1.38.1
 PySocks==1.7.1
 weasyprint==63.1
 twscrape==0.20.1
+# 文章存档：正文用 zstd 22 级 + 训练字典压（services/archive.py）。
+zstandard==0.25.0
+# 存档里 PNG 无损转 WebP。weasyprint 本来就会带上它，这里钉死版本是因为存档直接 import 它。
+pillow==12.3.0

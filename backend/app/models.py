@@ -456,3 +456,86 @@ class AssetGroupItem(Base):
     root: Mapped[str] = mapped_column(String(20))
     path: Mapped[str] = mapped_column(String(1000))
     added_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# ---------------------------------------------------------------- 文章存档（2026-10-03）
+# 单独再 import 一次：文件顶上那组 import 是别的改动的地盘，存档这几张表只往文件末尾追加。
+from sqlalchemy import LargeBinary  # noqa: E402
+
+
+class ArchiveDict(Base):
+    """一本 zstd 字典：从同一类文章里抽样训练出来的「常见片段表」。
+
+    条目平均只有几百字节，单篇压缩时压缩器刚开始认识这篇就结束了（实测 zstd 单篇只有 1.72 倍）；
+    共用一本字典，它一开头就「见过」HTML 标签、链接前缀、来源模板这些反复出现的东西（2.8 倍）。
+    字典一旦被文章用上就不能改也不能删，否则那些文章就解不开了；重训是新建一本。
+    """
+
+    __tablename__ = "archive_dicts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # "entry"（InfoHub 条目）或 "web"（网络教程）：两类文章长得完全不同，各训各的。
+    kind: Mapped[str] = mapped_column(String(10), index=True)
+    size: Mapped[int] = mapped_column(Integer)
+    samples: Mapped[int] = mapped_column(Integer, default=0)
+    sample_bytes: Mapped[int] = mapped_column(Integer, default=0)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ArchiveDoc(Base):
+    """存档里的一篇文章。列表和搜索要用的元数据是普通列，只有正文是压缩过的 bytea。
+
+    不挂 entries 的外键：条目到期会被 prune() 删掉，存档要比它活得久。
+    ref 是来源里的身份：条目是 entries.id（Postgres 的自增 id 不复用），网络教程是文件夹名。
+    """
+
+    __tablename__ = "archive_docs"
+    __table_args__ = (
+        UniqueConstraint("kind", "ref", name="uq_archive_kind_ref"),
+        Index("ix_archive_kind_published", "kind", "published_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    kind: Mapped[str] = mapped_column(String(10))
+    ref: Mapped[str] = mapped_column(String(500))
+    title: Mapped[str] = mapped_column(String(600), default="")
+    url: Mapped[str | None] = mapped_column(String(2000), default=None)
+    # 条目是订阅源的名字，网络教程是 frontmatter 里的「来源」（CSDN 之类）。
+    source: Mapped[str | None] = mapped_column(String(300), default=None)
+    author: Mapped[str | None] = mapped_column(String(300), default=None)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # 正文是什么格式："html" / "text"（条目二选一，见 services/archive.py）/ "md"（网络教程）。
+    fmt: Mapped[str] = mapped_column(String(10), default="text")
+    raw_size: Mapped[int] = mapped_column(Integer, default=0)
+    stored_size: Mapped[int] = mapped_column(Integer, default=0)
+    # NULL = 压的时候还没有字典（或者不用字典反而更小）。
+    dict_id: Mapped[int | None] = mapped_column(
+        ForeignKey("archive_dicts.id", ondelete="RESTRICT"), default=None, index=True
+    )
+    body: Mapped[bytes] = mapped_column(LargeBinary)
+    # 原文的 sha256：网络教程靠它判断 index.md 改没改，没改就不重压。
+    content_hash: Mapped[str] = mapped_column(String(64), default="")
+    # JSON：{"assets/img-01.png": "<sha256>"}，键是 Markdown 里原样写的路径。只有网络教程有。
+    images: Mapped[str | None] = mapped_column(Text, default=None)
+    archived_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+
+class ArchiveBlob(Base):
+    """存档里的一张图，按原文件的 sha256 存一份：多篇教程引用同一张图只占一份地方。
+
+    键是原文件的哈希（去重看的是「是不是同一个文件」），data 可能是无损转出来的 WebP，
+    所以 data 的哈希不一定等于键；mime 记的是 data 实际的格式。
+    """
+
+    __tablename__ = "archive_blobs"
+
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    mime: Mapped[str] = mapped_column(String(40))
+    raw_size: Mapped[int] = mapped_column(Integer)
+    stored_size: Mapped[int] = mapped_column(Integer)
+    data: Mapped[bytes] = mapped_column(LargeBinary)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

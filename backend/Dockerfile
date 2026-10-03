@@ -33,6 +33,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /srv
 
 COPY requirements.txt .
+# Same story for PyPI: ~90 KB/s from this host, which made the pip step take ten
+# minutes whenever requirements.txt changed. ARGs are visible to RUN as env vars,
+# and pip reads PIP_INDEX_URL; pass an empty value to use pypi.org.
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
 RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
