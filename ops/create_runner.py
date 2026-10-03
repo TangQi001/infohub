@@ -74,12 +74,20 @@ TEMPLATE = Path(__file__).resolve().parent / "createhub" / "video-task.md"
 # 内容工厂这条反过来：pi 只写一份稿子和一份 plan.mjs，剩下的（逐句 TTS
 # 定时间轴、HTML 动效层、按节拍合成、四道闸）由 Node 确定性跑完。
 # pi 只有一次机会犯错，而且犯了当场看得见——不用等三小时。
+#
+# 2026-10-03 起脚本在这个仓库的 pipeline/ 下，不再从 Syncthing 同步树里跑。
+PIPELINE = Path(__file__).resolve().parent.parent / "pipeline"
 FACTORY = Path(
     os.environ.get(
         "INFOHUB_FACTORY_ENTRY",
-        str(Path.home() / "Backups/Transfer_home/tools/content-factory/from-createhub.mjs"),
+        str(PIPELINE / "content-factory" / "from-createhub.mjs"),
     )
 )
+# 第二个出片引擎：独立的 beatreel（TangQi001/beatreel，服务器上 beatreel.service 常驻）。
+# 接口和上面那个入口一模一样（material.json 进、最后一行成片路径出、3 = 没做、75 = 机器忙），
+# 所以这里只是「调哪个脚本」的区别。用哪个看设置 createhub_engine（认领时随 options 带来）；
+# 网页上传的素材包只有 beatreel 会做：老引擎的写稿提示词只认新闻、日报和教程库。
+BEATREEL_ENTRY = Path(os.environ.get("INFOHUB_BEATREEL_ENTRY", str(PIPELINE / "engines" / "beatreel.mjs")))
 # 150 分钟：写稿最多重试三次、每次上限 30 分钟，出片那一段在负载高时单渲染就能超过 40 分钟
 # （2026-09-13 实测）。原来的 60 分钟会在里面几层超时之前先把整条砍掉。
 FACTORY_TIMEOUT = int(os.environ.get("INFOHUB_FACTORY_TIMEOUT", str(150 * 60)))
@@ -215,8 +223,10 @@ def produce(job: dict, log_file) -> dict:
         "options": job.get("options") or {},
     }
 
-    if not FACTORY.exists():
-        return {"error": f"内容工厂入口不在：{FACTORY}"}
+    use_beatreel = material["kind"] == "upload" or (material["options"].get("engine") == "beatreel")
+    entry = BEATREEL_ENTRY if use_beatreel else FACTORY
+    if not entry.exists():
+        return {"error": f"出片入口不在：{entry}"}
 
     tmpdir = Path(tempfile.mkdtemp(prefix="createhub-"))
     try:
@@ -230,11 +240,12 @@ def produce(job: dict, log_file) -> dict:
         # 一天被整轮重写 4 次，每次一整轮写稿加两轮复述全扔，是当天最大的一笔浪费。
         busy_retry = False
         for attempt in range(1, BUSY_RETRIES + 2):
-            cmd = ["node", str(FACTORY), "--material", str(mat)]
-            if busy_retry:
+            cmd = ["node", str(entry), "--material", str(mat)]
+            if busy_retry and not use_beatreel:
                 cmd.append("--reuse-draft")
             沿用 = "，沿用上一轮的稿子" if busy_retry else ""
-            print(f"[create-runner]   {slug} → 内容工厂（第 {attempt} 次{沿用}）", file=log_file, flush=True)
+            引擎 = "beatreel" if use_beatreel else "内容工厂"
+            print(f"[create-runner]   {slug} → {引擎}（第 {attempt} 次{沿用}）", file=log_file, flush=True)
             try:
                 proc = subprocess.run(
                     cmd,
@@ -280,7 +291,7 @@ def produce(job: dict, log_file) -> dict:
             "video_path": str(video),
             "final_phase": "FINALIZED",
             "duration_seconds": ffprobe_duration(video),
-            "model": MODEL,
+            "model": f"beatreel/{material['options'].get('beatreel_template') or 'auto'}" if use_beatreel else MODEL,
         }
     finally:
         shutil.rmtree(tmpdir, ignore_errors=True)
@@ -315,7 +326,12 @@ def refresh_tutorial_library() -> None:
 # 本来就在跟 API 说话。渲染出来的 env 由各个 systemd 单元**下次启动时**读——
 # 所以在网页上换完模型，是之后才开始跑的那条任务用新模型，正在跑的那条不受影响。
 MODELS_TOOL = FACTORY.parent.parent / "content-pipeline" / "apply.mjs"
-MODELS_YAML = FACTORY.parent.parent / "content-pipeline" / "models.yaml"
+# 生效的那份在 ~/.config 下（apply.mjs --set 改的就是它），仓库里的只是默认值。
+MODELS_YAML = next(
+    (p for p in (Path.home() / ".config/content-pipeline/models.yaml",
+                 FACTORY.parent.parent / "content-pipeline" / "models.yaml") if p.exists()),
+    Path.home() / ".config/content-pipeline/models.yaml",
+)
 MODEL_CHANNELS = ("infohub-report", "content-factory-daily", "tuoken-pi")
 
 

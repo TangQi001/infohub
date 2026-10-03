@@ -40,7 +40,8 @@ OUT = Path(
 TUOKEN = HOME / "tuoken"
 MANIFEST = TUOKEN / "content" / "distribute-manifest.json"
 HEAVY_LOCK = TUOKEN / "logs" / ".heavy.lock"
-FACTORY = HOME / "Backups/Transfer_home/内容工厂"
+# 2026-10-03 起内容工厂在资产目录里，不在同步树里了。
+FACTORY = Path(os.environ.get("CF_FACTORY", str(HOME / "Project/Store/infohub/factory")))
 FACTORY_STAGES = ("1-稿件", "2-出片中", "3-待确认", "4-待发布", "5-已发布")
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
