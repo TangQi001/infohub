@@ -33,3 +33,4 @@ dist/
 *.bak
 *.bak-*
 *.bak[0-9]*
+*.tsbuildinfo
