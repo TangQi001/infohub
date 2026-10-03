@@ -137,21 +137,26 @@ function MiniMarkdown({ text, imageUrl }: { text: string; imageUrl: (src: string
   }
   for (const raw of text.split('\n')) {
     const line = raw.trimEnd()
-    // 路径里可能有空格（「第一篇 使用手册…」），所以不能用 [^)\s]+；可选的 "标题" 单独剥掉。
-    const img = line.match(/^\s*!\[([^\]]*)\]\((.+?)(?:\s+"[^"]*")?\)\s*$/)
-    if (img) {
+    // 图片可能在行中间、列表项里（「- ![](…)」）；路径里可能有空格（「第一篇 使用手册…」），
+    // 所以不能用 [^)\s]+；可选的 "标题" 单独剥掉。
+    const imgs = [...line.matchAll(/!\[([^\]]*)\]\(([^)]+?)(?:\s+"[^"]*")?\)/g)]
+    if (imgs.length) {
       flush()
-      const url = imageUrl(img[2])
-      blocks.push(
-        url ? (
-          <figure key={blocks.length} className="my-3">
-            <img src={url} alt={img[1]} loading="lazy" className="max-h-96 rounded-md border border-line" />
-            {img[1] && <figcaption className="mt-1 text-[11px] text-ink-soft">{img[1]}</figcaption>}
-          </figure>
-        ) : (
-          <p key={blocks.length} className="text-[11px] text-ink-soft">［图：{img[1] || img[2]}］</p>
-        ),
-      )
+      const rest = line.replace(/!\[[^\]]*\]\([^)]*\)/g, '').replace(/^\s*([-*>]|\d+\.)\s*/, '').trim()
+      if (rest) blocks.push(<p key={blocks.length} className="my-1 leading-relaxed">{rest}</p>)
+      for (const img of imgs) {
+        const url = imageUrl(img[2])
+        blocks.push(
+          url ? (
+            <figure key={blocks.length} className="my-3">
+              <img src={url} alt={img[1]} loading="lazy" className="max-h-96 rounded-md border border-line" />
+              {img[1] && <figcaption className="mt-1 text-[11px] text-ink-soft">{img[1]}</figcaption>}
+            </figure>
+          ) : (
+            <p key={blocks.length} className="text-[11px] text-ink-soft">［图：{img[1] || img[2]}］</p>
+          ),
+        )
+      }
       continue
     }
     const h = line.match(/^(#{1,4})\s+(.*)$/)
@@ -515,7 +520,7 @@ function LibraryPage({ onQueued }: { onQueued: () => void }) {
           ))}
           {lib && items.length === 0 && <p className="py-6 text-center text-xs text-ink-soft">这一栏是空的</p>}
         </ul>
-        <div className="sticky top-24 h-fit min-w-0 flex-1 rounded-lg border border-line bg-surface p-4">
+        <div className="sticky top-24 max-h-[calc(100vh-8rem)] min-w-0 flex-1 overflow-y-auto rounded-lg border border-line bg-surface p-4">
           {!open ? (
             <p className="text-xs text-ink-soft">点左边一条看正文和截图。</p>
           ) : unitErr ? (
@@ -697,7 +702,7 @@ function FactoryPage() {
           ))}
           {current && current.items.length === 0 && <p className="py-6 text-center text-xs text-ink-soft">这一栏是空的</p>}
         </ul>
-        <div className="sticky top-24 h-fit min-w-0 flex-1 rounded-lg border border-line bg-surface p-4 text-xs">
+        <div className="sticky top-24 max-h-[calc(100vh-8rem)] min-w-0 flex-1 overflow-y-auto rounded-lg border border-line bg-surface p-4 text-xs">
           {!open ? (
             <p className="text-ink-soft">点左边一条看详情。</p>
           ) : !full ? (
