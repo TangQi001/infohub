@@ -41,7 +41,7 @@ class Field:
 
 
 # 实测能用的模型（2026-09-10 / 09-14 经 pi 实跑，过程记在 tools/content-pipeline/models.yaml）。
-# 只做下拉选项：真正生效的是宿主机上的 models.env，由 create_runner 按下面这几个设置渲染。
+# 只做下拉选项：真正生效的是宿主机上的 models.env，由工作台助手按下面这几个设置渲染。
 # pi 的请求全走 7890 代理，到得了境外、到不了国内 —— deepseek 官方、硅基流动这类
 # 国内直连网关在这台机器上用不了，所以不列进来。
 MODEL_CHOICES: tuple[str, ...] = (
@@ -51,6 +51,20 @@ MODEL_CHOICES: tuple[str, ...] = (
     "nai-chat/kimi-k3",
     "nai-chat/glm-5.3",
     "nai-chat/gpt-5.6-sol",
+)
+
+# 讲解图（tuoken explain-gen.mjs）的生图模型：junli 网关上标成 image 的那些
+# （2026-10-03 经 beatreel 的 /models 列出来的）。只走 junli，前缀 junli/ 是写给人看的，
+# 也让工作台助手（ops_runner.py）的「像不像 provider/model」检查认它。
+EXPLAIN_IMAGE_CHOICES: tuple[str, ...] = (
+    "junli/gpt-image-2.5-sunburst",
+    "junli/gpt-image-2.5",
+    "junli/gpt-image-2.5-flare",
+    "junli/gpt-image-2",
+    "junli/nano-banana-pro",
+    "junli/nano-banana-2",
+    "junli/grok-image",
+    "junli/flux-klein-2",
 )
 
 EDITABLE: tuple[Field, ...] = (
@@ -154,15 +168,16 @@ EDITABLE: tuple[Field, ...] = (
           "小红书每次发布都要扫码验证，自动上传基本发不出去，默认关。"),
 
     # -- models -------------------------------------------------------------
-    # 产线上调模型的三处。值写成 provider/model。
+    # 产线上调模型的几处。值写成 provider/model。
     #
     # 键名和 models.yaml 里的渠道名是**一一对应的**：`model_` + 渠道名（横杠换下划线）。
-    # 宿主机上的 create_runner 每 2 分钟按这个约定把值写回 models.yaml，再渲染成
+    # 宿主机上的工作台助手（ops_runner.py）每分钟按这个约定把值写回 models.yaml，再渲染成
     # systemd 读的 models.env（tools/content-pipeline/apply.mjs）。所以改模型在网页上改就行，
     # 不用 ssh 上去改文件；下一次跑的那个单元就用新值。
     Field("model_infohub_report", "choice", "nai-chat/deepseek-v4.1-flash", "models",
           "日报写稿模型", MODEL_CHOICES,
-          "每天把前一天的信息源汇总成日报。改完下一份日报生效。"),
+          "每天把前一天的信息源汇总成日报。改完下一份日报生效。"
+          "「日报」页里的 pi provider 和日报模型是旧设置，以这里为准。"),
     Field("model_content_factory_daily", "choice", "nai-chat/deepseek-v4.1-flash", "models",
           "视频写稿 · 外行复述 · 每日图文模型", MODEL_CHOICES,
           "CreateHub 新闻片的写稿、写完之后的外行复述，以及内容工厂每天 07:00 的图文稿，"
@@ -171,6 +186,10 @@ EDITABLE: tuple[Field, ...] = (
           "教程写稿 · 成稿分镜模型", MODEL_CHOICES,
           "tuoken 调 pi 的两处：每天 06:00 写教程草稿，和出片前把稿子拆成分镜 plan.mjs。"
           "这两处读的是同一对环境变量，只能一起换。"),
+    Field("model_explain_image", "choice", "junli/gpt-image-2.5-sunburst", "models",
+          "讲解图生图模型", EXPLAIN_IMAGE_CHOICES,
+          "老引擎（tuoken）出片前画讲解图用的模型，走 junli 网关。一条片子约 8 张、6–10 分钟。"
+          "beatreel 引擎的生图模型在「beatreel 引擎」那一页单独设。"),
 
     # -- collection ---------------------------------------------------------
     Field("rss_interval_minutes", "int", env.rss_interval_minutes, "collection",

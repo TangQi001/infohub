@@ -286,7 +286,36 @@ export interface EngineInfo {
     health?: { ok: boolean; version: string }
     templates?: { id: string; name: string; tagline: string; category: string; aspect: string }[]
     jobs?: { id: string; state: string; title?: string; topic?: string; template?: string; createdAt?: number; endedAt?: number }[]
+    /** beatreel 现在用的模型（宿主机助手读 GET /config 写进来）。密钥只有 env: 引用。 */
+    config?: BeatreelModelConfig
+    presets?: BeatreelPresets
+    /** beatreel 的 keys.env 里配了哪些密钥变量（只有名字）。 */
+    key_envs?: string[]
+    config_error?: string
   } | null
+}
+
+export type BeatreelSection = 'llm' | 'image' | 'tts' | 'video'
+
+export interface BeatreelSectionConfig {
+  provider?: string
+  baseUrl?: string
+  model?: string
+  apiKey?: string
+  size?: string
+  voice?: string
+  rate?: number
+  resolution?: string
+}
+
+export type BeatreelModelConfig = Partial<Record<BeatreelSection, BeatreelSectionConfig>>
+
+export interface BeatreelPresets {
+  llm?: Record<string, { name: string; baseUrl: string; model: string; keyEnv: string; native?: boolean }>
+  tts?: Record<string, { name: string; fields: string[]; models?: string[]; voices?: string[] }>
+  image?: Record<string, string>
+  imageDefaults?: Record<string, { baseUrl: string; model: string }>
+  video?: Record<string, string>
 }
 
 export type SettingKind = 'str' | 'int' | 'bool' | 'secret' | 'choice'
@@ -541,6 +570,15 @@ export const api = {
   runOps: (action: 'library_refresh' | 'web_tutorials' | 'beatreel_status') =>
     request<OpsRequest>('/workbench/ops', { method: 'POST', body: JSON.stringify({ action }) }),
   engine: () => request<EngineInfo>('/workbench/engine'),
+  /** 改 beatreel 用的模型。只传改了的键；宿主机助手转交，几秒后生效。 */
+  beatreelConfig: (patch: BeatreelModelConfig) =>
+    request<OpsRequest>('/workbench/engine/beatreel/config', { method: 'POST', body: JSON.stringify(patch) }),
+  /** 按页面上的服务商、地址、密钥列可选模型。结果在 OpsRequest.result 里，是 JSON 文本。 */
+  beatreelModels: (section: 'llm' | 'image', config: BeatreelSectionConfig) =>
+    request<OpsRequest>('/workbench/engine/beatreel/models', {
+      method: 'POST',
+      body: JSON.stringify({ section, config }),
+    }),
 
   // ---- 首页 -----------------------------------------------------------------
   home: () => request<HomeStats>('/home'),
@@ -657,6 +695,10 @@ export interface SystemModule {
    * 横杠换下划线 —— 流程图页按这个约定找出该模块的模型选项，不另外维护一张对照表。
    */
   model_channel?: string
+  /** 点这个模块时，流程图右侧面板能直接改的设置键（设置中心里的同一批键）。 */
+  settings?: string[]
+  /** 右侧面板带上这个引擎自己的模型设置（现在只有 beatreel）。 */
+  engine_config?: 'beatreel'
   config?: { label: string; path?: string; setting_group?: string; note?: string }[]
   status?: {
     state: ModuleState
@@ -712,4 +754,22 @@ export const KIND_LABEL: Record<FeedKind, string> = {
   xhs_search: '小红书搜索',
   v2ex: 'V2EX',
   epwk: '一品威客',
+}
+
+/**
+ * 等宿主机助手做完一条请求（它每 5 秒来领一次活）。做完返回那条请求，status 是 done 或 failed；
+ * 等太久就抛错。工作台页面的 useOps 是同一个思路，这个给只想要结果的地方用。
+ */
+export async function waitOps(req: OpsRequest, timeoutMs = 120_000): Promise<OpsRequest> {
+  const deadline = Date.now() + timeoutMs
+  for (let n = 0; Date.now() < deadline; n++) {
+    await new Promise((r) => window.setTimeout(r, n < 8 ? 1500 : 3000))
+    try {
+      const r = (await api.ops()).find((x) => x.id === req.id)
+      if (r && (r.status === 'done' || r.status === 'failed')) return r
+    } catch {
+      /* 下一轮再看 */
+    }
+  }
+  throw new Error('服务器上的工作台助手一直没回话：看「出片引擎」页最下面的助手记录，或者服务器上的 logs/ops.log')
 }

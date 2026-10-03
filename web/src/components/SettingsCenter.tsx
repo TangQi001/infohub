@@ -6,6 +6,7 @@ import { feedMenuItems } from '../lib/menus'
 import { FieldControl, Row, Section, Toggle } from './Settings'
 import FeedIcon from './FeedIcon'
 import XhsLogin from './XhsLogin'
+import BeatreelModels from './BeatreelModels'
 import { HOME_CARDS } from './Home'
 import { SIDEBAR_MODULES } from './Sidebar'
 
@@ -17,7 +18,7 @@ import { SIDEBAR_MODULES } from './Sidebar'
  * 所有服务端设置共用一份草稿，顶上一个保存按钮把改过的键一次存掉。
  */
 
-type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look'
+type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel'
 
 interface TabDef {
   id: string
@@ -73,9 +74,35 @@ const MODULES: ModuleDef[] = [
     desc: '抓回来之后的提取：翻译、摘要、痛点打分，以及各环节用哪个模型。',
     tabs: [
       { id: 'translation', label: '翻译', group: 'translation' },
-      { id: 'ai', label: 'AI 通路', group: 'ai' },
-      { id: 'pain', label: '痛点雷达', group: 'pain' },
-      { id: 'models', label: '模型', group: 'models' },
+      { id: 'ai', label: 'AI 通路', group: 'ai', hint: '用哪个模型在「🧠 模型设置 → 日报与 AI」里选。' },
+      { id: 'pain', label: '痛点雷达', group: 'pain', hint: '打分模型在「🧠 模型设置 → 日报与 AI」里选。' },
+    ],
+  },
+  {
+    id: 'models',
+    icon: '🧠',
+    label: '模型设置',
+    desc: '先选出片引擎，再给每个引擎配它写稿、生图、配音用的模型。保存后从下一条任务开始生效。',
+    tabs: [
+      {
+        id: 'engine',
+        label: '出片引擎',
+        keys: ['createhub_engine', 'createhub_beatreel_template', 'createhub_beatreel_aspect'],
+        hint: '新闻片、日报片、教程片用哪个引擎出；工作台上传的素材包不看这个，一律走 beatreel。选好引擎再到它那一页配模型。',
+      },
+      {
+        id: 'legacy',
+        label: '老引擎（pi + tuoken）',
+        keys: ['model_content_factory_daily', 'model_tuoken_pi', 'model_explain_image'],
+        hint: '服务器上的工作台助手每分钟比一次，和这里不一样就改 models.yaml、重新渲染 models.env；之后才开始的任务用新模型。配音是阿里云复刻音色，不在这里换。',
+      },
+      { id: 'beatreel', label: 'beatreel 引擎', render: 'beatreel' },
+      {
+        id: 'info',
+        label: '日报与 AI',
+        keys: ['model_infohub_report', 'ai_model', 'pain_model'],
+        hint: '日报写稿走 pi（同样由工作台助手同步）；AI 摘要和痛点打分直接调「内容处理 → AI 通路」里那个接口。',
+      },
     ],
   },
   {
@@ -138,6 +165,8 @@ const ICON_CHOICES = ['📁', '🤖', '🧪', '💡', '📈', '🛠️', '🎯',
 
 interface Props {
   initialModule?: string
+  /** 每次从侧栏点进来都是一个新对象：同一个模块再点一次，也要跳回那个模块。 */
+  openRequest?: unknown
   feeds: Feed[]
   folders: Folder[]
   prefs: Prefs
@@ -151,7 +180,7 @@ interface Props {
 }
 
 export default function SettingsCenter({
-  initialModule, feeds, folders, prefs, onPrefChange, onFeedsChanged, onSaved, onCreateChanged,
+  initialModule, openRequest, feeds, folders, prefs, onPrefChange, onFeedsChanged, onSaved, onCreateChanged,
 }: Props) {
   const [fields, setFields] = useState<SettingField[] | null>(null)
   const [draft, setDraft] = useState<Record<string, unknown>>({})
@@ -163,7 +192,7 @@ export default function SettingsCenter({
 
   useEffect(() => {
     if (initialModule) setModuleId(initialModule)
-  }, [initialModule])
+  }, [initialModule, openRequest])
 
   useEffect(() => {
     api
@@ -363,6 +392,15 @@ export default function SettingsCenter({
                     fields.some((f) => f.key === 'xhs_mcp_url' && String(f.value ?? '').trim()) && <XhsLogin />}
                 </Section>
               )}
+            </div>
+          )}
+
+          {render === 'beatreel' && (
+            <div className="mx-auto w-full max-w-2xl px-5 py-4 pb-10">
+              <p className="mb-3 text-xs leading-relaxed text-ink-soft">
+                这一页每一项单独保存（顶上的「保存」管不到这里）：beatreel 是独立服务，改动由服务器上的工作台助手转交给它，几秒后生效。
+              </p>
+              <BeatreelModels />
             </div>
           )}
 

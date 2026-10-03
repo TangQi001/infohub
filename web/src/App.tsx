@@ -573,6 +573,7 @@ export default function App() {
       ) : isCreateSettings ? (
         <SettingsCenter
           initialModule={selection.type === 'create-settings' ? selection.module : undefined}
+          openRequest={selection}
           feeds={feeds}
           folders={folders}
           prefs={prefs}

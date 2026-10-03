@@ -9,10 +9,13 @@ and this long-running service does the work on the host:
                  run it (fixed list of actions, below)
                  POST /api/workbench/ops/<id>/result
     every 10 min refresh the tutorial index + per-unit previews, and the
-                 beatreel status/template list, so the pages are never stale
-                 even when nobody clicks anything
+                 beatreel status/template list/model config, so the pages are
+                 never stale even when nobody clicks anything
+    every 60 s   copy the models chosen on the web page into models.yaml /
+                 models.env (apply.mjs --set) when they differ
 
-Nothing here spends money: no model calls, no rendering. The paid work stays
+Nothing here spends money: no model calls, no rendering. (Listing a
+gateway's models and editing beatreel's config are free.) The paid work stays
 behind infohub-create (the video runner), which the user switches on and off.
 Standard library only, same as report_runner.py / create_runner.py.
 """
@@ -32,6 +35,15 @@ from pathlib import Path
 API = os.environ.get("INFOHUB_API", "http://127.0.0.1:8100/api").rstrip("/")
 TOKEN = os.environ.get("INFOHUB_AUTH_TOKEN", "").strip()
 BEATREEL = os.environ.get("BEATREEL_API", "http://127.0.0.1:7788/api/v1").rstrip("/")
+BEATREEL_KEYS = Path(os.environ.get("BEATREEL_KEYS", str(Path.home() / ".config/beatreel/keys.env")))
+# 网页能改的 beatreel 配置：只有选模型用得到的这几项。和 api/workbench.py 的
+# BEATREEL_EDITABLE 是同一张表 —— API 收请求时验过一次，这里交给 beatreel 前再验一次。
+BEATREEL_MODEL_KEYS = {
+    "llm": ("provider", "baseUrl", "model"),
+    "image": ("provider", "baseUrl", "model", "size"),
+    "tts": ("provider", "baseUrl", "model", "voice", "rate"),
+    "video": ("provider", "baseUrl", "model", "resolution"),
+}
 STORE = Path(os.environ.get("INFOHUB_STORE", str(Path.home() / "Project/Store/infohub")))
 FACTORY = Path(os.environ.get("CF_FACTORY", str(STORE / "factory")))
 STATUS = STORE / "createhub" / "_status"
@@ -105,8 +117,37 @@ def web_tutorials() -> tuple[bool, str]:
     return ok, out
 
 
+def _key_env_names() -> list[str]:
+    """beatreel 的 keys.env 里配了哪些密钥变量 —— **只要名字**，值永远不出这台机器。
+
+    网页的模型设置里，密钥只能选成 `env:NAME` 引用：换生图服务商时，
+    跟着换成那家的变量名，而不是把密钥本身经过 InfoHub 传一遍。
+    """
+    names: list[str] = []
+    try:
+        for line in BEATREEL_KEYS.read_text(encoding="utf-8").splitlines():
+            m = re.match(r"\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)=(.*)", line)
+            if m and m.group(2).strip().strip("'\""):
+                names.append(m.group(1))
+    except OSError:
+        pass
+    return names
+
+
+def _model_config(cfg: dict) -> dict:
+    """beatreel 配置里和模型有关的四段。密钥只留 env: 引用，内联的密钥只说「已填」。"""
+    out: dict = {}
+    for section, keys in BEATREEL_MODEL_KEYS.items():
+        cur = cfg.get(section) or {}
+        sec = {k: cur.get(k) for k in keys if k in cur}
+        key = str(cur.get("apiKey") or "")
+        sec["apiKey"] = key if key.startswith("env:") or not key else "(已填，写在 beatreel 配置里)"
+        out[section] = sec
+    return out
+
+
 def beatreel_status() -> tuple[bool, str]:
-    """beatreel 活着没有、什么版本、有哪些模板，写成 _status/beatreel.json 给网页读。"""
+    """beatreel 活着没有、什么版本、有哪些模板、模型怎么配的，写成 _status/beatreel.json 给网页读。"""
     data: dict = {"checked_at": datetime.now().astimezone().isoformat()}
     try:
         data["health"] = api("/health", base=BEATREEL, timeout=8)
@@ -123,11 +164,68 @@ def beatreel_status() -> tuple[bool, str]:
     except (urllib.error.URLError, OSError, ValueError) as exc:
         data["error"] = f"连不上 beatreel（{BEATREEL}）：{exc}"
         ok = False
+    if ok:
+        # 模型设置是后加的：老版本的 beatreel 没有这两个接口，不能因此把整份状态判成失败。
+        try:
+            data["config"] = _model_config(api("/config", base=BEATREEL, timeout=10))
+            presets = api("/presets", base=BEATREEL, timeout=10)
+            data["presets"] = {k: presets.get(k) for k in ("llm", "tts", "image", "imageDefaults", "video")}
+            data["key_envs"] = _key_env_names()
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            data["config_error"] = f"读不到 beatreel 的模型配置：{exc}"
     STATUS.mkdir(parents=True, exist_ok=True)
     tmp = STATUS / "beatreel.json.tmp"
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
     tmp.replace(STATUS / "beatreel.json")
     return ok, data.get("error") or f"beatreel {data['health'].get('version', '?')}，{len(data['templates'])} 个模板"
+
+
+def _clean_sections(p: dict) -> dict:
+    """请求里的配置只留白名单里的段和键；密钥只收 env:NAME 引用或空。"""
+    out: dict = {}
+    for section, keys in BEATREEL_MODEL_KEYS.items():
+        sec = p.get(section)
+        if not isinstance(sec, dict):
+            continue
+        clean = {k: sec[k] for k in keys if k in sec}
+        if "apiKey" in sec:
+            key = str(sec["apiKey"] or "")
+            if key and not re.fullmatch(r"env:[A-Za-z_][A-Za-z0-9_]*", key):
+                raise ValueError(f"{section}.apiKey 只能写成 env:变量名")
+            clean["apiKey"] = key
+        if clean:
+            out[section] = clean
+    return out
+
+
+def beatreel_config(p: dict) -> tuple[bool, str]:
+    """把网页上改的模型写进 beatreel 的配置（PUT /config 按段合并，没提到的键原样保留）。"""
+    body = _clean_sections(p)
+    if not body:
+        return False, "没有要改的项"
+    api("/config", method="PUT", body=body, base=BEATREEL, timeout=20)
+    beatreel_status()
+    changed = "，".join(f"{s}.{k} = {v if v != '' else '（空）'}" for s, sec in body.items() for k, v in sec.items())
+    return True, f"已改 beatreel：{changed}。下一条 beatreel 任务开始用。"
+
+
+def beatreel_models(p: dict) -> tuple[bool, str]:
+    """问 beatreel：按这一段的配置（服务商、地址、密钥），能选哪些模型。结果是一段 JSON。"""
+    section = p.get("section")
+    if section not in ("llm", "image"):
+        return False, "只有 llm 和 image 能列模型"
+    body: dict = {"section": section}
+    body.update(_clean_sections({section: p.get(section) or {}}))
+    res = api("/models", method="POST", body=body, base=BEATREEL, timeout=40)
+    if not res.get("ok"):
+        return False, json.dumps({"error": res.get("error") or "beatreel 没说原因"}, ensure_ascii=False)
+    ids = [m.get("id") for m in res.get("models") or [] if m.get("id")]
+    # 结果栏最多存 8000 字；网关上几百个模型时截一截，够挑了。
+    out = {"models": ids, "total": res.get("total"), "filtered": res.get("filtered")}
+    while len(json.dumps(out, ensure_ascii=False)) > 7800 and out["models"]:
+        out["models"] = out["models"][:-20]
+        out["truncated"] = True
+    return True, json.dumps(out, ensure_ascii=False)
 
 
 def _item(stage: str, slug: str) -> Path:
@@ -185,10 +283,78 @@ def factory_write(p: dict) -> tuple[bool, str]:
     return True, f"{p['stage']}/{p['slug']} 已保存（旧版在 _历史/）"
 
 
+# 模型（2026-09-16 加）：网页上选的模型存在设置里，键名 = model_ 加 models.yaml 的渠道名
+# （横杠换下划线）。这里每轮比一次，值不一样才调 apply.mjs 改那一行、重新渲染 models.env。
+#
+# 为什么放在工作台助手里：容器写不了宿主机上的文件，而助手常驻、不花钱、本来就在跟 API 说话。
+# 2026-10-03 之前放在 create_runner 里，可出片定时器 09-27 起整个停着，网页上换的模型一直没同步。
+# 渲染出来的 env 由各个 systemd 单元**下次启动时**读——所以在网页上换完模型，
+# 是之后才开始跑的那条任务用新模型，正在跑的那条不受影响。
+MODELS_TOOL = PIPELINE / "content-pipeline" / "apply.mjs"
+# 生效的那份在 ~/.config 下（apply.mjs --set 改的就是它），仓库里的只是默认值。
+MODELS_YAML = next(
+    (p for p in (Path.home() / ".config/content-pipeline/models.yaml",
+                 PIPELINE / "content-pipeline" / "models.yaml") if p.exists()),
+    Path.home() / ".config/content-pipeline/models.yaml",
+)
+MODEL_CHANNELS = ("infohub-report", "content-factory-daily", "tuoken-pi", "explain-image")
+MODEL_SYNC_EVERY = 60
+
+
+def _yaml_models() -> dict[str, str]:
+    """models.yaml 里每个渠道现在写的是什么。只有「键: 值」一种行，不引 yaml 库（理由见 models.mjs）。"""
+    out: dict[str, str] = {}
+    try:
+        for line in MODELS_YAML.read_text(encoding="utf-8").splitlines():
+            body = line.split("#", 1)[0].rstrip()
+            if not body.startswith(" ") or ":" not in body:
+                continue
+            key, _, val = body.partition(":")
+            if val.strip():
+                out[key.strip()] = val.strip()
+    except OSError:
+        pass
+    return out
+
+
+def sync_models() -> None:
+    if not MODELS_TOOL.exists():
+        return
+    try:
+        raw = api("/settings")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        log(f"模型同步：读设置失败 {exc}")
+        return
+    fields = raw if isinstance(raw, list) else (raw.get("fields") or [])
+    chosen = {f["key"]: f.get("value") for f in fields if isinstance(f, dict) and f.get("key")}
+    current = _yaml_models()
+    args: list[str] = []
+    for channel in MODEL_CHANNELS:
+        want = str(chosen.get("model_" + channel.replace("-", "_")) or "").strip()
+        # 设置里没有、或者写得不像 provider/model 的一律不动文件：宁可保持现状，
+        # 也不要把一个跑不通的模型写进产线。
+        if want and "/" in want and want != current.get(channel):
+            args += ["--set", f"{channel}={want}"]
+    if not args:
+        return
+    try:
+        proc = subprocess.run(["node", str(MODELS_TOOL), *args], capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"模型同步失败：{exc}")
+        return
+    if proc.returncode:
+        log(f"模型同步失败（退出码 {proc.returncode}）：{(proc.stderr or proc.stdout).strip()[:300]}")
+    else:
+        log("模型已按网页上的设置更新：" + "、".join(a for a in args if a != "--set"))
+
+
+
 ACTIONS = {
     "library_refresh": lambda p: library_refresh(),
     "web_tutorials": lambda p: web_tutorials(),
     "beatreel_status": lambda p: beatreel_status(),
+    "beatreel_config": beatreel_config,
+    "beatreel_models": beatreel_models,
     "factory_status": factory_status,
     "factory_write": factory_write,
 }
@@ -207,8 +373,11 @@ def handle(job: dict) -> None:
 
 def main() -> int:
     log(f"started (api {API}, beatreel {BEATREEL}, store {STORE})")
-    last_refresh = 0.0
+    last_refresh = last_models = 0.0
     while True:
+        if time.monotonic() - last_models > MODEL_SYNC_EVERY:
+            last_models = time.monotonic()
+            sync_models()
         if time.monotonic() - last_refresh > REFRESH_EVERY:
             last_refresh = time.monotonic()
             for name, fn in (("library", library_refresh), ("beatreel", beatreel_status)):

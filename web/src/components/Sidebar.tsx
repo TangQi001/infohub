@@ -330,12 +330,20 @@ export default function Sidebar({
           ))}
           <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">设置与总览</p>
           <button
-            className={rowClass(same(selection, { type: 'create-settings' }))}
+            className={rowClass(selection.type === 'create-settings' && selection.module !== 'models')}
             onClick={() => onSelect({ type: 'create-settings', module: 'video' })}
-            title="所有设置：渠道与分组、信息采集、内容处理、日报与出片、界面模块"
+            title="所有设置：渠道与分组、信息采集、内容处理、模型、日报与出片、界面模块"
           >
             <span>⚙️</span>
             <span className="flex-1">设置中心</span>
+          </button>
+          <button
+            className={rowClass(selection.type === 'create-settings' && selection.module === 'models')}
+            onClick={() => onSelect({ type: 'create-settings', module: 'models' })}
+            title="出片引擎二选一，再给每个引擎配写稿、生图、配音用的模型"
+          >
+            <span>🧠</span>
+            <span className="flex-1">模型设置</span>
           </button>
           <button
             className={rowClass(same(selection, { type: 'pipeline' }))}

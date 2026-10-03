@@ -319,69 +319,6 @@ def refresh_tutorial_library() -> None:
         log(f"tutorial library refresh failed: {exc}")
 
 
-# 模型（2026-09-16 加）：网页上选的模型存在设置里，键名 = model_ 加 models.yaml 的渠道名
-# （横杠换下划线）。这里每轮比一次，值不一样才调 apply.mjs 改那一行、重新渲染 models.env。
-#
-# 为什么放在这个脚本里：容器写不了宿主机上的文件，而 runner 本来就每 2 分钟醒一次、
-# 本来就在跟 API 说话。渲染出来的 env 由各个 systemd 单元**下次启动时**读——
-# 所以在网页上换完模型，是之后才开始跑的那条任务用新模型，正在跑的那条不受影响。
-MODELS_TOOL = FACTORY.parent.parent / "content-pipeline" / "apply.mjs"
-# 生效的那份在 ~/.config 下（apply.mjs --set 改的就是它），仓库里的只是默认值。
-MODELS_YAML = next(
-    (p for p in (Path.home() / ".config/content-pipeline/models.yaml",
-                 FACTORY.parent.parent / "content-pipeline" / "models.yaml") if p.exists()),
-    Path.home() / ".config/content-pipeline/models.yaml",
-)
-MODEL_CHANNELS = ("infohub-report", "content-factory-daily", "tuoken-pi")
-
-
-def _yaml_models() -> dict[str, str]:
-    """models.yaml 里每个渠道现在写的是什么。只有「键: 值」一种行，不引 yaml 库（理由见 models.mjs）。"""
-    out: dict[str, str] = {}
-    try:
-        for line in MODELS_YAML.read_text(encoding="utf-8").splitlines():
-            body = line.split("#", 1)[0].rstrip()
-            if not body.startswith(" ") or ":" not in body:
-                continue
-            key, _, val = body.partition(":")
-            if val.strip():
-                out[key.strip()] = val.strip()
-    except OSError:
-        pass
-    return out
-
-
-def sync_models() -> None:
-    if not MODELS_TOOL.exists():
-        return
-    try:
-        raw = api_request("/settings")
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        log(f"模型同步：读设置失败 {exc}")
-        return
-    fields = raw if isinstance(raw, list) else (raw.get("fields") or [])
-    chosen = {f["key"]: f.get("value") for f in fields if isinstance(f, dict) and f.get("key")}
-    current = _yaml_models()
-    args: list[str] = []
-    for channel in MODEL_CHANNELS:
-        want = str(chosen.get("model_" + channel.replace("-", "_")) or "").strip()
-        # 设置里没有、或者写得不像 provider/model 的一律不动文件：宁可保持现状，
-        # 也不要把一个跑不通的模型写进产线。
-        if want and "/" in want and want != current.get(channel):
-            args += ["--set", f"{channel}={want}"]
-    if not args:
-        return
-    try:
-        proc = subprocess.run(["node", str(MODELS_TOOL), *args], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log(f"模型同步失败：{exc}")
-        return
-    if proc.returncode:
-        log(f"模型同步失败（退出码 {proc.returncode}）：{(proc.stderr or proc.stdout).strip()[:300]}")
-    else:
-        log("模型已按网页上的设置更新：" + "、".join(a for a in args if a != "--set"))
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.parse_args()
@@ -397,7 +334,8 @@ def main() -> int:
     log_dir = Path(__file__).resolve().parent.parent / "logs" / "create"
     log_dir.mkdir(parents=True, exist_ok=True)
     refresh_tutorial_library()
-    sync_models()
+    # 网页上换的模型由工作台助手（ops_runner.py）同步进 models.env，这里不管：
+    # 这个定时器经常整个停着（2026-09-27 起），同步放在这儿就等于没人同步。
 
     while True:
         try:

@@ -5,7 +5,8 @@
 
 * **读**：容器只读挂载 factory/（内容工厂五个阶段）、library/（教程素材），直接读给网页看。
 * **写**：只有 uploads/ 是可写挂载——网页上传的素材包落在这里。
-* **要宿主机动手的**（改内容工厂里的状态、刷新素材库索引、搜一次网络教程、拉 beatreel 模板）：
+* **要宿主机动手的**（改内容工厂里的状态、刷新素材库索引、搜一次网络教程、拉 beatreel 模板、
+  改 beatreel 用的模型）：
   记一行 ops_requests，宿主机上的工作台助手（ops/ops_runner.py）认领、做完、回写结果。
   动作只有 OPS_ACTIONS 里这几种，请求是数据，不是命令行。
 
@@ -49,6 +50,8 @@ OPS_ACTIONS = {
     "library_refresh": "刷新素材库索引",
     "web_tutorials": "搜一次网络教程",
     "beatreel_status": "刷新出片引擎状态和模板",
+    "beatreel_config": "改 beatreel 用的模型",
+    "beatreel_models": "列 beatreel 可选的模型",
     "factory_status": "改稿件状态",
     "factory_write": "保存稿件正文",
 }
@@ -543,3 +546,72 @@ def engine(db: Session = Depends(get_db)) -> dict:
         "aspect": conf.get("createhub_beatreel_aspect") or "",
         "beatreel": status if isinstance(status, dict) else None,
     }
+
+
+# beatreel 的模型设置。beatreel 只听宿主机的 127.0.0.1，容器够不着它，所以改配置、列模型
+# 都是记一条 ops_request 让工作台助手转交（ops/ops_runner.py 里有同一张白名单，交出去前再验一次）。
+# 只放选模型用得到的键；密钥只能写成 env:变量名，指向 beatreel 自己 keys.env 里的变量——
+# 密钥本身不经过 InfoHub，也不进数据库。
+BEATREEL_EDITABLE: dict[str, tuple[str, ...]] = {
+    "llm": ("provider", "baseUrl", "model", "apiKey"),
+    "image": ("provider", "baseUrl", "model", "size", "apiKey"),
+    "tts": ("provider", "baseUrl", "model", "voice", "rate", "apiKey"),
+    "video": ("provider", "baseUrl", "model", "resolution", "apiKey"),
+}
+_ENV_REF = re.compile(r"env:[A-Za-z_][A-Za-z0-9_]*")
+
+
+def _beatreel_sections(body: dict, only: tuple[str, ...] = tuple(BEATREEL_EDITABLE)) -> dict:
+    out: dict = {}
+    for section, sec in body.items():
+        if section not in only or not isinstance(sec, dict):
+            raise HTTPException(400, f"beatreel 配置里没有能在这里改的「{section}」")
+        clean: dict = {}
+        for key, value in sec.items():
+            if key not in BEATREEL_EDITABLE[section]:
+                raise HTTPException(400, f"{section}.{key} 不能在这里改")
+            if key == "rate":
+                try:
+                    value = float(value)
+                except (TypeError, ValueError):
+                    raise HTTPException(400, "语速要是数字") from None
+                if not 0.5 <= value <= 2:
+                    raise HTTPException(400, "语速在 0.5 到 2 之间")
+            else:
+                value = "" if value is None else str(value).strip()
+                if len(value) > 300:
+                    raise HTTPException(400, f"{section}.{key} 太长")
+                if key == "apiKey" and value and not _ENV_REF.fullmatch(value):
+                    raise HTTPException(400, "密钥只能选 env:变量名（指向 beatreel 的 keys.env），不收密钥本身")
+                if key == "baseUrl" and value and not re.match(r"https?://", value):
+                    raise HTTPException(400, "Base URL 要以 http:// 或 https:// 开头")
+            clean[key] = value
+        if clean:
+            out[section] = clean
+    if not out:
+        raise HTTPException(400, "没有要改的项")
+    return out
+
+
+@router.post("/engine/beatreel/config", status_code=202)
+def beatreel_config(body: dict, db: Session = Depends(get_db)) -> dict:
+    """改 beatreel 用的模型：{"image": {"provider": "junli", "model": "..."}}，没提到的键不动。"""
+    r = _queue_ops(db, "beatreel_config", _beatreel_sections(body))
+    db.commit()
+    return _ops_out(r)
+
+
+class ModelsIn(BaseModel):
+    section: str
+    config: dict = Field(default_factory=dict)
+
+
+@router.post("/engine/beatreel/models", status_code=202)
+def beatreel_models(body: ModelsIn, db: Session = Depends(get_db)) -> dict:
+    """按页面上（可能还没保存）的服务商、地址、密钥，问 beatreel 能选哪些模型。结果是 JSON 文本。"""
+    if body.section not in ("llm", "image"):
+        raise HTTPException(400, "只有 llm 和 image 能列模型")
+    sections = _beatreel_sections({body.section: body.config}, (body.section,)) if body.config else {}
+    r = _queue_ops(db, "beatreel_models", {"section": body.section, **sections})
+    db.commit()
+    return _ops_out(r)
