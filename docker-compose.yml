@@ -45,6 +45,12 @@ services:
       - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
       - ${INFOHUB_STORE:-./store}/library:/data/library:ro
       - ${INFOHUB_STORE:-./store}/uploads:/data/uploads
+      # 工作台「文件」页另外两个根目录，都在资产目录之外，**只读**：
+      #   INFOHUB_WB_DOCS        同步树里的 WorkBuddy教程/（Syncthing 双向同步，容器绝不能写）
+      #   INFOHUB_TUOKEN_CONTENT 老引擎 tuoken 的内容目录（教程稿、几十 G 的成片）
+      # 没配就挂仓库里的空目录，页面上显示「没挂进来」，别的不受影响。
+      - ${INFOHUB_WB_DOCS:-./store/extra/wb-docs}:/data/wb-docs:ro
+      - ${INFOHUB_TUOKEN_CONTENT:-./store/extra/tuoken}:/data/tuoken:ro
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
   worker:

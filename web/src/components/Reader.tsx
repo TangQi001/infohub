@@ -9,14 +9,15 @@ interface Props {
   prefs: Prefs
   onToggleRead: (e: Entry) => void
   onToggleStar: (e: Entry) => void
+  onMakeVideo: (e: Entry) => Promise<void>
   onEnriched: (id: number, changes: Partial<Entry>) => void
   onShowHelp: () => void
 }
 
 export default function Reader({
-  entry, config, prefs, onToggleRead, onToggleStar, onEnriched, onShowHelp,
+  entry, config, prefs, onToggleRead, onToggleStar, onMakeVideo, onEnriched, onShowHelp,
 }: Props) {
-  const [busy, setBusy] = useState<'summary' | 'translation' | null>(null)
+  const [busy, setBusy] = useState<'summary' | 'translation' | 'video' | null>(null)
   const [error, setError] = useState<string | null>(null)
 
   // Clear transient state when moving to another article.
@@ -103,6 +104,17 @@ export default function Reader({
               {busy === 'translation' ? '…' : '翻译'}
             </button>
           )}
+          <button
+            onClick={() => {
+              setBusy('video')
+              void onMakeVideo(entry).finally(() => setBusy(null))
+            }}
+            disabled={busy !== null}
+            className="rounded-md px-2 py-1 hover:bg-surface-alt disabled:opacity-40"
+            title="把这条排进 CreateHub 视频队列（快捷键 v）"
+          >
+            {busy === 'video' ? '排队中…' : '🎬 做成视频'}
+          </button>
           <button onClick={() => onToggleStar(entry)} className="rounded-md px-2 py-1 hover:bg-surface-alt">
             {entry.is_starred ? '★' : '☆'}
           </button>

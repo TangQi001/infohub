@@ -22,6 +22,7 @@ Idempotency contract (what the rest of the code relies on):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -240,6 +241,40 @@ def enqueue_upload(db: Session, upload_id: str, title: str, origin: str = "manua
     return task, True
 
 
+def slug_for_file(root: str, path: str) -> str:
+    """`file-<root>-<sha1(路径)前 12 位>`。同一个文件/文件夹一条任务，重做沿用同一个 slug。"""
+    digest = hashlib.sha1(f"{root}:{path}".encode("utf-8")).hexdigest()[:12]
+    return f"file-{root}-{digest}"
+
+
+def enqueue_file(
+    db: Session, root: str, path: str, title: str, brief: str = "", origin: str = "manual", source: str = "文件"
+) -> tuple[CreateTask, bool]:
+    """Queue (or re-queue) one file / folder from the workbench 文件 page. Returns (task, created).
+
+    文件不复制：任务只记「哪个根目录下的哪个路径」，出片时 beatreel 引擎在宿主机上按
+    pipeline/paths.mjs 的同一张根目录表去读（容器里是只读挂载，宿主机上是原路径）。
+    """
+    slug = slug_for_file(root, path)
+    task = db.execute(select(CreateTask).where(CreateTask.slug == slug)).scalar_one_or_none()
+    if task is not None:
+        if task.status == CreateTaskStatus.failed:
+            return task, _revive(task)
+        return task, False
+    task = CreateTask(
+        kind=CreateTaskKind.file,
+        status=CreateTaskStatus.pending,
+        slug=slug,
+        title=(title or path.rsplit("/", 1)[-1] or "(未命名)")[:600],
+        source=source[:200],
+        extra=json.dumps({"root": root, "path": path, "brief": brief}, ensure_ascii=False),
+        origin=origin,
+    )
+    db.add(task)
+    db.flush()
+    return task, True
+
+
 def tutorial_pass(db: Session, conf: dict, tz) -> list[CreateTask]:
     """到日报的钟点之后，把今天的教程片补够「每天几条」。返回这次新排进队列的任务。
 
@@ -366,8 +401,8 @@ def job_options(conf: dict, kind: CreateTaskKind | None = None) -> dict:
     if tutorial:
         auto_upload = auto_upload and bool(conf.get("createhub_tutorial_auto_upload", False))
     engine = str(conf.get("createhub_engine") or "legacy")
-    if kind is CreateTaskKind.upload:
-        # 素材包只有 beatreel 会做（老引擎的写稿提示词只认新闻、日报和教程库）。
+    if kind in (CreateTaskKind.upload, CreateTaskKind.file):
+        # 素材包和文件只有 beatreel 会做（老引擎的写稿提示词只认新闻、日报和教程库）。
         engine = "beatreel"
     return {
         "screenshots": False if tutorial else bool(conf.get("createhub_screenshots", True)),

@@ -41,6 +41,18 @@ export const TUOKEN_HOME = process.env.TUOKEN_ROOT || path.join(HOME, 'tuoken');
 export const TUOKEN_CODE = path.join(TUOKEN_HOME, 'current');
 export const TUOKEN_CONTENT = process.env.TUOKEN_CONTENT || path.join(TUOKEN_HOME, 'content');
 
+/**
+ * 工作台「文件」页的根目录 → 宿主机上的真实路径。和 backend/app/api/workbench.py 的 FILE_ROOTS
+ * 是同一张表（那边是容器里的挂载点）。文件做视频的任务只记 {root, path}，出片时按这里找文件。
+ */
+export const FILE_ROOTS = {
+  uploads: UPLOADS,
+  library: LIBRARY,
+  factory: FACTORY,
+  wb: WB_DOCS,
+  tuoken: TUOKEN_CONTENT,
+};
+
 /** 日志里给人看的短路径：在资产目录里就相对资产目录，否则原样。 */
 export function show(p) {
   const r = path.relative(STORE, p);

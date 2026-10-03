@@ -41,7 +41,7 @@ export default function App() {
   const { prefs, update: updatePref } = usePrefs()
   // InfoHub 打开先落在首页；上次停在 CreateHub 的就回到素材视频。
   const [selection, setSelection] = useState<Selection>(() =>
-    prefs.mode === 'createhub' ? { type: 'create-material' } : { type: 'home' },
+    prefs.mode === 'createhub' ? { type: 'videos' } : { type: 'home' },
   )
   const [entries, setEntries] = useState<Entry[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
@@ -78,16 +78,13 @@ export default function App() {
   const isSystem = selection.type === 'system'
   const isPipeline = selection.type === 'pipeline'
   const isWorkbench = selection.type === 'workbench'
+  const isVideos = selection.type === 'videos'
   const isCreate =
-    selection.type === 'create-material' ||
-    selection.type === 'create-daily' ||
-    selection.type === 'create-tutorial' ||
+    isVideos ||
     isCreateSettings ||
     isPipeline ||
     isWorkbench ||
     isSystem
-  const createMode: 'material' | 'daily' | 'tutorial' =
-    selection.type === 'create-daily' ? 'daily' : selection.type === 'create-tutorial' ? 'tutorial' : 'material'
 
   const active = useMemo(() => {
     const found = entries.find((e) => e.id === activeId)
@@ -281,7 +278,7 @@ export default function App() {
     const next = prefs.mode === 'infohub' ? 'createhub' : 'infohub'
     updatePref('mode', next)
     // Land on something meaningful instead of whatever the other mode had open.
-    setSelection(next === 'createhub' ? { type: 'create-material' } : { type: 'home' })
+    setSelection(next === 'createhub' ? { type: 'videos' } : { type: 'home' })
     setActiveId(null)
     setPinned(null)
   }, [prefs.mode, updatePref])
@@ -371,6 +368,26 @@ export default function App() {
     [patch, showToast],
   )
 
+  /** 看到一条想做成视频的内容：直接排进 CreateHub 队列（手动排，不看自动出片的开关）。 */
+  const makeVideo = useCallback(
+    async (entry: Entry) => {
+      try {
+        const { task, created } = await api.enqueueCreate({ entry_id: entry.id })
+        showToast(
+          created
+            ? '已排进视频队列 🎬（在 CreateHub →「视频」里看进度）'
+            : task.status === 'ready'
+              ? '这条已经做过视频了，成片在 CreateHub →「视频」'
+              : '这条已经在视频队列里了',
+        )
+        void loadCreateTasks()
+      } catch (err) {
+        showToast(`没排上：${err instanceof Error ? err.message : String(err)}`)
+      }
+    },
+    [showToast, loadCreateTasks],
+  )
+
   const markAllRead = useCallback(async () => {
     const body =
       selection.type === 'feed'
@@ -447,6 +464,9 @@ export default function App() {
         case 's':
           if (current) void toggleStar(current)
           break
+        case 'v':
+          if (current) void makeVideo(current)
+          break
         case 'r':
           void loadEntries()
           void loadFeeds()
@@ -467,7 +487,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, toggleRead, toggleStar, loadEntries, loadFeeds, loadMore])
+  }, [open, toggleRead, toggleStar, makeVideo, loadEntries, loadFeeds, loadMore])
 
   // 「来源类型」记住上次看的类型，下次从侧栏点进来接着看。
   useEffect(() => {
@@ -485,7 +505,7 @@ export default function App() {
   /** 从首页去 CreateHub：模式一起切过去，侧栏才对得上。 */
   const openCreate = useCallback(() => {
     if (prefs.mode !== 'createhub') updatePref('mode', 'createhub')
-    select({ type: 'create-material' })
+    select({ type: 'videos' })
   }, [prefs.mode, updatePref, select])
 
   // 来源类型的顶栏：有哪些类型、各有多少未读。
@@ -509,6 +529,7 @@ export default function App() {
           folders,
           onToggleStar: (e) => void toggleStar(e),
           onToggleRead: (e) => void toggleRead(e),
+          onMakeVideo: (e) => void makeVideo(e),
           onFeedsChanged: () => {
             void loadFeeds()
             void loadEntries()
@@ -522,9 +543,7 @@ export default function App() {
 
   const createCounts = useMemo(
     () => ({
-      material: createTasks.filter((t) => t.kind === 'material' && t.status !== 'failed').length,
-      daily: createTasks.filter((t) => t.kind === 'daily' && t.status !== 'failed').length,
-      tutorial: createTasks.filter((t) => t.kind === 'tutorial' && t.status !== 'failed').length,
+      active: createTasks.filter((t) => t.status === 'pending' || t.status === 'running').length,
     }),
     [createTasks],
   )
@@ -585,8 +604,10 @@ export default function App() {
         />
       ) : isCreate ? (
         <CreateHub
-          mode={createMode}
-          tasks={createTasks.filter((t) => t.kind === createMode)}
+          tab={selection.type === 'videos' ? (selection.tab ?? 'all') : 'all'}
+          onTab={(tab) => setSelection({ type: 'videos', tab })}
+          tasks={createTasks}
+          onOpenPage={(page) => select({ type: 'workbench', page })}
           loading={createLoading}
           error={createError}
           onChanged={() => void loadCreateTasks()}
@@ -669,6 +690,7 @@ export default function App() {
             prefs={prefs}
             onToggleRead={toggleRead}
             onToggleStar={toggleStar}
+            onMakeVideo={makeVideo}
             onEnriched={patch}
             onShowHelp={() => setShowHelp(true)}
           />

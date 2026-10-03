@@ -148,7 +148,7 @@ export interface Preset {
 // from the illustrated tutorial library (tutorial), and produced on the host by
 // the CreateHub runner -- the UI only lists, manually enqueues and reads status.
 
-export type CreateTaskKind = 'material' | 'daily' | 'tutorial' | 'upload'
+export type CreateTaskKind = 'material' | 'daily' | 'tutorial' | 'upload' | 'file'
 
 export type CreateTaskStatus = 'pending' | 'running' | 'ready' | 'failed'
 
@@ -293,6 +293,33 @@ export interface EngineInfo {
     key_envs?: string[]
     config_error?: string
   } | null
+}
+
+/** 工作台「文件」页的一个根目录（我的素材包、教程素材库、稿件、同步树里的 WorkBuddy 教程、tuoken）。 */
+export interface FileRoot {
+  id: string
+  label: string
+  desc: string
+  mounted: boolean
+}
+
+export interface FileItem {
+  name: string
+  type: 'dir' | 'file'
+  size?: number
+  count?: number | null
+  mtime: string
+  /** 这个文件 / 文件夹做过视频没有。 */
+  task: { id: number; status: CreateTaskStatus } | null
+}
+
+export interface FileListing {
+  root: string
+  label: string
+  path: string
+  items: FileItem[]
+  truncated: boolean
+  task: { id: number; status: CreateTaskStatus } | null
 }
 
 export type BeatreelSection = 'llm' | 'image' | 'tts' | 'video'
@@ -570,6 +597,17 @@ export const api = {
   runOps: (action: 'library_refresh' | 'web_tutorials' | 'beatreel_status') =>
     request<OpsRequest>('/workbench/ops', { method: 'POST', body: JSON.stringify({ action }) }),
   engine: () => request<EngineInfo>('/workbench/engine'),
+
+  fileRoots: () => request<FileRoot[]>('/workbench/files/roots'),
+  files: (root: string, path: string) =>
+    request<FileListing>(`/workbench/files?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}`),
+  fileRawUrl: (root: string, path: string, download = false) =>
+    `${BASE}/workbench/files/raw?root=${encodeURIComponent(root)}&path=${encodeURIComponent(path)}${download ? '&download=true' : ''}`,
+  fileToVideo: (body: { root: string; path: string; title?: string; brief?: string }) =>
+    request<{ task: { id: number; status: CreateTaskStatus; slug: string }; created: boolean }>('/workbench/files/video', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   /** 改 beatreel 用的模型。只传改了的键；宿主机助手转交，几秒后生效。 */
   beatreelConfig: (patch: BeatreelModelConfig) =>
     request<OpsRequest>('/workbench/engine/beatreel/config', { method: 'POST', body: JSON.stringify(patch) }),

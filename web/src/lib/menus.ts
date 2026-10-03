@@ -175,6 +175,8 @@ export interface EntryMenuHandlers {
   folders: Folder[]
   onToggleStar: (e: Entry) => void
   onToggleRead: (e: Entry) => void
+  /** 排进 CreateHub 视频队列。 */
+  onMakeVideo: (e: Entry) => void
   onFeedsChanged: () => void
   onShowFeed: (feedId: number) => void
 }
@@ -193,6 +195,7 @@ export function entryMenuItems(entry: Entry, h: EntryMenuHandlers): MenuItem[] {
       hint: 'm',
       onClick: () => h.onToggleRead(entry),
     },
+    { label: '做成视频', icon: '🎬', hint: 'v', onClick: () => h.onMakeVideo(entry) },
   ]
   if (entry.url) {
     items.push(

@@ -268,12 +268,15 @@ class CreateTaskKind(str, enum.Enum):
                 (pipeline/content-factory/tutorial-library.mjs) turned into a how-to video.
     upload   -- a pack of files the user uploaded in the workbench (text + images);
                 only the beatreel engine makes these.
+    file     -- one file or folder picked in the workbench 文件 page (a tutorial
+                draft, notes, an old material folder); beatreel only, like upload.
     """
 
     material = "material"
     daily = "daily"
     tutorial = "tutorial"
     upload = "upload"
+    file = "file"
 
 
 class CreateTaskStatus(str, enum.Enum):

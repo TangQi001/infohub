@@ -223,7 +223,7 @@ def produce(job: dict, log_file) -> dict:
         "options": job.get("options") or {},
     }
 
-    use_beatreel = material["kind"] == "upload" or (material["options"].get("engine") == "beatreel")
+    use_beatreel = material["kind"] in ("upload", "file") or (material["options"].get("engine") == "beatreel")
     entry = BEATREEL_ENTRY if use_beatreel else FACTORY
     if not entry.exists():
         return {"error": f"出片入口不在：{entry}"}

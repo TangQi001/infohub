@@ -3,6 +3,9 @@ import {
   api,
   type CreateTaskStatus,
   type EngineInfo,
+  type FileItem,
+  type FileListing,
+  type FileRoot,
   type FactoryBoard,
   type FactoryItem,
   type FactoryItemFull,
@@ -21,7 +24,7 @@ import {
  * 所以按钮点下去是「已提交」，几秒后刷新才看到结果。
  */
 
-export type WorkbenchPage = 'uploads' | 'library' | 'factory' | 'engine'
+export type WorkbenchPage = 'files' | 'uploads' | 'library' | 'factory' | 'engine'
 
 const TASK_STATUS: Record<CreateTaskStatus, string> = {
   pending: '排队中',
@@ -939,7 +942,348 @@ function EnginePage() {
   )
 }
 
+// ============================================================== 文件
+// 产线的素材和稿件原来散在服务器好几个目录里（有的还在同步树），网页上一个都看不到。
+// 这一页像网盘一样一层层翻：点文件夹进去，点文件右边预览，挑一个文件或文件夹「做成视频」。
+
+const PREVIEW_TEXT = /\.(md|markdown|txt|json|ya?ml|csv|log)$/i
+const PREVIEW_IMAGE = /\.(png|jpe?g|webp|gif|svg)$/i
+const PREVIEW_VIDEO = /\.(mp4|webm|mov)$/i
+const VIDEO_OK = /\.(md|markdown|txt|png|jpe?g|webp|gif)$/i
+
+/** 相对路径拼接，处理 ./ 和 ../（Markdown 里的图片地址都是相对那篇文章的）。 */
+function joinRel(dir: string, rel: string): string | null {
+  if (/^[a-z]+:/i.test(rel) || rel.startsWith('/')) return null
+  const parts = dir ? dir.split('/') : []
+  for (const seg of decodeURIComponent(rel).split('/')) {
+    if (!seg || seg === '.') continue
+    if (seg === '..') {
+      if (!parts.length) return null
+      parts.pop()
+    } else parts.push(seg)
+  }
+  return parts.join('/')
+}
+
+function fileIcon(item: FileItem): string {
+  if (item.type === 'dir') return '📁'
+  if (PREVIEW_VIDEO.test(item.name)) return '🎞️'
+  if (PREVIEW_IMAGE.test(item.name)) return '🖼️'
+  if (/\.(md|markdown|txt)$/i.test(item.name)) return '📝'
+  if (/\.pdf$/i.test(item.name)) return '📕'
+  return '📄'
+}
+
+function FilePreview({ root, path, onClose }: { root: string; path: string; onClose: () => void }) {
+  const [text, setText] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const name = path.split('/').pop() || path
+  const dir = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : ''
+  const url = api.fileRawUrl(root, path)
+
+  useEffect(() => {
+    setText(null)
+    setError(null)
+    if (!PREVIEW_TEXT.test(name)) return
+    fetch(url)
+      .then((r) => (r.ok ? r.text() : Promise.reject(new Error(`HTTP ${r.status}`))))
+      .then((t) => setText(t.length > 200_000 ? `${t.slice(0, 200_000)}\n\n……（太长，只显示前 20 万字，完整的请下载）` : t))
+      .catch((err) => setError(errText(err)))
+  }, [url, name])
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center gap-2 border-b border-line px-4 py-2.5 text-xs">
+        <span className="min-w-0 flex-1 truncate font-medium" title={path}>
+          {name}
+        </span>
+        <a href={api.fileRawUrl(root, path, true)} className={btn}>
+          下载
+        </a>
+        <a href={url} target="_blank" rel="noreferrer" className={btn}>
+          新窗口
+        </a>
+        <button onClick={onClose} className="rounded px-1.5 text-base leading-none text-ink-soft hover:bg-surface-alt">
+          ×
+        </button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto px-4 py-3 text-sm">
+        {error && <p className="text-xs text-accent">{error}</p>}
+        {PREVIEW_IMAGE.test(name) && <img src={url} alt={name} className="max-w-full rounded border border-line" />}
+        {PREVIEW_VIDEO.test(name) && <video src={url} controls className="w-full rounded bg-black" />}
+        {/\.pdf$/i.test(name) && <iframe src={url} title={name} className="h-full min-h-[60vh] w-full rounded border border-line" />}
+        {PREVIEW_TEXT.test(name) &&
+          (text === null ? (
+            !error && <p className="text-xs text-ink-soft">读取中…</p>
+          ) : /\.(md|markdown)$/i.test(name) ? (
+            <MiniMarkdown
+              text={text}
+              imageUrl={(src) => {
+                const rel = joinRel(dir, src)
+                return rel === null ? (/^https?:/i.test(src) ? src : null) : api.fileRawUrl(root, rel)
+              }}
+            />
+          ) : (
+            <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed">{text}</pre>
+          ))}
+        {!PREVIEW_TEXT.test(name) && !PREVIEW_IMAGE.test(name) && !PREVIEW_VIDEO.test(name) && !/\.pdf$/i.test(name) && (
+          <p className="text-xs text-ink-soft">这种文件不能在网页上预览，点上面「下载」。</p>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function FilesPage({ onQueued }: { onQueued: () => void }) {
+  const [roots, setRoots] = useState<FileRoot[] | null>(null)
+  const [root, setRoot] = useState<string>(() => {
+    try {
+      return window.localStorage.getItem('infohub.files.root') || 'wb'
+    } catch {
+      return 'wb'
+    }
+  })
+  const [path, setPath] = useState('')
+  const [listing, setListing] = useState<FileListing | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [preview, setPreview] = useState<string | null>(null)
+  const [filter, setFilter] = useState('')
+  // 「做成视频」的小表单：对哪个路径、标题、要求。
+  const [making, setMaking] = useState<{ path: string; title: string; brief: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  useEffect(() => {
+    api.fileRoots().then(setRoots).catch((err) => setError(errText(err)))
+  }, [])
+
+  const load = useCallback(() => {
+    setLoading(true)
+    api
+      .files(root, path)
+      .then((l) => {
+        setListing(l)
+        setError(null)
+      })
+      .catch((err) => {
+        setListing(null)
+        setError(errText(err))
+      })
+      .finally(() => setLoading(false))
+  }, [root, path])
+
+  useEffect(() => {
+    load()
+  }, [load])
+
+  const openRoot = (id: string) => {
+    setRoot(id)
+    setPath('')
+    setPreview(null)
+    setFilter('')
+    try {
+      window.localStorage.setItem('infohub.files.root', id)
+    } catch {
+      /* 记不住就算了 */
+    }
+  }
+  const go = (p: string) => {
+    setPath(p)
+    setPreview(null)
+    setFilter('')
+  }
+  const childPath = (name: string) => (path ? `${path}/${name}` : name)
+
+  const submit = async () => {
+    if (!making) return
+    setBusy(true)
+    setMsg(null)
+    try {
+      const r = await api.fileToVideo({ root, path: making.path, title: making.title, brief: making.brief })
+      setMsg({
+        ok: true,
+        text: r.created ? `已排进视频队列：「${making.title}」（beatreel 引擎，在「视频 → 文件做的」里看进度）` : '这个已经在队列里了（或做过了）',
+      })
+      setMaking(null)
+      onQueued()
+      load()
+    } catch (err) {
+      setMsg({ ok: false, text: errText(err) })
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const crumbs = path ? path.split('/') : []
+  const items = (listing?.items ?? []).filter((i) => !filter || i.name.toLowerCase().includes(filter.toLowerCase()))
+  const rootMeta = roots?.find((r) => r.id === root)
+
+  return (
+    <section className="flex min-w-[24rem] flex-1 flex-col overflow-hidden">
+      <header className="border-b border-line bg-surface px-5 py-3">
+        <h2 className="text-sm font-semibold">📁 文件</h2>
+        <p className="mt-0.5 text-xs text-ink-soft">
+          产线用到的素材和稿件都在这里：一层层点进去，点文件在右边预览；挑一个文件或整个文件夹「做成视频」（beatreel 引擎，文字和图一起交给它）。同步树和 tuoken 两处只读。
+        </p>
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {(roots ?? []).map((r) => (
+            <button
+              key={r.id}
+              onClick={() => openRoot(r.id)}
+              title={r.desc}
+              className={`rounded-full border px-3 py-1 text-xs ${
+                r.id === root ? 'border-accent bg-accent/10 font-medium text-accent' : 'border-line hover:bg-surface-alt'
+              } ${r.mounted ? '' : 'opacity-50'}`}
+            >
+              {r.label}
+            </button>
+          ))}
+        </div>
+      </header>
+
+      <div className="flex min-h-0 flex-1">
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex flex-wrap items-center gap-1 border-b border-line px-5 py-2 text-xs">
+            <button onClick={() => go('')} className="rounded px-1.5 py-0.5 font-medium hover:bg-surface-alt">
+              {rootMeta?.label ?? root}
+            </button>
+            {crumbs.map((c, i) => (
+              <span key={i} className="flex items-center gap-1">
+                <span className="text-ink-soft">/</span>
+                <button
+                  onClick={() => go(crumbs.slice(0, i + 1).join('/'))}
+                  className="max-w-[14rem] truncate rounded px-1.5 py-0.5 hover:bg-surface-alt"
+                >
+                  {c}
+                </button>
+              </span>
+            ))}
+            <div className="ml-auto flex items-center gap-2">
+              <input
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="在这一层里筛"
+                className="w-36 rounded-md border border-line bg-surface px-2 py-1 outline-none focus:border-accent"
+              />
+              {path && (
+                <button
+                  onClick={() => setMaking({ path, title: crumbs[crumbs.length - 1], brief: '' })}
+                  className={btnPrimary}
+                  title="把这个文件夹里的文字和图片一起做成一条视频"
+                >
+                  🎬 这个文件夹做成视频
+                </button>
+              )}
+            </div>
+          </div>
+
+          {(making || msg) && (
+            <div className="space-y-2 border-b border-line bg-surface-alt/40 px-5 py-3 text-xs">
+              {making && (
+                <>
+                  <p className="font-medium">
+                    做成视频：<span className="font-mono">{making.path}</span>
+                  </p>
+                  <input
+                    value={making.title}
+                    onChange={(e) => setMaking({ ...making, title: e.target.value })}
+                    placeholder="片子的标题"
+                    className="w-full rounded-md border border-line bg-surface px-2 py-1.5 outline-none focus:border-accent"
+                  />
+                  <textarea
+                    value={making.brief}
+                    onChange={(e) => setMaking({ ...making, brief: e.target.value })}
+                    rows={2}
+                    placeholder="要求（可选）：面向谁、重点讲哪几步、不要提什么……"
+                    className="w-full rounded-md border border-line bg-surface px-2 py-1.5 outline-none focus:border-accent"
+                  />
+                  <div className="flex gap-2">
+                    <button disabled={busy || !making.title.trim()} onClick={() => void submit()} className={btnPrimary}>
+                      {busy ? '排队中…' : '排进视频队列'}
+                    </button>
+                    <button onClick={() => setMaking(null)} className={btn}>
+                      取消
+                    </button>
+                  </div>
+                </>
+              )}
+              <Msg msg={msg} />
+            </div>
+          )}
+
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
+            {error && <p className="px-2 py-3 text-xs text-accent">{error}</p>}
+            {loading && !listing && <p className="px-2 py-6 text-center text-xs text-ink-soft">加载中…</p>}
+            {listing && items.length === 0 && (
+              <p className="px-2 py-6 text-center text-xs text-ink-soft">{filter ? '这一层没有匹配的' : '空文件夹'}</p>
+            )}
+            <ul className="text-xs">
+              {path && (
+                <li>
+                  <button
+                    onClick={() => go(crumbs.slice(0, -1).join('/'))}
+                    className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-ink-soft hover:bg-surface-alt"
+                  >
+                    ↩ 上一层
+                  </button>
+                </li>
+              )}
+              {items.map((it) => {
+                const p = childPath(it.name)
+                const active = preview === p
+                return (
+                  <li
+                    key={it.name}
+                    className={`group flex items-center gap-2 rounded px-2 py-1.5 ${active ? 'bg-accent/10' : 'hover:bg-surface-alt'}`}
+                  >
+                    <button
+                      onClick={() => (it.type === 'dir' ? go(p) : setPreview(p))}
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      title={it.name}
+                    >
+                      <span>{fileIcon(it)}</span>
+                      <span className="min-w-0 flex-1 truncate">{it.name}</span>
+                    </button>
+                    {it.task && (
+                      <span className={`shrink-0 ${it.task.status === 'failed' ? 'text-accent' : 'text-ok'}`}>
+                        🎬 {TASK_STATUS[it.task.status]}
+                      </span>
+                    )}
+                    <span className="w-16 shrink-0 text-right text-ink-soft">
+                      {it.type === 'dir' ? (it.count != null ? `${it.count} 项` : '') : sizeLabel(it.size ?? 0)}
+                    </span>
+                    <span className="hidden w-20 shrink-0 text-right text-ink-soft md:inline">{timeLabel(it.mtime)}</span>
+                    {(it.type === 'dir' || VIDEO_OK.test(it.name)) && (
+                      <button
+                        onClick={() =>
+                          setMaking({ path: p, title: it.type === 'dir' ? it.name : it.name.replace(/\.[^.]+$/, ''), brief: '' })
+                        }
+                        className="shrink-0 rounded border border-line px-1.5 py-0.5 opacity-0 hover:bg-surface group-hover:opacity-100"
+                      >
+                        做成视频
+                      </button>
+                    )}
+                  </li>
+                )
+              })}
+            </ul>
+            {listing?.truncated && <p className="px-2 py-2 text-xs text-ink-soft">这一层太多了，只列了前 2000 项，用上面的筛选找。</p>}
+          </div>
+        </div>
+
+        {preview && (
+          <aside className="w-[min(32rem,45%)] shrink-0 border-l border-line bg-surface">
+            <FilePreview root={root} path={preview} onClose={() => setPreview(null)} />
+          </aside>
+        )}
+      </div>
+    </section>
+  )
+}
+
 export default function Workbench({ page, onQueued }: { page: WorkbenchPage; onQueued: () => void }) {
+  if (page === 'files') return <FilesPage onQueued={onQueued} />
   if (page === 'uploads') return <UploadsPage onQueued={onQueued} />
   if (page === 'library') return <LibraryPage onQueued={onQueued} />
   if (page === 'factory') return <FactoryPage />

@@ -40,6 +40,22 @@ LIBRARY = DATA / "library"
 UPLOADS = DATA / "uploads"
 STATUS = DATA / "createhub" / "_status"
 
+# 「文件」页的根目录。容器里全是挂载点：uploads 可写，其余只读（同步树那个必须只读——
+# Syncthing 双向同步，容器里一个误写会传回 Windows，见 AGENTS.md §2.8）。
+# 宿主机上的同一张表在 pipeline/paths.mjs 的 FILE_ROOTS，出片时 beatreel 引擎按它读原文件。
+FILE_ROOTS: dict[str, tuple[str, Path, str]] = {
+    "uploads": ("我的素材包", UPLOADS, "网页上传的素材包，一包一个文件夹。"),
+    "library": ("教程素材库", LIBRARY, "机器维护的教程素材：WorkBuddyGuide 上游检出、每天搜来的网络教程。"),
+    "factory": ("稿件（内容工厂）", FACTORY, "写好的稿子和出好的片子，按 1-稿件 … 5-已发布 分阶段。"),
+    "wb": ("WorkBuddy 教程（同步树）", DATA / "wb-docs",
+           "Transfer_home/WorkBuddy教程：官方资料库、2026年09月01日 那 32 篇教程稿、外界教程。"),
+    "tuoken": ("tuoken 教程稿与成片", DATA / "tuoken",
+               "老引擎的内容目录：教程/ 是看板上的教程稿，成片/ 是出好的片子（很大，按需点开）。"),
+}
+# 列目录时不显示的：同步标记、版本库、依赖目录。
+FILE_SKIP = {"node_modules", "__pycache__"}
+TEXT_EXTS = {".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".csv", ".log", ".html"}
+
 STAGES = ("1-稿件", "2-出片中", "3-待确认", "4-待发布", "5-已发布")
 # 一个上传文件的上限。素材包是文字和截图，偶尔一段录屏；再大的东西不该经网页传。
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
@@ -615,3 +631,126 @@ def beatreel_models(body: ModelsIn, db: Session = Depends(get_db)) -> dict:
     r = _queue_ops(db, "beatreel_models", {"section": body.section, **sections})
     db.commit()
     return _ops_out(r)
+
+
+# ------------------------------------------------------------------ 文件
+# 一个像网盘的视图：产线用到的素材、稿件、教程散在好几个目录（有的还在同步树里），
+# 原来网页上一个都看不到。这里一层一层地列，点开预览，挑一个文件或文件夹「做成视频」。
+
+
+def _file_root(root: str) -> Path:
+    item = FILE_ROOTS.get(root)
+    if item is None:
+        raise HTTPException(404, "没有这个根目录")
+    base = item[1]
+    if not base.is_dir():
+        raise HTTPException(404, f"「{item[0]}」没有挂进来（服务器 .env 里没配这个目录）")
+    return base
+
+
+def _file_rel(base: Path, p: Path) -> str:
+    rel = p.relative_to(base.resolve()).as_posix()
+    return "" if rel == "." else rel
+
+
+@router.get("/files/roots")
+def file_roots() -> list[dict]:
+    return [
+        {"id": key, "label": label, "desc": desc, "mounted": path.is_dir()}
+        for key, (label, path, desc) in FILE_ROOTS.items()
+    ]
+
+
+@router.get("/files")
+def list_files(
+    db: Session = Depends(get_db),
+    root: str = Query(min_length=1, max_length=20),
+    path: str = Query(default="", max_length=1000),
+) -> dict:
+    """列一层。目录在前，按名字排；文件夹只数直接子项，不往下递归（tuoken/成片 有几十 G）。"""
+    base = _file_root(root)
+    d = _inside(base, path) if path else base.resolve()
+    if not d.is_dir():
+        raise HTTPException(404, "没有这个文件夹")
+    items = []
+    for child in d.iterdir():
+        if child.name.startswith(".") or child.name in FILE_SKIP:
+            continue
+        try:
+            st = child.stat()
+        except OSError:
+            continue
+        if child.is_dir():
+            try:
+                n = sum(1 for c in child.iterdir() if not c.name.startswith("."))
+            except OSError:
+                n = None
+            items.append({"name": child.name, "type": "dir", "count": n,
+                          "mtime": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()})
+        else:
+            items.append({"name": child.name, "type": "file", "size": st.st_size,
+                          "mtime": datetime.fromtimestamp(st.st_mtime, timezone.utc).isoformat()})
+    items.sort(key=lambda i: (i["type"] != "dir", i["name"].lower()))
+    rel = _file_rel(base, d)
+    # 这个文件夹 / 里面的文件做过视频没有：按 slug 查一次。
+    slugs = {createhub.slug_for_file(root, rel)} | {
+        createhub.slug_for_file(root, f"{rel}/{i['name']}" if rel else i["name"]) for i in items
+    }
+    tasks = {
+        t.slug: t for t in db.execute(select(CreateTask).where(CreateTask.slug.in_(slugs))).scalars()
+    }
+
+    def task_of(p: str) -> dict | None:
+        t = tasks.get(createhub.slug_for_file(root, p))
+        return {"id": t.id, "status": t.status.value} if t else None
+
+    for i in items:
+        i["task"] = task_of(f"{rel}/{i['name']}" if rel else i["name"])
+    return {
+        "root": root,
+        "label": FILE_ROOTS[root][0],
+        "path": rel,
+        "items": items[:2000],
+        "truncated": len(items) > 2000,
+        "task": task_of(rel) if rel else None,
+    }
+
+
+@router.get("/files/raw")
+def file_raw(
+    root: str = Query(min_length=1, max_length=20),
+    path: str = Query(min_length=1, max_length=1000),
+    download: bool = False,
+) -> FileResponse:
+    base = _file_root(root)
+    p = _inside(base, path)
+    if not p.is_file():
+        raise HTTPException(404, "没有这个文件")
+    media = "text/plain; charset=utf-8" if p.suffix.lower() in TEXT_EXTS - {".html", ".json"} else None
+    return FileResponse(p, media_type=media, filename=p.name if download else None,
+                        content_disposition_type="attachment" if download else "inline")
+
+
+class FileVideoIn(BaseModel):
+    root: str = Field(min_length=1, max_length=20)
+    path: str = Field(min_length=1, max_length=1000)
+    title: str = Field(default="", max_length=600)
+    brief: str = Field(default="", max_length=4000)
+
+
+@router.post("/files/video", status_code=201)
+def file_to_video(body: FileVideoIn, db: Session = Depends(get_db)) -> dict:
+    """把一个文件或文件夹排进视频队列（beatreel 引擎）。文件夹里的文字和图片一起交给它。"""
+    base = _file_root(body.root)
+    p = _inside(base, body.path)
+    if not p.exists():
+        raise HTTPException(404, "没有这个文件或文件夹")
+    if p.is_file() and p.suffix.lower() not in {".md", ".markdown", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        raise HTTPException(400, "只有文字（md / txt）和图片能做成视频；别的文件放进一个文件夹再选文件夹")
+    rel = _file_rel(base, p)
+    title = body.title.strip() or (p.stem if p.is_file() else p.name)
+    task, created = createhub.enqueue_file(
+        db, body.root, rel, title, body.brief.strip(), origin="manual", source=f"文件 · {FILE_ROOTS[body.root][0]}"
+    )
+    db.commit()
+    return {"task": {"id": task.id, "status": task.status.value, "slug": task.slug}, "created": created}

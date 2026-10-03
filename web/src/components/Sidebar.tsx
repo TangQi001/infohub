@@ -5,6 +5,7 @@ import { useContextMenu } from './ContextMenu'
 import { feedMenuItems, groupMenuItems } from '../lib/menus'
 import type { Mode, Theme } from '../lib/prefs'
 import type { WorkbenchPage } from './Workbench'
+import type { VideoTab } from './CreateHub'
 
 export type Selection =
   | { type: 'home' }
@@ -12,9 +13,8 @@ export type Selection =
   | { type: 'starred' }
   | { type: 'report' }
   | { type: 'pain' }
-  | { type: 'create-material' }
-  | { type: 'create-daily' }
-  | { type: 'create-tutorial' }
+  /** CreateHub 的视频页：素材、日报、教程、上传、文件做的视频都在这一页，tab 是顶上的横向标签。 */
+  | { type: 'videos'; tab?: VideoTab }
   /** CreateHub 工作台（2026-10-03）：上传素材、素材库、稿件台、出片引擎。 */
   | { type: 'workbench'; page: WorkbenchPage }
   /** 设置中心；module 指定打开哪个模块（渠道与分组、信息采集……）。 */
@@ -42,7 +42,8 @@ interface Props {
   selection: Selection
   config: ClientConfig | null
   collapsed: string[]
-  createCounts: { material: number; daily: number; tutorial: number }
+  /** 视频队列里排着和正在做的条数。 */
+  createCounts: { active: number }
   onToggleCollapse: (folder: string) => void
   onSelect: (s: Selection) => void
   onChanged: () => void
@@ -283,35 +284,22 @@ export default function Sidebar({
       {mode === 'createhub' ? (
         <nav className="flex-1 overflow-y-auto px-2 pb-4 text-sm">
           <button
-            className={rowClass(same(selection, { type: 'create-material' }))}
-            onClick={() => onSelect({ type: 'create-material' })}
-            title="收藏的文章、从日报里自动挑出的选题，各自做成一条视频"
+            className={rowClass(selection.type === 'videos')}
+            onClick={() => onSelect({ type: 'videos' })}
+            title="所有视频在一页：素材、日报、教程、上传的素材包、文件夹里的材料，顶上横向切换"
           >
             <span>🎬</span>
-            <span className="flex-1">素材视频</span>
-            {createCounts.material > 0 && <span className="text-xs text-ink-soft">{createCounts.material}</span>}
-          </button>
-          <button
-            className={rowClass(same(selection, { type: 'create-daily' }))}
-            onClick={() => onSelect({ type: 'create-daily' })}
-            title="把每日日报做成视频"
-          >
-            <span>📰</span>
-            <span className="flex-1">每日日报</span>
-            {createCounts.daily > 0 && <span className="text-xs text-ink-soft">{createCounts.daily}</span>}
-          </button>
-          <button
-            className={rowClass(same(selection, { type: 'create-tutorial' }))}
-            onClick={() => onSelect({ type: 'create-tutorial' })}
-            title="现成的带图 WorkBuddy 教程，一个小节做成一条教程视频"
-          >
-            <span>📘</span>
-            <span className="flex-1">教程视频</span>
-            {createCounts.tutorial > 0 && <span className="text-xs text-ink-soft">{createCounts.tutorial}</span>}
+            <span className="flex-1">视频</span>
+            {createCounts.active > 0 && (
+              <span className="text-xs text-ink-soft" title="排队中和生成中">
+                {createCounts.active}
+              </span>
+            )}
           </button>
           <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">工作台</p>
           {(
             [
+              ['files', '📁', '文件', '像网盘一样翻产线的所有素材和稿件：教程、日报、资料、旧素材；挑一个做成视频'],
               ['uploads', '📥', '上传素材', '把自己的图文素材传上来做成视频'],
               ['library', '📚', '素材库', '教程素材：蓝皮书、社区案例、网络教程，可预览、可排片、可现在就搜一轮'],
               ['factory', '🗂️', '稿件台', '内容工厂五个阶段：出片、看片、通过都在这里点'],
