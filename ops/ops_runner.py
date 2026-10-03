@@ -148,7 +148,7 @@ def _keep_history(d: Path, text: str) -> None:
     """改之前留一份：网页上一个误点不该把人写了半天的稿子弄没。"""
     hist = d / "_历史"
     hist.mkdir(exist_ok=True)
-    (hist / f"index-{datetime.now():%Y%m%d-%H%M%S}.md").write_text(text, encoding="utf-8")
+    (hist / f"index-{datetime.now():%Y%m%d-%H%M%S-%f}.md").write_text(text, encoding="utf-8")
 
 
 def factory_status(p: dict) -> tuple[bool, str]:

@@ -137,7 +137,8 @@ function MiniMarkdown({ text, imageUrl }: { text: string; imageUrl: (src: string
   }
   for (const raw of text.split('\n')) {
     const line = raw.trimEnd()
-    const img = line.match(/^\s*!\[([^\]]*)\]\(([^)\s]+)[^)]*\)\s*$/)
+    // 路径里可能有空格（「第一篇 使用手册…」），所以不能用 [^)\s]+；可选的 "标题" 单独剥掉。
+    const img = line.match(/^\s*!\[([^\]]*)\]\((.+?)(?:\s+"[^"]*")?\)\s*$/)
     if (img) {
       flush()
       const url = imageUrl(img[2])
