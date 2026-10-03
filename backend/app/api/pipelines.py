@@ -226,8 +226,9 @@ def draft_pipeline(body: DraftIn, db: Session = Depends(get_db)) -> dict:
     """AI 起草一条管线，返回 {name, root, path, per_day, brief, reason, problem}。不落库，用户看过再保存。"""
     conf = runtime_settings.load(db)
     _base_url, api_key, _model = llm.resolve(conf)
-    if not conf.get("ai_enabled") or not api_key:
-        raise HTTPException(409, "AI 没开或没配密钥（设置 → AI 通路）；也可以不用 AI，直接在下面填表")
+    # 只要有密钥就能用：「启用 AI 摘要」管的是阅读器里的摘要按钮，痛点打分也不看它（pain.py）。
+    if not api_key:
+        raise HTTPException(409, "没配 AI 密钥（设置 → 内容处理 → AI 通路）；也可以不用 AI，直接在下面填表")
 
     user = f"用户的描述：\n{body.description.strip()}\n\n可选的根目录和文件夹：\n{_draft_tree()}"
     try:
