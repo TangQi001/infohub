@@ -9,6 +9,7 @@ import {
   type SystemOverview as Overview,
 } from '../lib/api'
 import BeatreelModels from './BeatreelModels'
+import { pipelinesApi } from '../lib/pipelinesApi'
 import { Toggle } from './Settings'
 
 /**
@@ -161,6 +162,7 @@ export default function PipelineMap() {
       height: number
       sw?: string
       unit?: string
+      pipeline?: { id: number; enabled: boolean }
       mods: string[]
     }[] = []
     const cols = Math.max(1, ...lanes.map((l) => l.mods.length))
@@ -176,6 +178,7 @@ export default function PipelineMap() {
         height,
         sw: lane.switch,
         unit: lane.switch_unit,
+        pipeline: lane.pipeline,
         mods: lane.mods.map((m) => m.id),
       })
       lane.mods.forEach((m, i) => pos.set(m.id, { x: PAD + i * (NODE_W + GAP_X), y: y + LANE_HEAD }))
@@ -461,16 +464,33 @@ export default function PipelineMap() {
   }
 
   /** 一行的总开关现在是开是关；这一行没有总开关就是 null。 */
-  const laneOn = (band: { sw?: string; unit?: string }): boolean | null =>
-    band.sw ? Boolean(settings[band.sw]) : band.unit ? Boolean(timerOf(band.unit)?.active) : null
+  const laneOn = (band: { sw?: string; unit?: string; pipeline?: { enabled: boolean } }): boolean | null =>
+    band.pipeline
+      ? band.pipeline.enabled
+      : band.sw
+        ? Boolean(settings[band.sw])
+        : band.unit
+          ? Boolean(timerOf(band.unit)?.active)
+          : null
   const laneOff = new Set(
     layout.bands.filter((b) => laneOn(b) === false).flatMap((b) => b.mods),
   )
   const masterBand = layout.bands.find((b) => b.unit)
   const master = masterBand?.unit ? timerOf(masterBand.unit) : undefined
-  const toggleLane = (band: { sw?: string; unit?: string }) => {
+  const toggleLane = (band: { name: string; sw?: string; unit?: string; pipeline?: { id: number; enabled: boolean } }) => {
     const on = laneOn(band)
     if (on === null) return
+    if (band.pipeline) {
+      const id = band.pipeline.id
+      if (!on && !window.confirm(`打开「${band.name}」：到日报的钟点后，每天按顺序从它的文件夹里排几条进视频队列（出片总开关开着才会真的出片）。确定？`)) return
+      setBusy(`pipe-${id}`)
+      pipelinesApi
+        .update(id, { enabled: !on })
+        .then(() => load())
+        .catch((err) => setError(err instanceof Error ? err.message : String(err)))
+        .finally(() => setBusy(null))
+      return
+    }
     if (band.sw) void save(band.sw, !on)
     else if (band.unit) void setUnit(band.unit, !on)
   }
@@ -592,7 +612,10 @@ export default function PipelineMap() {
               <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
                 {layout.bands.map((band) => {
                   const on = laneOn(band)
-                  const busyLane = (band.sw && busy === band.sw) || (band.unit && unitBusy === band.unit)
+                  const busyLane =
+                    (band.sw && busy === band.sw) ||
+                    (band.unit && unitBusy === band.unit) ||
+                    (band.pipeline && busy === `pipe-${band.pipeline.id}`)
                   const tx = on === null ? PAD + 2 : PAD + 74
                   return (
                     <g key={band.id}>
@@ -625,7 +648,9 @@ export default function PipelineMap() {
                           <title>
                             {band.unit
                               ? `出片总开关（定时器 ${band.unit}）：点一下${on ? '停掉' : '打开'}`
-                              : `这条线的总开关：点一下${on ? '关掉' : '打开'}。手动排的不受它管。`}
+                              : band.pipeline
+                                ? `这条管线的开关：点一下${on ? '关掉' : '打开'}`
+                                : `这条线的总开关：点一下${on ? '关掉' : '打开'}。手动排的不受它管。`}
                           </title>
                         </g>
                       )}
@@ -898,6 +923,12 @@ function ModulePanel({
           </p>
         ))}
       </div>
+
+      {module.pipeline_id != null && (
+        <p className="rounded-md border border-line bg-surface-alt/40 px-3 py-2 leading-relaxed">
+          这是一条视频管线：文件夹、每天几条、要求，在工作台「🧪 视频管线」里改；开关在这一行的行首。
+        </p>
+      )}
 
       {(module.timers ?? []).length > 0 && (
         <Block title="⏱ 定时器">

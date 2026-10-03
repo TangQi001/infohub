@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .api.routes import backfill_folders, router
 from .api.workbench import router as workbench_router
+from .api.pipelines import router as pipelines_router
 from .config import settings
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
@@ -53,6 +54,7 @@ app.add_middleware(
 
 app.include_router(router, prefix="/api", dependencies=[Depends(require_token)])
 app.include_router(workbench_router, prefix="/api", dependencies=[Depends(require_token)])
+app.include_router(pipelines_router, prefix="/api", dependencies=[Depends(require_token)])
 
 
 @app.get("/api/health")

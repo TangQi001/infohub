@@ -35,7 +35,7 @@ from .collectors.xhs_search import XhsSearchCollector
 from .config import settings
 from .db import init_db, session_scope
 from .models import DailyReport, Entry, Feed, FeedKind
-from .services import auto_translate, createhub, pain, reports, runtime_settings
+from .services import auto_translate, createhub, pain, pipelines, reports, runtime_settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("infohub.worker")
@@ -214,6 +214,27 @@ def tutorial_pass() -> None:
         logger.exception("tutorial scheduling pass failed")
 
 
+def pipeline_pass() -> None:
+    """到日报的钟点之后，把每条开着的视频管线今天的片子补够（管线页上的「每天几条」）。
+
+    和 tutorial_pass 同一个形状：轮询、按北京时间（日报时区）算「今天」、错过了自己补。
+    管线指向的文件夹要挂进 worker 容器（docker-compose.yml），不然这里只会报「没挂进来」。
+    """
+    try:
+        with session_scope() as db:
+            conf = runtime_settings.load(db)
+            tz = reports.get_tz(str(conf.get("report_timezone") or ""))
+            done = pipelines.pipeline_pass(db, conf, tz)
+            db.commit()
+            for pipe, tasks in done:
+                logger.info(
+                    "pipeline %s「%s」queued %d video(s): %s",
+                    pipe.id, pipe.name, len(tasks), ", ".join(f"{t.slug}({t.title})" for t in tasks),
+                )
+    except Exception:
+        logger.exception("pipeline scheduling pass failed")
+
+
 def prune() -> None:
     """Drop old, unstarred entries so the database does not grow forever."""
     with session_scope() as db:
@@ -371,6 +392,11 @@ def main() -> None:
         tutorial_pass, "interval", minutes=5, id="tutorial",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=200),
+    )
+    scheduler.add_job(
+        pipeline_pass, "interval", minutes=5, id="pipelines",
+        max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=210),
     )
     scheduler.add_job(prune, "interval", hours=24, id="prune", max_instances=1, coalesce=True)
     scheduler.add_job(

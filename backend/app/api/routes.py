@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
@@ -30,11 +31,13 @@ from ..models import (
     Folder,
     ReportStatus,
 )
-from ..services import createhub, presets, report_pdf, reports, runtime_settings
+from ..services import createhub, pipelines, presets, report_pdf, reports, runtime_settings
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
 
 router = APIRouter()
+
+logger = logging.getLogger(__name__)
 
 
 def _loads(raw: str | None) -> dict | None:
@@ -1386,8 +1389,50 @@ def system_overview(db: Session = Depends(get_db)) -> dict[str, object]:
             }
         modules.append(module)
 
+    # 视频管线（工作台「视频管线」页建的）在流程图上各占一行，插在「文件与素材包」后面：
+    # 一行一个方块，箭头进出片队列，行首的开关就是管线的开关。它们在数据库里，不在 modules.json。
+    lines = list(snapshot.get("lines") or [])
+    edges = list(snapshot.get("edges") or [])
+    map_ = dict(snapshot.get("map") or {})
+    order = list(map_.get("lines") or [])
+    try:
+        pipes = pipelines.list_pipelines(db)
+    except Exception:  # noqa: BLE001 -- 管线读不出来不能拖垮整张总览
+        logger.exception("could not list pipelines for /api/system")
+        pipes = []
+    pipe_lines = []
+    for p in pipes:
+        lid = f"pipe-{p['id']}"
+        prog = p.get("progress") or {}
+        if p.get("problem"):
+            state, text = "warn", p["problem"]
+        elif not p["enabled"]:
+            state, text = "off", "管线关着"
+        else:
+            state, text = "ok", f"已做 {prog.get('done', 0)}/{prog.get('total', 0)}，今天排了 {prog.get('today', 0)} 条"
+        lines.append({
+            "id": lid, "name": f"管线 · {p['name']}", "flow": True,
+            "desc": f"从「{p['root_label']} / {p['path'] or '（根目录）'}」每天排 {p['per_day']} 条",
+            "pipeline": {"id": p["id"], "enabled": p["enabled"]},
+        })
+        modules.append({
+            "id": lid, "line": lid, "name": p["name"], "kind": "api",
+            "desc": f"视频管线：「{p['root_label']} / {p['path']}」里每个子文件夹或每篇文字算一条，"
+                    f"到日报的钟点后每天按顺序排 {p['per_day']} 条，走 beatreel。在工作台「视频管线」里改。",
+            "status": {"state": state, "text": text},
+            "pipeline_id": p["id"],
+        })
+        edges.append({"from": lid, "to": "createhub-queue", "label": f"每天 {p['per_day']} 条"})
+        pipe_lines.append(lid)
+    if pipe_lines and order:
+        at = order.index("v-files") + 1 if "v-files" in order else len(order)
+        map_["lines"] = order[:at] + pipe_lines + order[at:]
+
     return {
         **snapshot,
+        "lines": lines,
+        "edges": edges,
+        "map": map_,
         "modules": modules,
         "age_seconds": age,
         "problem": problem,

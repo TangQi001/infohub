@@ -71,6 +71,7 @@ const STATUS_CLASS: Record<CreateTaskStatus, string> = {
 
 /** 任务是怎么进队列的。老任务没有这个字段，按种类显示。 */
 function originLabel(task: CreateTask): string {
+  if (task.origin?.startsWith('pipe:')) return '🧪 管线'
   switch (task.origin) {
     case 'star':
       return '★ 收藏'

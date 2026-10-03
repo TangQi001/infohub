@@ -393,3 +393,32 @@ class OpsRequest(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class VideoPipeline(Base):
+    """一条视频管线：指向一个文件夹，按天把里面的东西一个个做成视频。
+
+    文件夹的直接子项就是一条条视频（子文件夹一条、md/txt 一条），按名字排。
+    做没做过不另记：按 createhub.slug_for_file(root, 子项路径) 查 create_tasks，
+    和工作台「文件」页手动排的是同一个 slug，所以手动做过的管线不会再做一遍。
+    排片在 worker 的 pipeline_pass（services/pipelines.py）。
+    """
+
+    __tablename__ = "video_pipelines"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60))
+    # services/file_roots.py 的 FILE_ROOTS 键，加上根下的相对路径（posix，"" 就是根本身）。
+    root: Mapped[str] = mapped_column(String(20))
+    path: Mapped[str] = mapped_column(String(1000), default="")
+    per_day: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default=text("1"))
+    # 每条视频都带上的要求，原样交给 beatreel（和「文件」页手动排时填的要求是同一个字段）。
+    brief: Mapped[str] = mapped_column(Text, default="")
+    # 新建的管线默认关着：开了就会每天花钱出片，得人看过再开。
+    enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )

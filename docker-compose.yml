@@ -72,6 +72,14 @@ services:
       # 2026-09-16 漏了这一行：api 挂了、worker 没挂，网页上教程库有 37 条，
       # 排片那一轮却读到 0 条，安安静静什么都不排。只读，理由和 api 那边一样。
       - ${INFOHUB_STORE:-./store}/createhub:/data/createhub:ro
+      # 视频管线（2026-10-03）：worker 的 pipeline_pass 要列管线文件夹里有哪些东西才能排片，
+      # 所以「文件」页的五个根目录这里也得挂一份——漏挂的后果和上面教程库那次一样，
+      # 安安静静一条不排（日志里只有「没挂进来」的警告）。worker 只读不写，全部 :ro。
+      - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
+      - ${INFOHUB_STORE:-./store}/library:/data/library:ro
+      - ${INFOHUB_STORE:-./store}/uploads:/data/uploads:ro
+      - ${INFOHUB_WB_DOCS:-./store/extra/wb-docs}:/data/wb-docs:ro
+      - ${INFOHUB_TUOKEN_CONTENT:-./store/extra/tuoken}:/data/tuoken:ro
     command: ["python", "-m", "app.worker"]
 
   web:

@@ -14,6 +14,7 @@ import {
   type UploadPack,
   type WorkbenchLibrary,
 } from '../lib/api'
+import PipelinesPage from './Pipelines'
 
 /**
  * CreateHub 工作台（2026-10-03）：产线的素材、稿件和引擎都在这里看、在这里点。
@@ -24,7 +25,7 @@ import {
  * 所以按钮点下去是「已提交」，几秒后刷新才看到结果。
  */
 
-export type WorkbenchPage = 'files' | 'uploads' | 'library' | 'factory' | 'engine'
+export type WorkbenchPage = 'files' | 'pipelines' | 'uploads' | 'library' | 'factory' | 'engine'
 
 const TASK_STATUS: Record<CreateTaskStatus, string> = {
   pending: '排队中',
@@ -1284,6 +1285,7 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
 
 export default function Workbench({ page, onQueued }: { page: WorkbenchPage; onQueued: () => void }) {
   if (page === 'files') return <FilesPage onQueued={onQueued} />
+  if (page === 'pipelines') return <PipelinesPage onQueued={onQueued} />
   if (page === 'uploads') return <UploadsPage onQueued={onQueued} />
   if (page === 'library') return <LibraryPage onQueued={onQueued} />
   if (page === 'factory') return <FactoryPage />

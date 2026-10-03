@@ -153,7 +153,8 @@ export type CreateTaskKind = 'material' | 'daily' | 'tutorial' | 'upload' | 'fil
 export type CreateTaskStatus = 'pending' | 'running' | 'ready' | 'failed'
 
 /** How a task got into the queue. Null for tasks queued before the field existed. */
-export type CreateTaskOrigin = 'star' | 'auto' | 'report' | 'manual'
+/** pipe:<id> = 视频管线排的。 */
+export type CreateTaskOrigin = 'star' | 'auto' | 'report' | 'manual' | `pipe:${number}`
 
 export interface CreateTask {
   id: number
@@ -726,6 +727,8 @@ export interface SystemLine {
   switch?: string
   /** 总开关是一个定时器（出片调度）：开关它就是启停那个 systemd 定时器。 */
   switch_unit?: string
+  /** 这一行是一条视频管线（数据库里的，不在 modules.json）：总开关就是管线的开关。 */
+  pipeline?: { id: number; enabled: boolean }
 }
 
 export interface SystemModule {
@@ -747,6 +750,8 @@ export interface SystemModule {
   engine_config?: 'beatreel'
   /** 模块背后的定时器：现在开没开、开机会不会自己起来（采集器每分钟查一次）。 */
   timers?: { unit: string; active: boolean; enabled: boolean }[]
+  /** 视频管线的方块：点开时面板给一个去「视频管线」页的入口。 */
+  pipeline_id?: number
   config?: { label: string; path?: string; setting_group?: string; note?: string }[]
   status?: {
     state: ModuleState
