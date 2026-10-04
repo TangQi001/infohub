@@ -17,6 +17,7 @@ import Reader from './components/Reader'
 import ReportList from './components/ReportList'
 import ReportView from './components/ReportView'
 import CreateHub from './components/CreateHub'
+import { FeedEditHost } from './components/FeedEditDialog'
 import SystemOverview from './components/SystemOverview'
 import PipelineMap from './components/PipelineMap'
 import Workbench from './components/Workbench'
@@ -388,18 +389,49 @@ export default function App() {
     [showToast, loadCreateTasks],
   )
 
-  const markAllRead = useCallback(async () => {
-    const body =
-      selection.type === 'feed'
-        ? { feed_id: selection.feedId }
-        : selection.type === 'folder'
-          ? { folder: selection.folder }
-          : selection.type === 'kind'
-            ? { kind: selection.kind }
-            : {}
-    await api.markAllRead(body)
-    await Promise.all([loadEntries(), loadFeeds()])
-  }, [selection, loadEntries, loadFeeds])
+  // 列表里勾选的条目。换了视图、搜索词就清掉：勾着别处看不见的条目去标已读，比全标还糟。
+  const [picked, setPicked] = useState<Set<number>>(new Set())
+  const lastPick = useRef<number | null>(null)
+  useEffect(() => {
+    setPicked(new Set())
+    lastPick.current = null
+  }, [query])
+
+  const togglePick = useCallback(
+    (entry: Entry, range: boolean) => {
+      setPicked((prev) => {
+        const next = new Set(prev)
+        const ids = entries.map((e) => e.id)
+        const from = lastPick.current == null ? -1 : ids.indexOf(lastPick.current)
+        const to = ids.indexOf(entry.id)
+        if (range && from >= 0 && to >= 0) {
+          // Shift 连选：把上一次点的和这一次之间的都勾上。
+          const [a, b] = from < to ? [from, to] : [to, from]
+          for (const id of ids.slice(a, b + 1)) next.add(id)
+        } else if (next.has(entry.id)) next.delete(entry.id)
+        else next.add(entry.id)
+        return next
+      })
+      lastPick.current = entry.id
+    },
+    [entries],
+  )
+
+  /**
+   * 列表头上的 ✓。原来在「全部」「收藏」「搜索结果」这些视图里会把**整个库**都标成已读；
+   * 现在有勾选就只标勾选的，没勾选就只标当前列表里显示出来的未读。
+   * 要把一个源、一个分组整个标掉，右键它选「全部标为已读」。
+   */
+  const markRead = useCallback(async () => {
+    const ids = picked.size ? [...picked] : entries.filter((e) => !e.is_read).map((e) => e.id)
+    if (!ids.length) return
+    await api.markRead(ids)
+    const done = new Set(ids)
+    setEntries((list) => list.map((e) => (done.has(e.id) ? { ...e, is_read: true } : e)))
+    setPicked(new Set())
+    showToast(`已把 ${ids.length} 条标为已读`)
+    await loadFeeds()
+  }, [picked, entries, loadFeeds, showToast])
 
   const toggleCollapse = useCallback(
     (folder: string) => {
@@ -464,6 +496,9 @@ export default function App() {
         case 's':
           if (current) void toggleStar(current)
           break
+        case 'x':
+          if (current) togglePick(current, false)
+          break
         case 'v':
           if (current) void makeVideo(current)
           break
@@ -487,7 +522,7 @@ export default function App() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [open, toggleRead, toggleStar, makeVideo, loadEntries, loadFeeds, loadMore])
+  }, [open, toggleRead, toggleStar, makeVideo, togglePick, loadEntries, loadFeeds, loadMore])
 
   // 「来源类型」记住上次看的类型，下次从侧栏点进来接着看。
   useEffect(() => {
@@ -677,7 +712,11 @@ export default function App() {
             onSearch={setSearch}
             onToggleUnreadOnly={() => setUnreadOnly((v) => !v)}
             onRefresh={() => void loadEntries()}
-            onMarkAllRead={markAllRead}
+            onMarkRead={() => void markRead()}
+            selected={picked}
+            onToggleSelect={togglePick}
+            onSelectAll={() => setPicked(new Set(entries.map((e) => e.id)))}
+            onClearSelection={() => setPicked(new Set())}
             onOpen={open}
             onToggleStar={toggleStar}
             onLoadMore={loadMore}
@@ -700,6 +739,7 @@ export default function App() {
 
       {showHelp && <ShortcutHelp onClose={() => setShowHelp(false)} />}
       {entryCtx.menu}
+      <FeedEditHost />
       {toast && (
         <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-accent px-4 py-2 text-sm text-white shadow-lg">
           {toast}

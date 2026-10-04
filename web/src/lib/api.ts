@@ -29,6 +29,8 @@ export interface Feed {
   pain_scan: boolean
   /** 「常用源」：右键收藏的源，侧栏钉在分组上面。 */
   is_favorite: boolean
+  /** 自己设的图标：emoji 或图片地址；null 用默认（网站 favicon / 来源类型的图标）。 */
+  icon?: string | null
   unread: number
   last_fetched_at: string | null
   last_error: string | null
@@ -460,6 +462,8 @@ export const api = {
     id: number,
     body: {
       title?: string
+      /** 空字符串 = 恢复默认图标。 */
+      icon?: string
       folder?: string | null
       is_active?: boolean
       pain_scan?: boolean
@@ -512,6 +516,10 @@ export const api = {
 
   update: (id: number, body: { is_read?: boolean; is_starred?: boolean }) =>
     request<Entry>(`/entries/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  /** 把这几条标为已读（或未读）。列表头上的 ✓ 用它：只动勾选的 / 当前列表里显示的。 */
+  markRead: (ids: number[], read = true) =>
+    request<{ updated: number }>('/entries/mark-read', { method: 'POST', body: JSON.stringify({ ids, read }) }),
 
   markAllRead: (body: { feed_id?: number; folder?: string; kind?: FeedKind }) =>
     request<{ updated: number }>('/entries/mark-all-read', {

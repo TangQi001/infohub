@@ -16,7 +16,13 @@ interface Props {
   onSearch: (v: string) => void
   onToggleUnreadOnly: () => void
   onRefresh: () => void
-  onMarkAllRead: () => void
+  /** ✓：有勾选就标勾选的；没勾选就标当前列表里显示的这些。 */
+  onMarkRead: () => void
+  /** 勾选的条目（批量标已读用）。 */
+  selected: Set<number>
+  onToggleSelect: (e: Entry, range: boolean) => void
+  onSelectAll: () => void
+  onClearSelection: () => void
   onOpen: (e: Entry) => void
   onToggleStar: (e: Entry) => void
   onLoadMore: () => void
@@ -36,9 +42,13 @@ function relativeTime(iso: string): string {
 
 export default function EntryList({
   entries, feeds, activeId, loading, loadingMore, hasMore, error, unreadOnly, search,
-  onSearch, onToggleUnreadOnly, onRefresh, onMarkAllRead, onOpen, onToggleStar, onLoadMore, onEntryMenu,
+  onSearch, onToggleUnreadOnly, onRefresh, onMarkRead, selected, onToggleSelect, onSelectAll, onClearSelection,
+  onOpen, onToggleStar, onLoadMore, onEntryMenu,
 }: Props) {
   const siteUrls = useMemo(() => new Map(feeds.map((f) => [f.id, f.site_url])), [feeds])
+  const feedIcons = useMemo(() => new Map(feeds.map((f) => [f.id, f.icon ?? null])), [feeds])
+  const unreadShown = entries.filter((e) => !e.is_read).length
+  const selecting = selected.size > 0
   const scrollRef = useRef<HTMLDivElement>(null)
 
   // Keep the selected row visible when the keyboard moves the selection.
@@ -99,10 +109,33 @@ export default function EntryList({
         <button onClick={onRefresh} className={iconButton} title="刷新（r）">
           ↻
         </button>
-        <button onClick={onMarkAllRead} className={iconButton} title="全部标为已读">
+        <button
+          onClick={onMarkRead}
+          disabled={!selecting && unreadShown === 0}
+          className={`${iconButton} disabled:opacity-30`}
+          title={
+            selecting
+              ? `把勾选的 ${selected.size} 条标为已读`
+              : `把当前列表里显示的 ${unreadShown} 条未读标为已读（只动看得到的这些；想挑着标，先勾选）`
+          }
+        >
           ✓
         </button>
       </header>
+      {selecting && (
+        <div className="flex items-center gap-2 border-b border-line bg-accent/5 px-3 py-1.5 text-xs">
+          <span className="font-medium">已勾选 {selected.size} 条</span>
+          <button onClick={onMarkRead} className="rounded-md bg-accent px-2 py-0.5 font-medium text-white hover:opacity-90">
+            ✓ 标为已读
+          </button>
+          <button onClick={onSelectAll} className="rounded-md px-1.5 py-0.5 text-ink-soft hover:bg-surface-alt hover:text-ink">
+            全选这一页
+          </button>
+          <button onClick={onClearSelection} className="ml-auto rounded-md px-1.5 py-0.5 text-ink-soft hover:bg-surface-alt hover:text-ink">
+            取消勾选
+          </button>
+        </div>
+      )}
 
       <div ref={scrollRef} className="flex-1 overflow-y-auto">
         {error && <p className="px-4 py-6 text-sm text-accent">{error}</p>}
@@ -123,13 +156,26 @@ export default function EntryList({
             data-entry={entry.id}
             onClick={() => onOpen(entry)}
             onContextMenu={onEntryMenu ? (ev) => onEntryMenu(ev, entry) : undefined}
-            className={`cursor-pointer border-b border-line/60 px-3.5 py-3 transition-colors ${
-              entry.id === activeId ? 'bg-accent/10' : 'hover:bg-surface-alt/70'
+            className={`group/entry cursor-pointer border-b border-line/60 px-3.5 py-3 transition-colors ${
+              selected.has(entry.id) ? 'bg-accent/[0.07]' : entry.id === activeId ? 'bg-accent/10' : 'hover:bg-surface-alt/70'
             }`}
           >
             <div className="mb-1 flex items-center gap-1.5 text-[11px] text-ink-soft">
+              <input
+                type="checkbox"
+                checked={selected.has(entry.id)}
+                onClick={(ev) => {
+                  ev.stopPropagation()
+                  onToggleSelect(entry, ev.shiftKey)
+                }}
+                onChange={() => undefined}
+                className={`h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent)] ${
+                  selecting || selected.has(entry.id) ? '' : 'opacity-0 group-hover/entry:opacity-100'
+                }`}
+                title="勾选（按住 Shift 连选一段；快捷键 x）"
+              />
               {!entry.is_read && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
-              <FeedIcon kind={entry.feed_kind} siteUrl={siteUrls.get(entry.feed_id)} size={13} />
+              <FeedIcon kind={entry.feed_kind} siteUrl={siteUrls.get(entry.feed_id)} icon={feedIcons.get(entry.feed_id)} size={13} />
               <span className="truncate font-medium">{entry.feed_title}</span>
               <span className="shrink-0 opacity-60">{KIND_LABEL[entry.feed_kind]}</span>
               {entry.pain_score != null && entry.pain_score > 0 && (

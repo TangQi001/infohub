@@ -446,7 +446,7 @@ export default function Sidebar({
                 onContextMenu={(ev) => openFeedMenu(ev, feed)}
                 title={feed.folder ? `分组：${feed.folder}` : '未分组'}
               >
-                <FeedIcon kind={feed.kind} siteUrl={feed.site_url} />
+                <FeedIcon kind={feed.kind} siteUrl={feed.site_url} icon={feed.icon} />
                 <span className="flex-1 truncate">{feed.title}</span>
                 {feed.unread > 0 && <span className="text-xs text-ink-soft">{feed.unread}</span>}
               </button>
@@ -596,7 +596,7 @@ export default function Sidebar({
                           onClick={() => onSelect({ type: 'feed', feedId: feed.id })}
                           title={feed.last_error ?? feed.external_id}
                         >
-                          <FeedIcon kind={feed.kind} siteUrl={feed.site_url} />
+                          <FeedIcon kind={feed.kind} siteUrl={feed.site_url} icon={feed.icon} />
                           <span className={`flex-1 truncate text-left ${feed.is_active ? '' : 'line-through opacity-50'}`}>
                             {feed.title}
                           </span>

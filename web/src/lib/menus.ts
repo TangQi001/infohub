@@ -1,5 +1,6 @@
 import { api, type Entry, type Feed, type Folder } from './api'
 import type { MenuItem } from '../components/ContextMenu'
+import { openFeedEditor } from '../components/FeedEditDialog'
 
 /**
  * 右键菜单的内容。侧栏的源、分组头、条目列表、设置中心的渠道表都从这里取，
@@ -99,14 +100,7 @@ export function feedMenuItems(feed: Feed, h: FeedMenuHandlers): MenuItem[] {
       icon: feed.is_active ? '⏸' : '▶',
       onClick: () => void patch({ is_active: !feed.is_active }),
     },
-    {
-      label: '重命名…',
-      icon: '✎',
-      onClick: () => {
-        const title = window.prompt('新的名称', feed.title)?.trim()
-        if (title && title !== feed.title) void patch({ title })
-      },
-    },
+    { label: '重命名 / 换图标…', icon: '✎', onClick: () => openFeedEditor(feed, h.onChanged) },
   )
   if (h.onEdit) items.push({ label: '更多设置…', icon: '⋯', onClick: h.onEdit })
   items.push(
@@ -147,15 +141,7 @@ export function groupMenuItems(folder: Folder, h: GroupMenuHandlers): MenuItem[]
       onClick: () => void run(() => api.markAllRead({ folder: folder.name }), h.onChanged),
     },
     { separator: true },
-    {
-      label: '重命名…',
-      icon: '✎',
-      onClick: () => {
-        const name = window.prompt('分组的新名字', folder.name)?.trim()
-        if (name && name !== folder.name) void run(() => api.updateFolder(folder.id, { name }), h.onChanged)
-      },
-    },
-    { label: '换图标 / 更多…', icon: '🎨', onClick: h.onEdit },
+    { label: '重命名 / 换图标…', icon: '✎', onClick: h.onEdit },
     { separator: true },
     {
       label: '删除分组…',

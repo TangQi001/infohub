@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { FeedKind } from '../lib/api'
 
 /** Per-kind fallback, used when a feed has no site of its own to ask. */
@@ -34,13 +34,31 @@ function faviconFor(siteUrl: string | null | undefined): string | null {
 interface Props {
   kind: FeedKind
   siteUrl?: string | null
+  /** 自己设的图标（emoji 或图片地址），优先于 favicon 和默认图标。 */
+  icon?: string | null
   size?: number
   className?: string
 }
 
-export default function FeedIcon({ kind, siteUrl, size = 16, className = '' }: Props) {
-  const src = kind === 'rss' ? faviconFor(siteUrl) : null
+export default function FeedIcon({ kind, siteUrl, icon, size = 16, className = '' }: Props) {
+  const custom = icon?.trim() || null
+  const customUrl = custom && /^https?:\/\//i.test(custom) ? custom : null
+  const src = customUrl ?? (custom ? null : kind === 'rss' ? faviconFor(siteUrl) : null)
   const [broken, setBroken] = useState(false)
+  // 换了图标地址要重新试一次，不能沿用上一张图坏掉的状态。
+  useEffect(() => setBroken(false), [src])
+
+  if (custom && !customUrl) {
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center justify-center ${className}`}
+        style={{ width: size, height: size, fontSize: size * 0.85, lineHeight: 1 }}
+        aria-hidden
+      >
+        {custom}
+      </span>
+    )
+  }
 
   if (!src || broken) {
     return (

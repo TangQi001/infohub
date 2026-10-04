@@ -74,6 +74,8 @@ class FeedOut(BaseModel):
     sort_order: int
     pain_scan: bool
     is_favorite: bool = False
+    # 自己设的图标：一个 emoji，或者一张图片的地址。空就用网站的 favicon / 来源类型的默认图标。
+    icon: str | None = None
     unread: int
     last_fetched_at: datetime | None
     last_error: str | None
@@ -84,7 +86,7 @@ def _feed_out(feed: Feed, unread: int = 0) -> FeedOut:
         id=feed.id, kind=feed.kind, external_id=feed.external_id, title=feed.title,
         site_url=feed.site_url, folder=feed.folder, is_active=feed.is_active,
         sort_order=feed.sort_order, pain_scan=feed.pain_scan,
-        is_favorite=bool(feed.is_favorite), unread=unread,
+        is_favorite=bool(feed.is_favorite), icon=feed.icon_url or None, unread=unread,
         last_fetched_at=feed.last_fetched_at, last_error=feed.last_error,
     )
 
@@ -180,6 +182,8 @@ def add_feed(payload: FeedIn, db: Session = Depends(get_db)) -> FeedOut:
 
 class FeedPatch(BaseModel):
     title: str | None = Field(default=None, max_length=300)
+    # 空字符串 = 恢复默认图标；None = 不改。
+    icon: str | None = Field(default=None, max_length=1000)
     folder: str | None = Field(default=None, max_length=120)
     is_active: bool | None = None
     pain_scan: bool | None = None
@@ -194,6 +198,12 @@ def update_feed(feed_id: int, payload: FeedPatch, db: Session = Depends(get_db))
 
     if payload.title is not None:
         feed.title = payload.title.strip() or feed.title
+    if payload.icon is not None:
+        icon = payload.icon.strip()
+        # 只收两种：短的 emoji / 文字（≤ 8 个字符），或者 http(s) 图片地址。别的（javascript: 之类）一律不要。
+        if icon and not (len(icon) <= 8 or re.match(r"https?://", icon)):
+            raise HTTPException(400, "图标只能是一个 emoji，或者一张图片的 http(s) 地址")
+        feed.icon_url = icon or None
     if payload.is_active is not None:
         feed.is_active = payload.is_active
         if payload.is_active:
@@ -472,6 +482,22 @@ class MarkAllPayload(BaseModel):
     # 「来源类型」视图里的全部已读只动这一类，不能把别的类型也一起标掉。
     kind: FeedKind | None = None
     before: datetime | None = None
+
+
+class MarkReadPayload(BaseModel):
+    ids: list[int] = Field(min_length=1, max_length=5000)
+    read: bool = True
+
+
+@router.post("/entries/mark-read")
+def mark_read(payload: MarkReadPayload, db: Session = Depends(get_db)) -> dict[str, int]:
+    """把勾选的这几条标为已读（或未读）。列表头上的 ✓ 走这里：只动选中的、或者当前列表里显示的，
+    不再像 mark-all-read 那样在「全部」视图里把整个库都标掉。"""
+    result = db.execute(
+        update(Entry).where(Entry.id.in_(payload.ids), Entry.is_read.is_not(payload.read)).values(is_read=payload.read)
+    )
+    db.commit()
+    return {"updated": result.rowcount or 0}
 
 
 @router.post("/entries/mark-all-read")

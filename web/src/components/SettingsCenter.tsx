@@ -699,7 +699,7 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
                 </td>
                 <td className="max-w-[18rem] py-1.5 pr-3">
                   <span className="flex items-center gap-2">
-                    <FeedIcon kind={feed.kind} siteUrl={feed.site_url} size={14} />
+                    <FeedIcon kind={feed.kind} siteUrl={feed.site_url} icon={feed.icon} size={14} />
                     <span className="min-w-0">
                       <span className={`block truncate ${feed.is_active ? '' : 'text-ink-soft line-through'}`}>
                         {feed.title}
