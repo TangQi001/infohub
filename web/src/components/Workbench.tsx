@@ -1041,6 +1041,8 @@ function FilePreview({ root, path, onClose }: { root: string; path: string; onCl
 type FilesView = { kind: 'group'; id: number } | { kind: 'root'; root: string; path: string }
 type Picked = { root: string; path: string; name: string; type: string }
 const pickKey = (root: string, path: string) => `${root}:${path}`
+/** 在「我的素材包」最上层、或者在只读目录里上传时，文件放进这个文件夹。和后端 FREE_UPLOAD_DIR 一致。 */
+const FREE_DIR = '我的文件'
 const GROUP_EXTS = /\.(md|markdown|txt|png|jpe?g|webp|gif|mp4|mov|pdf)$/i
 
 /**
@@ -1181,7 +1183,12 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
     void saveTags(g, [...g.tags, [k.trim(), rest.join('=').trim()]])
   }
 
-  const upload = async (gid: number, files: File[]) => {
+  /**
+   * 上传到「当前位置」：在分组里就传进分组；在「我的素材包」里就传进当前文件夹（在它的最上层时放进「我的文件」）；
+   * 别的目录是只读的，传进「我的素材包 / 我的文件」，传完跳过去。
+   */
+  const uploadDir = view.kind === 'root' && view.root === 'uploads' ? view.path || FREE_DIR : FREE_DIR
+  const upload = async (files: File[]) => {
     const ok = files.filter((f) => GROUP_EXTS.test(f.name))
     const skipped = files.length - ok.length
     if (!ok.length) {
@@ -1195,11 +1202,14 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
         const f = ok[i]
         const rel = (f as File & { webkitRelativePath?: string }).webkitRelativePath || f.name
         setMsg({ ok: true, text: `上传中 ${i + 1}/${ok.length}：${rel}` })
-        await api.uploadToGroup(gid, rel, f)
+        if (view.kind === 'group') await api.uploadToGroup(view.id, rel, f)
+        else await api.uploadFile(`${uploadDir}/${rel}`, f)
       }
-      setMsg({ ok: true, text: `传好了 ${ok.length} 个文件${skipped ? `（跳过 ${skipped} 个不支持的）` : ''}` })
-      loadGroups()
-      load()
+      const where = view.kind === 'group' ? '' : `，在「我的素材包 / ${uploadDir}」`
+      setMsg({ ok: true, text: `传好了 ${ok.length} 个文件${where}${skipped ? `（跳过 ${skipped} 个不支持的）` : ''}` })
+      if (view.kind === 'group') loadGroups()
+      if (view.kind === 'root' && (view.root !== 'uploads' || view.path !== uploadDir)) go({ kind: 'root', root: 'uploads', path: uploadDir })
+      else load()
     } catch (err) {
       setMsg({ ok: false, text: errText(err) })
     } finally {
@@ -1416,28 +1426,6 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
                   className="w-40 rounded-md border border-line bg-surface px-2 py-0.5 outline-none focus:border-accent"
                 />
               </div>
-              <input
-                ref={fileInput}
-                type="file"
-                multiple
-                hidden
-                onChange={(e) => {
-                  const files = [...(e.target.files ?? [])]
-                  e.target.value = ''
-                  void upload(currentGroup.id, files)
-                }}
-              />
-              <input
-                ref={dirInput}
-                type="file"
-                multiple
-                hidden
-                onChange={(e) => {
-                  const files = [...(e.target.files ?? [])]
-                  e.target.value = ''
-                  void upload(currentGroup.id, files)
-                }}
-              />
             </div>
           ) : (
             <div className="flex flex-wrap items-center gap-1 text-xs">
@@ -1455,8 +1443,67 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
                   </button>
                 </span>
               ))}
-              {rootMeta?.desc && <span className="ml-2 hidden truncate text-ink-soft xl:inline">{rootMeta.desc}</span>}
+              <div className="ml-auto flex items-center gap-2">
+                {view.kind === 'root' && view.root === 'uploads' && (
+                  <button
+                    disabled={!!busy}
+                    onClick={() => {
+                      const name = window.prompt('新文件夹的名字')?.trim()
+                      if (!name) return
+                      const p = view.path ? `${view.path}/${name}` : name
+                      void run('mkdir', async () => (await api.makeDir(p), load(), `建好了文件夹「${name}」`))
+                    }}
+                    className={btn}
+                  >
+                    ＋ 新建文件夹
+                  </button>
+                )}
+                <button
+                  disabled={!!busy}
+                  onClick={() => fileInput.current?.click()}
+                  className={btn}
+                  title={view.kind === 'root' && view.root !== 'uploads' ? '这个目录只读：传进「我的素材包 / 我的文件」' : '传进当前文件夹'}
+                >
+                  ⬆ 上传文件
+                </button>
+                <button
+                  disabled={!!busy}
+                  onClick={() => dirInput.current?.click()}
+                  className={btn}
+                  title={view.kind === 'root' && view.root !== 'uploads' ? '这个目录只读：传进「我的素材包 / 我的文件」' : '整个文件夹连结构一起传进来'}
+                >
+                  ⬆ 上传文件夹
+                </button>
+              </div>
             </div>
+          )}
+          <input
+            ref={fileInput}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])]
+              e.target.value = ''
+              void upload(files)
+            }}
+          />
+          <input
+            ref={dirInput}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              const files = [...(e.target.files ?? [])]
+              e.target.value = ''
+              void upload(files)
+            }}
+          />
+          {view.kind === 'root' && rootMeta?.desc && (
+            <p className="mt-1 truncate text-[11px] text-ink-soft">
+              {rootMeta.desc}
+              {view.root !== 'uploads' && ' 只读，上传的东西会放进「我的素材包 / 我的文件」。'}
+            </p>
           )}
         </header>
 
@@ -1469,11 +1516,10 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
         <div className="flex min-h-0 flex-1">
           <div
             className="min-w-0 flex-1 overflow-y-auto px-3 py-2"
-            onDragOver={(e) => view.kind === 'group' && e.preventDefault()}
+            onDragOver={(e) => e.preventDefault()}
             onDrop={(e) => {
-              if (view.kind !== 'group') return
               e.preventDefault()
-              void upload(view.id, [...e.dataTransfer.files])
+              if (e.dataTransfer.files.length) void upload([...e.dataTransfer.files])
             }}
           >
             {plan ? (
@@ -1572,7 +1618,7 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
                       return (
                         <li
                           key={it.name}
-                          className={`flex items-center gap-2 rounded px-2 py-1.5 ${preview?.path === p && preview.root === view.root ? 'bg-accent/10' : 'hover:bg-surface-alt'}`}
+                          className={`group/row flex items-center gap-2 rounded px-2 py-1.5 ${preview?.path === p && preview.root === view.root ? 'bg-accent/10' : 'hover:bg-surface-alt'}`}
                         >
                           <Check on={isPicked(view.root, p)} onChange={() => toggle({ root: view.root, path: p, name: it.name, type: it.type })} />
                           <button
@@ -1588,6 +1634,18 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
                             {it.type === 'dir' ? (it.count != null ? `${it.count} 项` : '') : sizeLabel(it.size ?? 0)}
                           </span>
                           <span className="hidden w-20 shrink-0 text-right text-ink-soft md:inline">{timeLabel(it.mtime)}</span>
+                          {view.root === 'uploads' && (
+                            <button
+                              onClick={() => {
+                                if (!window.confirm(`删掉「${it.name}」${it.type === 'dir' ? '和里面的所有东西' : ''}？删了找不回来。`)) return
+                                void run('rm', async () => (await api.deletePath(p), load(), `删掉了「${it.name}」`))
+                              }}
+                              className="shrink-0 text-ink-soft opacity-0 hover:text-accent group-hover/row:opacity-100"
+                              title="删除"
+                            >
+                              ✕
+                            </button>
+                          )}
                         </li>
                       )
                     })}

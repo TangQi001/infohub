@@ -673,6 +673,27 @@ export const api = {
     }
     return res.json()
   },
+  /** 往「我的素材包」里传一个文件；relPath 是相对 uploads 的完整路径（带文件夹结构）。 */
+  uploadFile: async (relPath: string, file: File): Promise<{ path: string; size: number }> => {
+    const res = await fetch(`${BASE}/workbench/files/upload?path=${encodeURIComponent(relPath)}`, {
+      method: 'PUT',
+      body: file,
+    })
+    if (!res.ok) {
+      let detail = res.statusText
+      try {
+        detail = (await res.json()).detail ?? detail
+      } catch {
+        /* no JSON body */
+      }
+      throw new Error(`${relPath}：${detail}`)
+    }
+    return res.json()
+  },
+  makeDir: (path: string) =>
+    request<{ path: string }>('/workbench/files/mkdir', { method: 'POST', body: JSON.stringify({ path }) }),
+  deletePath: (path: string) =>
+    request<void>(`/workbench/files?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   assetsVideo: (body: { items: AssetRef[]; title?: string; prompt?: string }) =>
     request<{ task: { id: number; status: CreateTaskStatus; slug: string; title: string }; created: boolean }>(
       '/workbench/assets/video',

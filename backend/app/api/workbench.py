@@ -1142,3 +1142,74 @@ def commit_plan(body: PlanCommitIn, db: Session = Depends(get_db)) -> dict:
         out.append({"id": task.id, "title": task.title, "created": created, "status": task.status.value})
     db.commit()
     return {"tasks": out}
+
+
+# ------------------------------------------------------------------ 「文件」页直接上传
+# 只有「我的素材包」（uploads）可写；别的根目录是只读挂载，网页上传的东西一律落在这里。
+# 在根目录本身上传时放进「我的文件/」，免得和素材包（u-xxxx 目录）、分组上传（groups/）混在一起。
+FREE_UPLOAD_DIR = "我的文件"
+
+
+def _uploads_target(path: str) -> list[str]:
+    parts = [_safe_name(seg) for seg in path.replace("\\", "/").split("/") if seg]
+    if not parts or len(parts) > 10:
+        raise HTTPException(400, "路径不合法")
+    return parts
+
+
+@router.put("/files/upload")
+async def upload_file(
+    request: Request,
+    path: str = Query(min_length=1, max_length=1000),
+) -> dict:
+    """往「我的素材包」里传一个文件。path 是相对 uploads 的完整路径（带文件夹结构）。请求体就是文件本身。"""
+    parts = _uploads_target(path)
+    if Path(parts[-1]).suffix.lower() not in GROUP_UPLOAD_EXTS:
+        raise HTTPException(400, f"只收这些类型：{'、'.join(sorted(GROUP_UPLOAD_EXTS))}")
+    target = UPLOADS.joinpath(*parts)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target.with_name(f".{target.name}.part")
+    size = 0
+    with tmp.open("wb") as fh:
+        async for chunk in request.stream():
+            size += len(chunk)
+            if size > MAX_UPLOAD_BYTES:
+                fh.close()
+                tmp.unlink(missing_ok=True)
+                raise HTTPException(413, "单个文件不能超过 200 MB")
+            fh.write(chunk)
+    if size == 0:
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, "文件是空的")
+    tmp.replace(target)
+    return {"path": "/".join(parts), "size": size}
+
+
+class MkdirIn(BaseModel):
+    path: str = Field(min_length=1, max_length=1000)
+
+
+@router.post("/files/mkdir", status_code=201)
+def make_dir(body: MkdirIn) -> dict:
+    parts = _uploads_target(body.path)
+    d = UPLOADS.joinpath(*parts)
+    if d.exists():
+        raise HTTPException(409, "已经有同名的了")
+    d.mkdir(parents=True)
+    return {"path": "/".join(parts)}
+
+
+@router.delete("/files", status_code=204)
+def delete_path(path: str = Query(min_length=1, max_length=1000)) -> Response:
+    """删「我的素材包」里的一个文件或文件夹（文件夹连里面一起）。别的根目录只读，删不了。"""
+    parts = _uploads_target(path)
+    if parts == ["groups"]:
+        raise HTTPException(400, "groups 是各个分组上传的文件，不能整个删")
+    p = _inside(UPLOADS, "/".join(parts))
+    if not p.exists():
+        raise HTTPException(404, "没有这个文件或文件夹")
+    if p.is_dir():
+        shutil.rmtree(p)
+    else:
+        p.unlink()
+    return Response(status_code=204)

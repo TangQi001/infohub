@@ -13,7 +13,9 @@ import { pipelinesApi } from '../lib/pipelinesApi'
 import { Toggle } from './Settings'
 
 /**
- * 产线流程图：一条线一行，行里按先后顺序摆模块，模块之间连线。
+ * 产线流程图：按数据实际怎么流来摆——来源在左，一步步流到右边的平台，不再一条线占一行。
+ * 位置是自动排的（分层布局：每个模块放在「离源头最远的那条路」那一层，层内按邻居的位置排，
+ * 减少交叉），颜色表示它属于哪条线。各条线的开关在画布上方的那一排线路标签里。
  *
  * 图**不认识任何具体服务**：行、模块、连线全部来自 /api/system（宿主机采集器按
  * pipeline/system/modules.json 每分钟探测一次）。画哪几条线、哪些模块不画，看 modules.json
@@ -29,13 +31,75 @@ import { Toggle } from './Settings'
  *   - 箭头上带开关的连线，也在两端模块的面板里列出来。
  */
 
-const NODE_W = 172
-const NODE_H = 76
-const GAP_X = 54
-const GAP_Y = 30
-const LANE_HEAD = 34
-const LANE_PAD = 14
-const PAD = 18
+const NODE_W = 184
+const NODE_H = 60
+const COL_GAP = 96
+const ROW_GAP = 24
+const PAD = 48
+
+/** 每条线一个颜色。深浅两种主题下都看得清的中等饱和色；不认识的线（以后加的）用灰。 */
+const LINE_COLOR: Record<string, string> = {
+  info: '#3b82f6',
+  'v-material': '#f59e0b',
+  'v-daily': '#6366f1',
+  'v-tutorial': '#10b981',
+  'v-files': '#a855f7',
+  video: '#f43f5e',
+  upload: '#14b8a6',
+  tutorial: '#84cc16',
+  article: '#64748b',
+}
+const colorOf = (line: string) => LINE_COLOR[line] ?? (line.startsWith('pipe-') ? '#c084fc' : '#94a3b8')
+
+/** 方块左边的小图标：认得的模块用专门的，别的按类型。 */
+const MODULE_ICON: Record<string, string> = {
+  rsshub: '𝕏',
+  'infohub-collect': '📡',
+  'daily-report': '📰',
+  'infohub-web': '🖥️',
+  'reader-pick': '👀',
+  autoselect: '🤖',
+  'daily-video': '🗞️',
+  'web-tutorials': '🔎',
+  'tutorial-backlog': '♻️',
+  'tutorial-library': '📘',
+  'file-pick': '📁',
+  'createhub-queue': '📥',
+  'create-runner': '🕹️',
+  writer: '✍️',
+  screenshots: '📸',
+  'tuoken-render': '🎞️',
+  beatreel: '🎬',
+  'infohub-ops': '🧰',
+  'content-factory': '🏭',
+  'review-gate': '✅',
+  dispatcher: '📤',
+  'platform-douyin': '🎵',
+  'platform-bilibili': '📺',
+  'platform-kuaishou': '⚡',
+  'platform-xiaohongshu': '📕',
+  'tuoken-write': '✏️',
+  'tuoken-board': '📋',
+  'factory-daily': '📝',
+}
+const KIND_ICON: Record<string, string> = {
+  docker: '🐳',
+  timer: '⏱️',
+  service: '⚙️',
+  script: '📜',
+  api: '🔌',
+  external: '🌐',
+}
+const iconOf = (m: SystemModule) =>
+  MODULE_ICON[m.id] ?? (m.id.startsWith('pipe-') ? '🧪' : (KIND_ICON[m.kind] ?? '◻️'))
+
+const STATE_COLOR: Record<ModuleState, string> = {
+  ok: '#22c55e',
+  warn: '#f59e0b',
+  error: '#ef4444',
+  off: '#9ca3af',
+  unknown: '#9ca3af',
+}
 
 const MIN_K = 0.25
 const MAX_K = 2.5
@@ -43,21 +107,7 @@ const DRAG_THRESHOLD = 4
 
 const POLL_MS = 30_000
 
-const STATE_STROKE: Record<ModuleState, string> = {
-  ok: 'stroke-ok',
-  warn: 'stroke-amber-500',
-  error: 'stroke-accent',
-  off: 'stroke-line',
-  unknown: 'stroke-ink-soft/40',
-}
 
-const STATE_FILL: Record<ModuleState, string> = {
-  ok: 'fill-ok',
-  warn: 'fill-amber-500',
-  error: 'fill-accent',
-  off: 'fill-line',
-  unknown: 'fill-ink-soft/40',
-}
 
 const STATE_TEXT: Record<ModuleState, string> = {
   ok: '正常',
@@ -152,76 +202,213 @@ export default function PipelineMap() {
       .filter((l): l is NonNullable<typeof l> => Boolean(l))
   }, [data])
 
+  /**
+   * 分层布局（没用库，模块就三四十个）：
+   *   1. 每个模块的层 = 从源头到它最长的那条路有几步；纯来源往右挪到紧挨着它的下游，别孤零零吊在最左边。
+   *   2. 层内的顺序按邻居的平均位置来回排几遍（barycenter），交叉少很多。
+   *   3. 纵向位置先按顺序摞起来，再往邻居的平均高度拉几轮、撞了就推开——所以不是一格一格的表格。
+   */
   const layout = useMemo(() => {
-    const pos = new Map<string, { x: number; y: number }>()
-    const bands: {
-      id: string
-      name: string
-      desc: string
-      top: number
-      height: number
-      sw?: string
-      unit?: string
-      pipeline?: { id: number; enabled: boolean }
-      mods: string[]
-    }[] = []
-    const cols = Math.max(1, ...lanes.map((l) => l.mods.length))
-    const width = PAD * 2 + cols * (NODE_W + GAP_X) - GAP_X
-    let y = PAD
-    for (const lane of lanes) {
-      const height = LANE_HEAD + NODE_H + LANE_PAD
-      bands.push({
-        id: lane.id,
-        name: lane.name,
-        desc: lane.desc,
-        top: y,
-        height,
-        sw: lane.switch,
-        unit: lane.switch_unit,
-        pipeline: lane.pipeline,
-        mods: lane.mods.map((m) => m.id),
-      })
-      lane.mods.forEach((m, i) => pos.set(m.id, { x: PAD + i * (NODE_W + GAP_X), y: y + LANE_HEAD }))
-      y += height + GAP_Y
+    const mods = lanes.flatMap((l) => l.mods)
+    const ids = new Set(mods.map((m) => m.id))
+    const lineOf = new Map(mods.map((m) => [m.id, m.line]))
+    const lineRank = new Map(lanes.map((l, i) => [l.id, i]))
+    const seq = new Map(mods.map((m, i) => [m.id, i]))
+    const all = data?.edges ?? []
+    const edges = all.filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
+    // 经过一个不画的模块（数据库、模型网关这些基础设施）的两段连线，合成一条画出来：
+    // 不然「InfoHub 抓取 → 数据库 → 每日日报」断在中间，抓取那两格就孤零零吊在一边。
+    const seen = new Set(edges.map((e) => `${e.from}>${e.to}`))
+    for (const a of all) {
+      if (!ids.has(a.from) || ids.has(a.to)) continue
+      for (const b of all) {
+        if (b.from !== a.to || !ids.has(b.to) || b.to === a.from || seen.has(`${a.from}>${b.to}`)) continue
+        seen.add(`${a.from}>${b.to}`)
+        edges.push({ ...b, from: a.from, label: `${a.label} → ${b.label}` })
+      }
     }
-    return { pos, bands, width, height: y - GAP_Y + PAD }
-  }, [lanes])
+    const preds = new Map<string, string[]>()
+    const succs = new Map<string, string[]>()
+    for (const e of edges) {
+      preds.set(e.to, [...(preds.get(e.to) ?? []), e.from])
+      succs.set(e.from, [...(succs.get(e.from) ?? []), e.to])
+    }
+
+    const rank = new Map<string, number>()
+    const visiting = new Set<string>()
+    const rankOf = (id: string): number => {
+      const known = rank.get(id)
+      if (known !== undefined) return known
+      if (visiting.has(id)) return 0 // 有环就在这儿断开，不死循环
+      visiting.add(id)
+      const p = preds.get(id) ?? []
+      const v = p.length ? Math.max(...p.map((x) => rankOf(x) + 1)) : 0
+      visiting.delete(id)
+      rank.set(id, v)
+      return v
+    }
+    mods.forEach((m) => rankOf(m.id))
+    for (const m of mods) {
+      const s = succs.get(m.id) ?? []
+      if (!(preds.get(m.id) ?? []).length && s.length) {
+        rank.set(m.id, Math.max(0, Math.min(...s.map((x) => rank.get(x) ?? 0)) - 1))
+      }
+    }
+
+    const maxRank = Math.max(0, ...rank.values())
+    const cols: string[][] = Array.from({ length: maxRank + 1 }, () => [])
+    for (const m of mods) cols[rank.get(m.id) ?? 0].push(m.id)
+    const byLine = (a: string, b: string) =>
+      (lineRank.get(lineOf.get(a) ?? '') ?? 99) - (lineRank.get(lineOf.get(b) ?? '') ?? 99) ||
+      (seq.get(a) ?? 0) - (seq.get(b) ?? 0)
+    cols.forEach((c) => c.sort(byLine))
+
+    const index = new Map<string, number>()
+    const reindex = () => cols.forEach((c) => c.forEach((id, i) => index.set(id, i)))
+    reindex()
+    const bary = (id: string, nb: Map<string, string[]>) => {
+      const n = (nb.get(id) ?? []).filter((x) => index.has(x))
+      return n.length ? n.reduce((t, x) => t + (index.get(x) ?? 0), 0) / n.length : (index.get(id) ?? 0)
+    }
+    for (let pass = 0; pass < 6; pass++) {
+      const order = pass % 2 === 0 ? cols : [...cols].reverse()
+      for (const c of order) {
+        const nb = pass % 2 === 0 ? preds : succs
+        const score = new Map(c.map((id) => [id, bary(id, nb)]))
+        c.sort((a, b) => (score.get(a) ?? 0) - (score.get(b) ?? 0) || byLine(a, b))
+        reindex()
+      }
+    }
+
+    const step = NODE_H + ROW_GAP
+    const y = new Map<string, number>()
+    cols.forEach((c) => c.forEach((id, i) => y.set(id, i * step)))
+    const tallest = Math.max(...cols.map((c) => c.length)) * step
+    cols.forEach((c) => {
+      const off = (tallest - c.length * step) / 2
+      c.forEach((id) => y.set(id, (y.get(id) ?? 0) + off))
+    })
+    const settle = (c: string[]) => {
+      for (let i = 1; i < c.length; i++) {
+        const min = (y.get(c[i - 1]) ?? 0) + step
+        if ((y.get(c[i]) ?? 0) < min) y.set(c[i], min)
+      }
+    }
+    for (let pass = 0; pass < 8; pass++) {
+      for (const c of cols) {
+        const want = c.map((id) => {
+          const n = [...(preds.get(id) ?? []), ...(succs.get(id) ?? [])]
+          return n.length ? n.reduce((t, x) => t + (y.get(x) ?? 0), 0) / n.length : (y.get(id) ?? 0)
+        })
+        c.forEach((id, i) => y.set(id, ((y.get(id) ?? 0) + want[i]) / 2))
+        settle(c)
+      }
+    }
+    // 收掉大段空白：从上往下扫，两个方块之间空出来超过一行的，下面的整体往上提。
+    const sorted = [...y.entries()].sort((p, q) => p[1] - q[1])
+    let lift = 0
+    for (let i = 1; i < sorted.length; i++) {
+      const gap = sorted[i][1] - sorted[i - 1][1] - lift
+      if (gap > step * 1.2) lift += gap - step * 1.2
+      y.set(sorted[i][0], sorted[i][1] - lift)
+    }
+    cols.forEach(settle)
+    const minY = Math.min(...[...y.values()], 0)
+    const pos = new Map<string, { x: number; y: number }>()
+    for (const m of mods) {
+      pos.set(m.id, { x: PAD + (rank.get(m.id) ?? 0) * (NODE_W + COL_GAP), y: PAD + (y.get(m.id) ?? 0) - minY })
+    }
+
+    // 太长就折成两行：一路排下来有十几层，整张图放进窗口只剩两三成大小。
+    // 折在「汇流点」——进来的连线最多的那个模块（就是出片队列）：上一行是从哪来、怎么选题，
+    // 下一行是出片、确认、发布。进汇流点的线从上一行弯下来。
+    const rows: { y: number; label: string }[] = []
+    if (maxRank + 1 >= 8) {
+      // 折在中间那段里跨过去的连线最少的地方：两行差不多长，往下弯的线也最少。
+      const n = maxRank + 1
+      let cut = Math.ceil(n / 2)
+      let best = Infinity
+      for (let c = Math.ceil(n * 0.35); c <= Math.floor(n * 0.65); c++) {
+        const crossing = edges.filter((e) => (rank.get(e.from) ?? 0) < c && (rank.get(e.to) ?? 0) >= c).length
+        const score = crossing + Math.abs(c - n / 2) * 0.5
+        if (score < best) {
+          best = score
+          cut = c
+        }
+      }
+      const top = mods.filter((m) => (rank.get(m.id) ?? 0) < cut)
+      const bottom = mods.filter((m) => (rank.get(m.id) ?? 0) >= cut)
+      const topEnd = Math.max(...top.map((m) => pos.get(m.id)!.y)) + NODE_H
+      const bottomStart = Math.min(...bottom.map((m) => pos.get(m.id)!.y))
+      const shiftY = topEnd + 130 - bottomStart
+      for (const m of bottom) {
+        const p = pos.get(m.id)!
+        pos.set(m.id, { x: p.x - cut * (NODE_W + COL_GAP), y: p.y + shiftY })
+      }
+      rows.push({ y: PAD - 22, label: '① 前半段' }, { y: topEnd + 130 - 26, label: '② 后半段（接上一行）' })
+    }
+    const width = Math.max(...[...pos.values()].map((p) => p.x)) + NODE_W + PAD
+    const height = Math.max(...[...pos.values()].map((p) => p.y)) + NODE_H + PAD
+
+    const bands = lanes.map((lane) => ({
+      id: lane.id,
+      name: lane.name,
+      desc: lane.desc,
+      color: colorOf(lane.id),
+      sw: lane.switch,
+      unit: lane.switch_unit,
+      pipeline: lane.pipeline,
+      mods: lane.mods.map((m) => m.id),
+    }))
+    return { pos, bands, width, height, edges, rows }
+  }, [lanes, data])
 
   const drawn = useMemo(() => {
-    return (data?.edges ?? [])
-      .filter((e) => layout.pos.has(e.from) && layout.pos.has(e.to))
-      .map((e) => {
-        const a = layout.pos.get(e.from)!
-        const b = layout.pos.get(e.to)!
-        const x1 = a.x + NODE_W
-        const y1 = a.y + NODE_H / 2
-        const x2 = b.x
-        const y2 = b.y + NODE_H / 2
-        let d: string
-        let mid: { x: number; y: number }
-        if (x2 >= x1) {
-          // 往右走：同一行拉直线，跨行用一段平滑的曲线，免得和别的框打架。
-          const dx = Math.min(70, (x2 - x1) / 2 + 24)
-          d =
-            Math.abs(y1 - y2) < 1
-              ? `M ${x1} ${y1} H ${x2 - 7}`
-              : `M ${x1} ${y1} C ${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2 - 7} ${y2}`
-          mid = { x: (x1 + x2) / 2, y: (y1 + y2) / 2 }
-        } else {
-          // 往回走（比如成片从视频线交给上传线的第一格）：从行与行之间的空隙绕过去，进目标的上边。
-          const sx = a.x + NODE_W / 2
-          const tx = b.x + NODE_W / 2
-          const lane = Math.max(a.y, b.y) + NODE_H + LANE_PAD + GAP_Y / 2
-          d = `M ${sx} ${a.y + NODE_H} V ${lane} H ${tx} V ${b.y + NODE_H + 7}`
-          mid = { x: (sx + tx) / 2, y: lane }
-        }
-        return { e, d, mid, on: edgeOn(e, settings) }
-      })
+    const lineOf = new Map((data?.modules ?? []).map((m) => [m.id, m.line]))
+    return layout.edges.map((e) => {
+      const a = layout.pos.get(e.from)!
+      const b = layout.pos.get(e.to)!
+      let d: string
+      let mid: { x: number; y: number }
+      const x1 = a.x + NODE_W
+      const y1 = a.y + NODE_H / 2
+      const x2 = b.x
+      const y2 = b.y + NODE_H / 2
+      if (b.y > a.y + NODE_H + 60 && x2 <= x1 + 4) {
+        // 折行：从上一行的方块底下出来，弯下去，从下一行方块的顶上进去。
+        const sx = a.x + NODE_W / 2
+        const sy = a.y + NODE_H
+        const tx = b.x + NODE_W / 2
+        const ty = b.y
+        const bend = Math.max(60, (ty - sy) * 0.5)
+        d = `M ${sx} ${sy} C ${sx} ${sy + bend} ${tx} ${ty - bend} ${tx} ${ty - 9}`
+        mid = { x: (sx + 3 * sx + 3 * tx + tx) / 8, y: (sy + 3 * (sy + bend) + 3 * (ty - bend) + ty) / 8 }
+      } else if (x2 > x1 + 4) {
+        const dx = Math.max(46, (x2 - x1) * 0.45)
+        const [c1x, c2x] = [x1 + dx, x2 - dx]
+        d = `M ${x1} ${y1} C ${c1x} ${y1} ${c2x} ${y2} ${x2 - 9} ${y2}`
+        // 三次贝塞尔 t=0.5 的点：(P0 + 3P1 + 3P2 + P3) / 8
+        mid = { x: (x1 + 3 * c1x + 3 * c2x + x2) / 8, y: (y1 + 3 * y1 + 3 * y2 + y2) / 8 }
+      } else {
+        // 同一层或往回连（不多见）：从底下兜一个弯过去。
+        const sx = a.x + NODE_W / 2
+        const tx = b.x + NODE_W / 2
+        const sy = a.y + NODE_H
+        const ty = b.y + NODE_H
+        const low = Math.max(sy, ty) + 46
+        d = `M ${sx} ${sy} C ${sx} ${low} ${tx} ${low} ${tx} ${ty + 9}`
+        mid = { x: (sx + tx) / 2, y: (sy + 3 * low + 3 * low + ty) / 8 }
+      }
+      return { e, d, mid, on: edgeOn(e, settings), color: colorOf(lineOf.get(e.from) ?? '') }
+    })
   }, [data, layout, settings])
 
   // 悬停优先于选中：鼠标指到哪个模块就亮哪个和它的邻居，其余变淡。
   const focusId = hovered ?? (picked?.kind === 'module' ? picked.id : null)
+  // 点上方的线路标签：只亮这条线的模块和它们的连线。
+  const [focusLine, setFocusLine] = useState<string | null>(null)
   const related = useMemo(() => {
+    if (!focusId && focusLine) return new Set(layout.bands.find((b) => b.id === focusLine)?.mods ?? [])
     if (!focusId) return null
     const s = new Set([focusId])
     for (const { e } of drawn) {
@@ -229,7 +416,7 @@ export default function PipelineMap() {
       if (e.to === focusId) s.add(e.from)
     }
     return s
-  }, [focusId, drawn])
+  }, [focusId, focusLine, drawn, layout])
 
   // ------------------------------------------------------------------ 视角：缩放和平移
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -504,7 +691,7 @@ export default function PipelineMap() {
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">🧭 产线流程图</h2>
           <p className="mt-0.5 truncate text-xs text-ink-soft">
-            一条线一行，从左往右走。点方块看这一步在做什么、改它的开关和模型。滚轮缩放，拖动平移（右键在哪都能拖）。
+            数据从左往右流：来源 → 排队 → 出片 → 确认 → 发布。颜色是线路，上面一排是各条线的开关。点方块看详情、改设置；滚轮缩放，拖动平移。
           </p>
         </div>
         {masterBand?.unit && (
@@ -540,6 +727,48 @@ export default function PipelineMap() {
       {error && <p className="px-5 py-2 text-sm text-accent">{error}</p>}
       {data?.problem && <p className="px-5 py-2 text-xs text-amber-600">{data.problem}</p>}
 
+      {layout.bands.length > 0 && (
+        <div className="flex gap-1.5 overflow-x-auto border-b border-line bg-surface px-5 py-2">
+          {layout.bands.map((band) => {
+            const on = laneOn(band)
+            const lit = focusLine === band.id
+            const busyLane =
+              (band.sw && busy === band.sw) ||
+              (band.unit && unitBusy === band.unit) ||
+              (band.pipeline && busy === `pipe-${band.pipeline.id}`)
+            return (
+              <div
+                key={band.id}
+                className={`flex shrink-0 items-center gap-1.5 rounded-full border py-0.5 pr-1 pl-2.5 text-xs transition-colors ${
+                  lit ? 'bg-surface-alt' : on === false ? 'opacity-55' : ''
+                }`}
+                style={{ borderColor: lit ? band.color : undefined }}
+                title={band.desc}
+              >
+                <button
+                  onClick={() => setFocusLine((cur) => (cur === band.id ? null : band.id))}
+                  className="flex items-center gap-1.5 py-0.5"
+                >
+                  <span className="h-2.5 w-2.5 rounded-full" style={{ background: band.color }} />
+                  <span className={lit ? 'font-semibold' : ''}>{band.name}</span>
+                </button>
+                {on !== null ? (
+                  busyLane ? (
+                    <span className="px-1 text-ink-soft">…</span>
+                  ) : (
+                    <span className="origin-right scale-[0.8]">
+                      <Toggle on={on} onChange={() => toggleLane(band)} />
+                    </span>
+                  )
+                ) : (
+                  <span className="w-1" />
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
       <div className="flex min-h-0 flex-1">
         <div
           ref={wrapRef}
@@ -573,117 +802,81 @@ export default function PipelineMap() {
               height="100%"
               className="block"
               role="img"
-              aria-label="产线流程图：每一行是一条线，方块是模块，箭头是数据流向。点方块看详情。"
+              aria-label="产线流程图：从左往右是数据流向，颜色是线路。点方块看详情。"
               onClick={(e) => {
-                if (!(e.target as Element).closest('[data-node],[data-dot]')) setPicked(null)
+                if (!(e.target as Element).closest('[data-node],[data-dot]')) {
+                  setPicked(null)
+                  setFocusLine(null)
+                }
               }}
             >
               <defs>
                 <pattern
                   id="pm-grid"
-                  width={24 * view.k}
-                  height={24 * view.k}
+                  width={28 * view.k}
+                  height={28 * view.k}
                   x={view.x}
                   y={view.y}
                   patternUnits="userSpaceOnUse"
                 >
-                  <circle cx={1} cy={1} r={0.9} className="fill-ink-soft/15" />
+                  <circle cx={1} cy={1} r={1} className="fill-ink-soft/15" />
                 </pattern>
-                <marker id="pm-ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-                  <path d="M 0 0 L 10 5 L 0 10 z" className="fill-ink-soft" />
+                <marker id="pm-ar" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+                  <path d="M 1 1 L 9 5 L 1 9 z" fill="context-stroke" />
                 </marker>
-                <marker id="pm-ar-lit" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
-                  <path d="M 0 0 L 10 5 L 0 10 z" className="fill-accent" />
-                </marker>
-                <marker
-                  id="pm-ar-off"
-                  viewBox="0 0 10 10"
-                  refX="9"
-                  refY="5"
-                  markerWidth="6"
-                  markerHeight="6"
-                  orient="auto"
-                >
-                  <path d="M 0 0 L 10 5 L 0 10 z" className="fill-line" />
-                </marker>
+                <filter id="pm-shadow" x="-10%" y="-20%" width="120%" height="160%">
+                  <feDropShadow dx="0" dy="2" stdDeviation="3" floodOpacity="0.10" />
+                </filter>
+                <style>{`
+                  @keyframes pm-flow { to { stroke-dashoffset: -24; } }
+                  .pm-flow { animation: pm-flow 1.4s linear infinite; }
+                  @media (prefers-reduced-motion: reduce) { .pm-flow { animation: none; } }
+                `}</style>
               </defs>
               <rect width="100%" height="100%" fill="url(#pm-grid)" />
 
               <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
-                {layout.bands.map((band) => {
-                  const on = laneOn(band)
-                  const busyLane =
-                    (band.sw && busy === band.sw) ||
-                    (band.unit && unitBusy === band.unit) ||
-                    (band.pipeline && busy === `pipe-${band.pipeline.id}`)
-                  const tx = on === null ? PAD + 2 : PAD + 74
-                  return (
-                    <g key={band.id}>
-                      <rect
-                        x={PAD / 2}
-                        y={band.top}
-                        width={layout.width - PAD}
-                        height={band.height}
-                        rx={14}
-                        strokeDasharray={on === false ? '6 5' : undefined}
-                        className={on === false ? 'fill-surface-alt/60 stroke-ink-soft/40' : 'fill-surface/70 stroke-line'}
-                        strokeWidth={1}
-                      />
-                      {on !== null && (
-                        <g
-                          data-dot
-                          className="cursor-pointer"
-                          transform={`translate(${PAD + 2} ${band.top + 9})`}
-                          onClick={() => toggleLane(band)}
-                        >
-                          <rect width={64} height={18} rx={9} className={on ? 'fill-ok' : 'fill-line'} />
-                          <circle cx={on ? 55 : 9} cy={9} r={7} className="fill-white" />
-                          <text
-                            x={on ? 9 : 22}
-                            y={13}
-                            className={`text-[10.5px] font-medium ${on ? 'fill-white' : 'fill-ink-soft'}`}
-                          >
-                            {busyLane ? '…' : band.unit ? (on ? '在出片' : '停着') : on ? '开着' : '关着'}
-                          </text>
-                          <title>
-                            {band.unit
-                              ? `出片总开关（定时器 ${band.unit}）：点一下${on ? '停掉' : '打开'}`
-                              : band.pipeline
-                                ? `这条管线的开关：点一下${on ? '关掉' : '打开'}`
-                                : `这条线的总开关：点一下${on ? '关掉' : '打开'}。手动排的不受它管。`}
-                          </title>
-                        </g>
-                      )}
-                      <text x={tx} y={band.top + 22} className="fill-ink text-[12.5px] font-semibold">
-                        {band.name}
-                        <tspan dx={10} className="fill-ink-soft text-[11px] font-normal">
-                          {fitText(band.desc, Math.max(10, (layout.width - 200) / 12))}
-                        </tspan>
-                      </text>
-                    </g>
-                  )
-                })}
-
-                {drawn.map(({ e, d, mid, on }) => {
+                {layout.rows.map((r) => (
+                  <text key={r.label} x={PAD} y={r.y} className="fill-ink-soft text-[13px] font-semibold tracking-wide">
+                    {r.label}
+                  </text>
+                ))}
+                {drawn.map(({ e, d, mid, on, color }) => {
                   const lit = focusId !== null && (focusId === e.from || focusId === e.to)
-                  const faded = related !== null && !lit
+                  const inLine = related !== null && related.has(e.from) && related.has(e.to)
+                  const faded = related !== null && !lit && !inLine
                   return (
-                    <g key={edgeKey(e)} opacity={faded ? 0.25 : 1} data-edge>
+                    <g key={edgeKey(e)} opacity={faded ? 0.15 : 1} data-edge>
                       <path
                         d={d}
                         fill="none"
-                        strokeWidth={lit ? 2.2 : 1.4}
-                        strokeDasharray={on ? undefined : '5 4'}
-                        className={on ? (lit ? 'stroke-accent' : 'stroke-ink-soft/70') : 'stroke-line'}
-                        markerEnd={`url(#${on ? (lit ? 'pm-ar-lit' : 'pm-ar') : 'pm-ar-off'})`}
+                        stroke={on ? color : 'currentColor'}
+                        strokeOpacity={on ? (lit ? 0.9 : 0.4) : 0.25}
+                        strokeWidth={lit ? 3 : 2}
+                        strokeDasharray={on ? undefined : '5 5'}
+                        strokeLinecap="round"
+                        markerEnd="url(#pm-ar)"
+                        className={on ? '' : 'text-ink-soft'}
                       />
-                      {lit && (
+                      {on && (
+                        // 流动的小点：开着的连线上数据在走。
+                        <path
+                          d={d}
+                          fill="none"
+                          stroke={color}
+                          strokeWidth={lit ? 3 : 2.2}
+                          strokeDasharray="1.5 10.5"
+                          strokeLinecap="round"
+                          className="pm-flow"
+                        />
+                      )}
+                      {(lit || inLine) && (
                         <text
                           x={mid.x}
-                          y={mid.y - 10}
+                          y={mid.y - 9}
                           textAnchor="middle"
                           className="fill-ink stroke-surface text-[10.5px]"
-                          strokeWidth={3}
+                          strokeWidth={3.5}
                           paintOrder="stroke"
                         >
                           {e.label}
@@ -694,9 +887,10 @@ export default function PipelineMap() {
                           data-dot
                           cx={mid.x}
                           cy={mid.y}
-                          r={6}
-                          className={`cursor-pointer ${on ? 'fill-ok stroke-surface' : 'fill-surface stroke-ink-soft/60'}`}
-                          strokeWidth={2}
+                          r={6.5}
+                          fill={on ? color : undefined}
+                          className={`cursor-pointer stroke-surface ${on ? '' : 'fill-surface-alt'}`}
+                          strokeWidth={2.5}
                           onClick={() => setPicked({ kind: 'edge', edge: e })}
                         >
                           <title>{`${e.label}（开关：${on ? '开' : '关'}，点一下改）`}</title>
@@ -709,11 +903,13 @@ export default function PipelineMap() {
                 {lanes.flatMap((lane) =>
                   lane.mods.map((m) => {
                     const p = layout.pos.get(m.id)!
+                    const color = colorOf(m.line)
                     const state = stateOf(m)
                     const modelKey = modelKeyOf(m)
                     const model = modelKey ? String(settings[modelKey] ?? '') : ''
                     const selected = picked?.kind === 'module' && picked.id === m.id
-                    const faded = (related !== null && !related.has(m.id)) || (related === null && laneOff.has(m.id))
+                    const faded = related !== null && !related.has(m.id)
+                    const dim = related === null && laneOff.has(m.id)
                     const knobs = (m.settings?.length ?? 0) + (m.engine_config ? 1 : 0)
                     const foot = model
                       ? `🧠 ${model.split('/').pop()}`
@@ -722,12 +918,13 @@ export default function PipelineMap() {
                         : knobs
                           ? `⚙ ${knobs} 项设置`
                           : (m.schedule ?? '')
+                    const off = state === 'off'
                     return (
                       <g
                         key={m.id}
                         data-node
                         transform={`translate(${p.x} ${p.y})`}
-                        opacity={faded ? 0.38 : 1}
+                        opacity={faded ? 0.3 : dim ? 0.62 : 1}
                         className="cursor-pointer"
                         onPointerEnter={() => setHovered(m.id)}
                         onPointerLeave={() => setHovered((h) => (h === m.id ? null : h))}
@@ -736,28 +933,31 @@ export default function PipelineMap() {
                         <rect
                           width={NODE_W}
                           height={NODE_H}
-                          rx={10}
-                          strokeWidth={selected ? 2.5 : 1.3}
-                          strokeDasharray={state === 'off' ? '5 4' : undefined}
-                          className={`${state === 'off' ? 'fill-surface-alt' : 'fill-surface'} ${
-                            selected ? 'stroke-accent' : STATE_STROKE[state]
-                          }`}
+                          rx={NODE_H / 2}
+                          filter="url(#pm-shadow)"
+                          className={off ? 'fill-surface-alt' : 'fill-surface'}
+                          stroke={color}
+                          strokeOpacity={selected ? 1 : off ? 0.35 : 0.55}
+                          strokeWidth={selected ? 2.6 : 1.4}
+                          strokeDasharray={off ? '5 4' : undefined}
                         />
-                        <rect x={0} y={10} width={3.5} height={NODE_H - 20} rx={1.75} className={STATE_FILL[state]} />
-                        <circle cx={NODE_W - 13} cy={14} r={4} className={STATE_FILL[state]}>
-                          <title>{STATE_TEXT[state]}</title>
-                        </circle>
-                        <text x={13} y={22} className="fill-ink text-[12.5px] font-medium">
-                          {fitText(m.name, 11.5)}
+                        <circle cx={NODE_H / 2} cy={NODE_H / 2} r={NODE_H / 2 - 7} fill={color} fillOpacity={off ? 0.08 : 0.16} />
+                        <text
+                          x={NODE_H / 2}
+                          y={NODE_H / 2 + 6}
+                          textAnchor="middle"
+                          className="text-[17px]"
+                          opacity={off ? 0.5 : 1}
+                        >
+                          {iconOf(m)}
                         </text>
-                        <text x={13} y={41} className="fill-ink-soft text-[10.5px]">
-                          {KIND_TEXT[m.kind] ?? m.kind} · {STATE_TEXT[state]}
+                        <text x={NODE_H + 2} y={25} className={`text-[12.5px] font-medium ${off ? 'fill-ink-soft' : 'fill-ink'}`}>
+                          {fitText(m.name, 9.5)}
                         </text>
-                        {foot && (
-                          <text x={13} y={61} className="fill-ink-soft text-[10.5px]">
-                            {fitText(foot, 15)}
-                          </text>
-                        )}
+                        <circle cx={NODE_H + 6} cy={39.5} r={3.2} fill={STATE_COLOR[state]} />
+                        <text x={NODE_H + 13} y={43} className="fill-ink-soft text-[10.5px]">
+                          {fitText(`${STATE_TEXT[state]}${foot ? ` · ${foot}` : ''}`, 11.5)}
+                        </text>
                         <title>{m.status?.text || m.desc || m.name}</title>
                       </g>
                     )
@@ -804,9 +1004,9 @@ export default function PipelineMap() {
           <ul
             className="pointer-events-none absolute bottom-3 left-3 hidden max-w-[60%] flex-wrap gap-x-4 gap-y-0.5 rounded-lg bg-surface/90 px-3 py-1.5 text-[11px] text-ink-soft lg:flex"
           >
-            <li>方块 = 一个服务，左边色条是状态</li>
-            <li>虚线 = 被开关断开的连接</li>
-            <li>圆点 = 连接上的开关</li>
+            <li>颜色 = 线路，小圆点 = 状态</li>
+            <li>流动的线 = 开着的连接，虚线 = 断开的</li>
+            <li>线上的圆点 = 这条连接的开关</li>
             <li>🧠 = 能换模型 · ⚙ = 能改设置</li>
           </ul>
         </div>
