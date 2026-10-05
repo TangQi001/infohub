@@ -8,6 +8,7 @@ import FeedIcon from './FeedIcon'
 import XhsLogin from './XhsLogin'
 import BeatreelModels from './BeatreelModels'
 import { EnginePage } from './Workbench'
+import AccountsPage from './Accounts'
 import { HOME_CARDS } from './Home'
 import { SIDEBAR_MODULES } from './Sidebar'
 
@@ -19,7 +20,7 @@ import { SIDEBAR_MODULES } from './Sidebar'
  * 所有服务端设置共用一份草稿，顶上一个保存按钮把改过的键一次存掉。
  */
 
-type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine'
+type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts'
 
 interface TabDef {
   id: string
@@ -94,6 +95,8 @@ const MODULES: ModuleDef[] = [
         keys: ['createhub_engine', 'createhub_beatreel_template', 'createhub_beatreel_aspect'],
         hint: '新闻片、日报片、教程片用哪个引擎出；工作台上传的素材包不看这个，一律走 beatreel。选好引擎再到它那一页配模型。',
       },
+      // 自媒体账号（2026-10-05）：每个平台几个号、扫码登录、自动发布怎么挑号。挑号方式的设置在页面里改。
+      { id: 'accounts', label: '自媒体账号', render: 'accounts', keys: ['createhub_account_route'] },
       {
         id: 'legacy',
         label: '老引擎（pi + tuoken）',
@@ -404,6 +407,8 @@ export default function SettingsCenter({
               <EnginePage />
             </div>
           )}
+
+          {render === 'accounts' && <AccountsPage />}
 
           {render === 'beatreel' && (
             <div className="mx-auto w-full max-w-2xl px-5 py-4 pb-10">

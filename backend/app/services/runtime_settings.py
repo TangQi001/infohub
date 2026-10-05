@@ -164,6 +164,9 @@ EDITABLE: tuple[Field, ...] = (
           "填 auto 让 AI 按素材挑结构、画风和配乐；也可以填一个模板 id（工作台「出片引擎」页有列表）。"),
     Field("createhub_beatreel_aspect", "choice", "", "createhub", "beatreel 画面方向", ("", "9:16", "16:9"),
           "留空让模板或 AI 决定；教程截图多是横屏，想让截图大一点可以选 16:9。"),
+    Field("createhub_account_route", "choice", "default", "createhub", "自动发布时怎么挑账号", ("default", "ai"),
+          "default：每个平台用默认号（账号设了只收某几类内容的，先按内容类型筛）。"
+          "ai：一个平台有几个号都对得上时，让 AI 按每个号的定位挑。稿件台手动选的号不受这个影响。"),
     Field("createhub_upload_douyin", "bool", True, "createhub", "上传到抖音"),
     Field("createhub_upload_bilibili", "bool", True, "createhub", "上传到 B 站"),
     Field("createhub_upload_kuaishou", "bool", True, "createhub", "上传到快手"),

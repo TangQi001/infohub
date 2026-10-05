@@ -57,6 +57,9 @@ OPS_ACTIONS = {
     "beatreel_config": "改 beatreel 用的模型",
     "beatreel_models": "列 beatreel 可选的模型",
     "unit_set": "开关定时器",
+    "account_check": "检查账号登录",
+    "account_login": "扫码登录账号",
+    "account_login_cancel": "取消扫码登录",
     "factory_status": "改稿件状态",
     "factory_write": "保存稿件正文",
 }
@@ -508,6 +511,9 @@ def factory_file(stage: str, slug: str, path: str = Query(min_length=1, max_leng
 
 class StatusIn(BaseModel):
     status: str
+    # 点「通过」时一起定：发哪几个平台、每个平台发哪个号（2026-10-05 多账号）。不给就和以前一样。
+    platforms: list[str] | None = None
+    accounts: dict[str, str] | None = None
 
 
 @router.post("/factory/{stage}/{slug}/status", status_code=202)
@@ -517,7 +523,17 @@ def factory_set_status(stage: str, slug: str, body: StatusIn, db: Session = Depe
     allowed = FACTORY_TRANSITIONS.get((stage, current), set())
     if body.status not in allowed:
         raise HTTPException(409, f"{stage} 里状态是 {current or '空'} 的稿件不能改成 {body.status}")
-    r = _queue_ops(db, "factory_status", {"stage": stage, "slug": slug, "from": current, "status": body.status})
+    fm: dict[str, str] = {}
+    if body.status == "approved" and body.platforms is not None:
+        plats = [p for p in body.platforms if p in ("douyin", "xiaohongshu", "kuaishou", "bilibili")]
+        if not plats:
+            raise HTTPException(400, "至少选一个平台")
+        fm["上传平台"] = f"[{', '.join(plats)}]"
+        pairs = [f"{p}={k}" for p, k in (body.accounts or {}).items()
+                 if p in plats and re.fullmatch(r"[a-z0-9_-]{1,32}", k or "")]
+        if pairs:
+            fm["上传账号"] = ";".join(pairs)
+    r = _queue_ops(db, "factory_status", {"stage": stage, "slug": slug, "from": current, "status": body.status, "fm": fm})
     db.commit()
     return _ops_out(r)
 

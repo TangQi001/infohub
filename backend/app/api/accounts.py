@@ -1,0 +1,208 @@
+"""自媒体账号的接口（2026-10-05）。
+
+- 增删改查：名字、定位、内容类型、属性、参与自动发布、默认号。
+- 登录：扫码登录和检查登录都要在宿主机上开浏览器（social-auto-upload），这里只记一条 ops_request，
+  工作台助手去跑；扫码时它把虚拟屏的截图和进度写到 createhub/_status/logins/<平台>_<key>.{png,json}，
+  网页每几秒来取一次。检查的结果助手再回写到 /accounts/{id}/login-status。
+- 挑号：/accounts/route——稿件台「AI 推荐」和自动发布（watch.mjs 交给分发器之前）都走它。
+"""
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..config import settings
+from ..db import get_db
+from ..models import SocialAccount
+from ..services import accounts as svc
+from ..services import runtime_settings
+from .workbench import _ops_out, _queue_ops
+
+router = APIRouter(prefix="/accounts")
+
+LOGINS = Path(settings.data_dir) / "createhub" / "_status" / "logins"
+
+
+def _account(db: Session, aid: int) -> SocialAccount:
+    a = db.get(SocialAccount, aid)
+    if a is None:
+        raise HTTPException(404, "没有这个账号")
+    return a
+
+
+@router.get("")
+def list_accounts(db: Session = Depends(get_db)) -> dict:
+    svc.ensure_seeded(db)
+    db.commit()
+    rows = db.execute(select(SocialAccount).order_by(SocialAccount.platform, SocialAccount.id)).scalars()
+    conf = runtime_settings.load(db)
+    return {
+        "platforms": [{"id": k, "label": v} for k, v in svc.PLATFORMS.items()],
+        "kinds": [{"id": k, "label": v} for k, v in svc.KINDS.items()],
+        "route_mode": str(conf.get("createhub_account_route") or "default"),
+        "accounts": [svc.account_out(a) for a in rows],
+    }
+
+
+class AccountIn(BaseModel):
+    platform: str | None = Field(default=None, max_length=20)
+    key: str | None = Field(default=None, max_length=32)
+    name: str | None = Field(default=None, max_length=80)
+    note: str | None = Field(default=None, max_length=4000)
+    kinds: list[str] | None = None
+    tags: list[list[str]] | None = None
+    auto: bool | None = None
+    is_default: bool | None = None
+
+
+def _apply(db: Session, a: SocialAccount, body: AccountIn) -> None:
+    if body.name is not None:
+        a.name = body.name.strip()[:80] or a.name
+    if body.note is not None:
+        a.note = body.note.strip()
+    if body.kinds is not None:
+        a.kinds = json.dumps([k for k in body.kinds if k in svc.KINDS], ensure_ascii=False)
+    if body.tags is not None:
+        clean = [[str(p[0]).strip()[:40], str(p[1]).strip()[:80] if len(p) > 1 else ""] for p in body.tags if p and str(p[0]).strip()]
+        a.tags = json.dumps(clean[:30], ensure_ascii=False)
+    if body.auto is not None:
+        a.auto = body.auto
+    if body.is_default:
+        # 一个平台只有一个默认号。
+        for other in db.execute(select(SocialAccount).where(SocialAccount.platform == a.platform)).scalars():
+            other.is_default = other.id == a.id
+    elif body.is_default is False:
+        a.is_default = False
+
+
+@router.post("", status_code=201)
+def create_account(body: AccountIn, db: Session = Depends(get_db)) -> dict:
+    if body.platform not in svc.PLATFORMS:
+        raise HTTPException(400, f"平台只能是：{'、'.join(svc.PLATFORMS)}")
+    key = (body.key or "").strip().lower()
+    if not key:
+        # 没给 key 就编一个：a1、a2……同一个平台里不重复。
+        used = {a.key for a in db.execute(select(SocialAccount).where(SocialAccount.platform == body.platform)).scalars()}
+        key = next(f"a{i}" for i in range(1, 1000) if f"a{i}" not in used)
+    if not svc.KEY_RE.fullmatch(key):
+        raise HTTPException(400, "账号标识只能用小写字母、数字、- 和 _（它会成为登录文件名的一部分）")
+    if db.execute(select(SocialAccount).where(SocialAccount.platform == body.platform, SocialAccount.key == key)).first():
+        raise HTTPException(409, "这个平台已经有同标识的账号了")
+    a = SocialAccount(platform=body.platform, key=key, name=(body.name or "").strip() or key)
+    db.add(a)
+    db.flush()
+    _apply(db, a, body)
+    db.commit()
+    return svc.account_out(a)
+
+
+@router.patch("/{aid}")
+def update_account(aid: int, body: AccountIn, db: Session = Depends(get_db)) -> dict:
+    a = _account(db, aid)
+    _apply(db, a, body)
+    db.commit()
+    return svc.account_out(a)
+
+
+@router.delete("/{aid}", status_code=204)
+def delete_account(aid: int, db: Session = Depends(get_db)) -> Response:
+    """只删这里的记录。服务器上的登录文件（cookie）留着，再建同标识的号就还是登录状态。"""
+    db.delete(_account(db, aid))
+    db.commit()
+    return Response(status_code=204)
+
+
+def _ref(a: SocialAccount) -> dict:
+    return {"id": a.id, "platform": a.platform, "key": a.key}
+
+
+@router.post("/{aid}/check", status_code=202)
+def check_account(aid: int, db: Session = Depends(get_db)) -> dict:
+    r = _queue_ops(db, "account_check", _ref(_account(db, aid)))
+    db.commit()
+    return _ops_out(r)
+
+
+@router.post("/{aid}/login", status_code=202)
+def start_login(aid: int, db: Session = Depends(get_db)) -> dict:
+    """开始扫码登录。助手在后台起浏览器，马上回话；进度看 GET /{aid}/login。"""
+    r = _queue_ops(db, "account_login", _ref(_account(db, aid)))
+    db.commit()
+    return _ops_out(r)
+
+
+@router.post("/{aid}/login/cancel", status_code=202)
+def cancel_login(aid: int, db: Session = Depends(get_db)) -> dict:
+    r = _queue_ops(db, "account_login_cancel", _ref(_account(db, aid)))
+    db.commit()
+    return _ops_out(r)
+
+
+def _login_file(a: SocialAccount, ext: str) -> Path:
+    return LOGINS / f"{a.platform}_{a.key}.{ext}"
+
+
+@router.get("/{aid}/login")
+def login_state(aid: int, db: Session = Depends(get_db)) -> dict:
+    a = _account(db, aid)
+    try:
+        state = json.loads(_login_file(a, "json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {"state": "idle"}
+    png = _login_file(a, "png")
+    state["image"] = png.is_file()
+    state["image_mtime"] = png.stat().st_mtime if png.is_file() else None
+    state["account"] = svc.account_out(a)
+    return state
+
+
+@router.get("/{aid}/login.png")
+def login_image(aid: int, db: Session = Depends(get_db)) -> FileResponse:
+    png = _login_file(_account(db, aid), "png")
+    if not png.is_file():
+        raise HTTPException(404, "还没有截图")
+    return FileResponse(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+
+
+class StatusIn(BaseModel):
+    ok: bool | None = None
+    detail: str = Field(default="", max_length=2000)
+
+
+@router.post("/{aid}/login-status")
+def set_login_status(aid: int, body: StatusIn, db: Session = Depends(get_db)) -> dict:
+    """宿主机助手检查完登录回写到这里。"""
+    a = _account(db, aid)
+    a.logged_in = body.ok
+    a.detail = body.detail
+    a.checked_at = datetime.now(timezone.utc)
+    db.commit()
+    return svc.account_out(a)
+
+
+class RouteIn(BaseModel):
+    title: str = Field(default="", max_length=600)
+    summary: str = Field(default="", max_length=6000)
+    kind: str = Field(default="", max_length=20)
+    platforms: list[str] = Field(min_length=1, max_length=10)
+    mode: str | None = Field(default=None, pattern="^(default|ai)$")
+
+
+@router.post("/route")
+def route_accounts(body: RouteIn, db: Session = Depends(get_db)) -> dict:
+    """这条视频在每个平台发哪个号。稿件台「AI 推荐」传 mode=ai；自动发布不传，按设置走。"""
+    svc.ensure_seeded(db)
+    db.commit()
+    plats = [p for p in body.platforms if p in svc.PLATFORMS]
+    conf = runtime_settings.load(db)
+    return {
+        "mode": body.mode or str(conf.get("createhub_account_route") or "default"),
+        "accounts": svc.route(db, conf, title=body.title, summary=body.summary, kind=body.kind, platforms=plats, mode=body.mode),
+    }

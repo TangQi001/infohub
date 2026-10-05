@@ -612,7 +612,152 @@ const STATUS_LABEL: Record<string, string> = {
   published: '已发布',
 }
 
+// 稿件的「类型」→ 挑号接口认的内容类型。
+const KIND_ID: Record<string, string> = { 教程: 'tutorial', 日报: 'daily', 资讯: 'material', 素材包: 'upload', 资料: 'file' }
+
+type PubAccount = Awaited<ReturnType<typeof api.publishAccounts>>['accounts'][number]
+
+/**
+ * 点「通过」时弹出来：这条片子发哪几个平台、每个平台发哪个号。
+ * 打开时按设置里的上传平台勾好、按「默认号 / 内容类型」规则先填一遍；「AI 推荐」让模型按各号的定位挑。
+ * 一条视频在一个平台上只发一个号（分发器按平台记发布结果）。
+ */
+function ApproveDialog({
+  item, busy, onCancel, onConfirm,
+}: {
+  item: FactoryItemFull
+  busy: boolean
+  onCancel: () => void
+  onConfirm: (target: { platforms: string[]; accounts: Record<string, string> }) => void
+}) {
+  const [platforms, setPlatforms] = useState<{ id: string; label: string }[]>([])
+  const [accounts, setAccounts] = useState<PubAccount[]>([])
+  const [on, setOn] = useState<Set<string>>(new Set())
+  const [pick, setPick] = useState<Record<string, string>>({})
+  const [reasons, setReasons] = useState<Record<string, string>>({})
+  const [loading, setLoading] = useState(true)
+  const [aiBusy, setAiBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const kind = KIND_ID[item.kind] ?? ''
+
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const [acc, fields] = await Promise.all([api.publishAccounts(), api.settings()])
+        if (!alive) return
+        setPlatforms(acc.platforms)
+        setAccounts(acc.accounts)
+        const byKey = new Map(fields.map((f) => [f.key, f.value]))
+        const wanted = acc.platforms.map((p) => p.id).filter((p) => byKey.get(`createhub_upload_${p}`) !== false)
+        // 教程片只发抖音和快手（2026-09-21 定的），和自动出片一致。
+        const initial = kind === 'tutorial' ? wanted.filter((p) => p === 'douyin' || p === 'kuaishou') : wanted
+        setOn(new Set(initial))
+        const r = await api.routeAccounts({ title: item.title, kind, platforms: acc.platforms.map((p) => p.id), mode: 'default' })
+        if (!alive) return
+        setPick(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])))
+      } catch (err) {
+        if (alive) setError(errText(err))
+      } finally {
+        if (alive) setLoading(false)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [item.title, kind])
+
+  const askAi = async () => {
+    setAiBusy(true)
+    setError(null)
+    try {
+      const r = await api.routeAccounts({ title: item.title, summary: item.text.slice(0, 3000), kind, platforms: [...on], mode: 'ai' })
+      setPick((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])) }))
+      setReasons(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.reason])))
+    } catch (err) {
+      setError(errText(err))
+    } finally {
+      setAiBusy(false)
+    }
+  }
+
+  const chosen = [...on]
+  return (
+    <div className="mt-3 space-y-2.5 rounded-lg border border-accent/40 bg-accent/5 p-3">
+      <p className="font-semibold">通过，发到这些地方：</p>
+      {loading ? (
+        <p className="text-ink-soft">读账号…</p>
+      ) : (
+        <div className="space-y-1.5">
+          {platforms.map((p) => {
+            const mine = accounts.filter((a) => a.platform === p.id)
+            const checked = on.has(p.id)
+            const cur = mine.find((a) => a.key === pick[p.id])
+            return (
+              <div key={p.id} className="flex flex-wrap items-center gap-2">
+                <label className="flex w-20 items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setOn((prev) => {
+                        const next = new Set(prev)
+                        if (next.has(p.id)) next.delete(p.id)
+                        else next.add(p.id)
+                        return next
+                      })
+                    }
+                  />
+                  {p.label}
+                </label>
+                <select
+                  disabled={!checked}
+                  value={pick[p.id] ?? 'main'}
+                  onChange={(e) => setPick((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                  className="min-w-[10rem] rounded-md border border-line bg-surface px-2 py-1 disabled:opacity-40"
+                >
+                  {!mine.some((a) => a.key === (pick[p.id] ?? 'main')) && <option value={pick[p.id] ?? 'main'}>{pick[p.id] ?? 'main'}</option>}
+                  {mine.map((a) => (
+                    <option key={a.id} value={a.key}>
+                      {a.name}
+                      {a.is_default ? '（默认）' : ''}
+                      {a.logged_in === false ? ' · 掉线了' : ''}
+                    </option>
+                  ))}
+                </select>
+                {checked && cur?.logged_in === false && <span className="text-accent">这个号掉线了，先去设置里扫码</span>}
+                {checked && reasons[p.id] && <span className="text-ink-soft">🤖 {reasons[p.id]}</span>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      {error && <p className="text-accent">{error}</p>}
+      <p className="text-[11px] leading-relaxed text-ink-soft">
+        一条视频在一个平台上只发一个号。账号在「设置中心 → 出片引擎与模型 → 自媒体账号」里加、扫码登录。
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button
+          disabled={busy || loading || chosen.length === 0}
+          onClick={() => onConfirm({ platforms: chosen, accounts: Object.fromEntries(chosen.map((p) => [p, pick[p] ?? 'main'])) })}
+          className={btnPrimary}
+        >
+          {busy ? '提交中…' : `通过，发 ${chosen.length} 个平台`}
+        </button>
+        <button disabled={aiBusy || loading || chosen.length === 0} onClick={() => void askAi()} className={btn}>
+          {aiBusy ? 'AI 在挑…' : '🤖 AI 推荐账号'}
+        </button>
+        <button onClick={onCancel} className={btn}>
+          取消
+        </button>
+      </div>
+    </div>
+  )
+}
+
 function FactoryPage() {
+  // 点「通过」先弹选平台、选账号，确认了才改状态。
+  const [approving, setApproving] = useState(false)
   const [board, setBoard] = useState<FactoryBoard | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [stage, setStage] = useState<string>('3-待确认')
@@ -737,7 +882,9 @@ function FactoryPage() {
                   <button
                     key={a}
                     disabled={!!ops.busy || !!full.pending_op}
-                    onClick={() => void ops.run(a, () => api.factorySetStatus(full.stage, full.slug, a))}
+                    onClick={() =>
+                      a === 'approved' ? setApproving(true) : void ops.run(a, () => api.factorySetStatus(full.stage, full.slug, a))
+                    }
                     className={a === 'approved' || a === 'done' ? btnPrimary : btn}
                   >
                     {ACTION_LABEL[a] || a}
@@ -749,6 +896,17 @@ function FactoryPage() {
                   </button>
                 )}
               </div>
+              {approving && full.actions.includes('approved') && (
+                <ApproveDialog
+                  item={full}
+                  busy={!!ops.busy}
+                  onCancel={() => setApproving(false)}
+                  onConfirm={(target) => {
+                    setApproving(false)
+                    void ops.run('approved', () => api.factorySetStatus(full.stage, full.slug, 'approved', target))
+                  }}
+                />
+              )}
               {full.failed_tail && (
                 <pre className="mt-3 max-h-48 overflow-auto rounded bg-surface-alt p-2 text-[11px] whitespace-pre-wrap">{full.failed_tail}</pre>
               )}

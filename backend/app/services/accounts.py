@@ -1,0 +1,154 @@
+"""自媒体账号（2026-10-05）：每个平台可以有好几个号，出片后按规则或让 AI 挑发到哪个号。
+
+账号本身（登录态 cookie）在宿主机的 social-auto-upload 里：cookies/<平台>_<key>.json，
+上传时 `sau <平台> upload-video --account <key>`。这里只记账号的名字、定位、属性和最近一次检查的登录状态；
+扫码登录、检查登录由宿主机的工作台助手（ops/ops_runner.py）去跑。
+
+**一条视频在一个平台上只发一个号**：分发器按平台记发布结果（it.publish[平台]），
+同一个平台发两个号要改分发器的整套记录，先不做。
+"""
+from __future__ import annotations
+
+import json
+import logging
+import re
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..models import SocialAccount
+from . import llm
+
+logger = logging.getLogger(__name__)
+
+# 分发器（tuoken tools/dispatcher.mjs）能发的就这四个；sau 还认视频号、微博等，但上传参数不一样，没接。
+PLATFORMS: dict[str, str] = {
+    "douyin": "抖音",
+    "xiaohongshu": "小红书",
+    "kuaishou": "快手",
+    "bilibili": "B 站",
+}
+# 内容类型 = CreateHub 任务的 kind。账号可以只收某几类（教程号只发教程片）。
+KINDS: dict[str, str] = {
+    "material": "素材视频",
+    "daily": "日报视频",
+    "tutorial": "教程视频",
+    "upload": "上传素材包",
+    "file": "文件做的",
+}
+KEY_RE = re.compile(r"[a-z0-9_-]{1,32}")
+
+
+def loads(text: str | None, default: Any) -> Any:
+    try:
+        v = json.loads(text or "")
+        return v if isinstance(v, type(default)) else default
+    except ValueError:
+        return default
+
+
+def account_out(a: SocialAccount) -> dict:
+    return {
+        "id": a.id,
+        "platform": a.platform,
+        "platform_label": PLATFORMS.get(a.platform, a.platform),
+        "key": a.key,
+        "name": a.name,
+        "note": a.note or "",
+        "kinds": loads(a.kinds, []),
+        "tags": loads(a.tags, []),
+        "auto": bool(a.auto),
+        "is_default": bool(a.is_default),
+        "logged_in": a.logged_in,
+        "checked_at": a.checked_at.isoformat() if a.checked_at else None,
+        "detail": a.detail or "",
+        "created_at": a.created_at.isoformat() if a.created_at else None,
+    }
+
+
+def ensure_seeded(db: Session) -> None:
+    """表是空的时候，按服务器上已有的四个 cookie（<平台>_main.json）建四个「主账号」。
+
+    一直以来分发器都用 main 发；先把它们摆出来，老的行为在网页上看得见，而不是藏在后面。
+    """
+    if db.execute(select(SocialAccount.id).limit(1)).first():
+        return
+    for plat in PLATFORMS:
+        db.add(SocialAccount(platform=plat, key="main", name="主账号", is_default=True, auto=True))
+    db.flush()
+
+
+def route(
+    db: Session, conf: dict, *, title: str, summary: str = "", kind: str = "", platforms: list[str], mode: str | None = None
+) -> dict:
+    """一条视频在每个平台上发哪个号。
+
+    先按规则筛：参与自动发布的、内容类型对得上的（账号没选内容类型就是什么都收）。
+    筛完只剩一个就是它；还剩几个：mode=ai 让模型按账号定位挑，否则挑默认号。
+    一个都不剩就退回这个平台的默认号，再没有就是 main——和以前的行为一样。
+    返回 {平台: {id, key, name, reason}}。
+    """
+    mode = mode or str(conf.get("createhub_account_route") or "default")
+    accounts = list(db.execute(select(SocialAccount).order_by(SocialAccount.id)).scalars())
+    out: dict[str, dict] = {}
+    ask: dict[str, list[SocialAccount]] = {}
+    for plat in platforms:
+        mine = [a for a in accounts if a.platform == plat]
+        cands = [a for a in mine if a.auto and (not loads(a.kinds, []) or kind in loads(a.kinds, []))]
+        default = next((a for a in mine if a.is_default), None)
+        if len(cands) == 1:
+            a = cands[0]
+            out[plat] = {"id": a.id, "key": a.key, "name": a.name, "reason": "这个平台只有它对得上"}
+        elif cands and mode == "ai":
+            ask[plat] = cands
+        elif cands:
+            a = next((c for c in cands if c.is_default), cands[0])
+            out[plat] = {"id": a.id, "key": a.key, "name": a.name, "reason": "默认号" if a.is_default else "规则筛出的第一个"}
+        elif default:
+            out[plat] = {"id": default.id, "key": default.key, "name": default.name, "reason": "没有对得上的号，用默认号"}
+        else:
+            out[plat] = {"id": None, "key": "main", "name": "main", "reason": "这个平台还没建账号，用 main"}
+
+    if ask:
+        picked = _ai_pick(conf, title=title, summary=summary, kind=kind, ask=ask)
+        for plat, cands in ask.items():
+            key, reason = picked.get(plat, (None, ""))
+            a = next((c for c in cands if c.key == key), None)
+            if a is None:
+                a = next((c for c in cands if c.is_default), cands[0])
+                reason = reason or "AI 没给出能用的选择，用默认号"
+            out[plat] = {"id": a.id, "key": a.key, "name": a.name, "reason": reason or "AI 挑的"}
+    return out
+
+
+AI_SYSTEM = """你在给短视频挑发布账号。每个平台给了几个候选账号，各有定位和属性。
+按视频的内容挑最合适的那个号：内容方向、受众、风格对得上的优先；都差不多就挑定位最宽泛的。
+只输出 JSON：{"平台名": {"key": "账号 key", "reason": "一句话理由"}}"""
+
+
+def _ai_pick(conf: dict, *, title: str, summary: str, kind: str, ask: dict[str, list[SocialAccount]]) -> dict[str, tuple[str, str]]:
+    lines = [f"视频标题：{title}", f"内容类型：{KINDS.get(kind, kind or '未知')}"]
+    if summary:
+        lines.append(f"内容摘要：{summary[:1500]}")
+    for plat, cands in ask.items():
+        lines.append(f"\n## {plat}（{PLATFORMS.get(plat, plat)}）")
+        for a in cands:
+            tags = "，".join(f"{k}={v}" if v else k for k, v in loads(a.tags, []))
+            lines.append(f"- key={a.key} 名字={a.name} 定位={a.note or '（没写）'}{f' 属性：{tags}' if tags else ''}")
+    try:
+        # 用痛点打分那个模型：便宜、确认能通（默认 ai_model 在 nai 网关上没渠道，见 api/pipelines.py）。
+        raw = llm.chat(
+            [{"role": "system", "content": AI_SYSTEM}, {"role": "user", "content": "\n".join(lines)}],
+            conf, model_key="pain_model", temperature=0.1, timeout=90.0,
+        )
+        data = llm.parse_json(raw)
+    except llm.LLMUnavailable as exc:
+        logger.warning("account routing by AI failed: %s", exc)
+        return {}
+    out: dict[str, tuple[str, str]] = {}
+    if isinstance(data, dict):
+        for plat, v in data.items():
+            if isinstance(v, dict) and isinstance(v.get("key"), str):
+                out[plat] = (v["key"], str(v.get("reason") or "")[:200])
+    return out

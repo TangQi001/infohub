@@ -539,3 +539,30 @@ class ArchiveBlob(Base):
     stored_size: Mapped[int] = mapped_column(Integer)
     data: Mapped[bytes] = mapped_column(LargeBinary)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class SocialAccount(Base):
+    """一个自媒体账号（2026-10-05）。登录态在宿主机 social-auto-upload 的 cookies/<platform>_<key>.json，
+    这里记名字、定位（给 AI 挑号用）、属性和最近一次检查的结果。见 services/accounts.py。"""
+
+    __tablename__ = "social_accounts"
+    __table_args__ = (UniqueConstraint("platform", "key", name="uq_social_account"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    platform: Mapped[str] = mapped_column(String(20), index=True)
+    # 交给 sau 的 --account，也是 cookie 文件名的一部分：只许 [a-z0-9_-]。
+    key: Mapped[str] = mapped_column(String(32))
+    name: Mapped[str] = mapped_column(String(80), default="")
+    # 定位 / 内容方向：AI 挑号时读它。
+    note: Mapped[str] = mapped_column(Text, default="")
+    # JSON：这个号收哪些内容类型（CreateHub 任务的 kind）；空 = 都收。
+    kinds: Mapped[str] = mapped_column(Text, default="[]")
+    # JSON：自由的键值属性 [["受众","新手"],["风格","口语"]]。
+    tags: Mapped[str] = mapped_column(Text, default="[]")
+    # 参与自动发布：关掉的号只在稿件台手动选。
+    auto: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    is_default: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
+    logged_in: Mapped[bool | None] = mapped_column(Boolean, default=None)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    detail: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

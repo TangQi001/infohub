@@ -26,6 +26,7 @@ import os
 import re
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -83,9 +84,9 @@ def api(path: str, *, method: str = "GET", body: dict | None = None, base: str =
         return json.loads(res.read().decode() or "{}")
 
 
-def run(cmd: list[str], *, timeout: int, env: dict | None = None) -> tuple[bool, str]:
+def run(cmd: list[str], *, timeout: int, env: dict | None = None, cwd: Path | None = None) -> tuple[bool, str]:
     try:
-        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env)
+        p = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=env, cwd=cwd)
     except subprocess.TimeoutExpired:
         return False, f"超过 {timeout // 60} 分钟没跑完，已中止"
     except OSError as exc:
@@ -261,6 +262,15 @@ def factory_status(p: dict) -> tuple[bool, str]:
         head = re.sub(r"^status:.*$", f"status: {want}", head, count=1, flags=re.M)
     else:
         head = head.rstrip() + f"\nstatus: {want}"
+    # 「通过」时一起写的发布目标：上传平台、上传账号（watch.mjs 交给分发器时读）。只认这两个键。
+    for key, val in (p.get("fm") or {}).items():
+        if key not in ("上传平台", "上传账号") or "\n" in str(val):
+            continue
+        line = f"{key}: {val}"
+        if re.search(rf"^{key}:.*$", head, re.M):
+            head = re.sub(rf"^{key}:.*$", lambda _m: line, head, count=1, flags=re.M)
+        else:
+            head = head.rstrip() + f"\n{line}"
     _keep_history(d, text)
     (d / "index.md").write_text(head + sep + rest, encoding="utf-8")
     return True, f"{p['stage']}/{p['slug']}：{now} → {want}"
@@ -385,6 +395,152 @@ def unit_set(p: dict) -> tuple[bool, str]:
     return True, f"{name} 已{'打开' if on else '关掉'}（现在 {state}）"
 
 
+# ------------------------------------------------------------------ 自媒体账号：检查登录、扫码登录
+# 和分发器（tuoken tools/dispatcher.mjs）用的是同一份 social-auto-upload、同一种调用方式，
+# 所以这里检查出来「登录有效」，分发器发的时候也认。cookie 在 <sau>/cookies/<平台>_<账号>.json。
+SAU = Path(os.environ.get("TUOKEN_SAU", str(Path.home() / "tools/social-auto-upload")))
+LOGINS = STATUS / "logins"
+ACCOUNT_KEY = re.compile(r"[a-z0-9_-]{1,32}")
+ACCOUNT_PLATFORMS = {"douyin", "xiaohongshu", "kuaishou", "bilibili"}
+LOGIN_TIMEOUT = 200          # 秒：平台的二维码一般 2–3 分钟过期
+LOGIN_SHOT_EVERY = 3         # 秒：多久截一次虚拟屏
+_logins: dict[str, dict] = {}  # "<平台>_<key>" → {"proc", "cancel"}
+
+
+def _account_ref(p: dict) -> tuple[str, str, int]:
+    plat, key, aid = str(p.get("platform") or ""), str(p.get("key") or ""), int(p.get("id") or 0)
+    if plat not in ACCOUNT_PLATFORMS or not ACCOUNT_KEY.fullmatch(key) or aid <= 0:
+        raise ValueError(f"账号参数不对：{plat}/{key}")
+    return plat, key, aid
+
+
+def _check_login(plat: str, key: str) -> tuple[bool | None, str]:
+    ok, out = run(
+        ["xvfb-run", "-a", "-s", "-screen 0 1440x2560x24", "uv", "run", "sau", plat, "check", "--account", key],
+        timeout=240, cwd=SAU, env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"),
+    )
+    text = out.strip()[-600:]
+    if not ok and "超过" in out and "分钟没跑完" in out:
+        return None, "检查超时，没查出结果"
+    good = ok and re.search(r"valid|有效", out) and not re.search(r"invalid|无效|失效|过期|expired", out, re.I)
+    return bool(good), text.splitlines()[-1] if text else ""
+
+
+def account_check(p: dict) -> tuple[bool, str]:
+    plat, key, aid = _account_ref(p)
+    good, detail = _check_login(plat, key)
+    api(f"/accounts/{aid}/login-status", method="POST", body={"ok": good, "detail": detail[:2000]})
+    return True, f"{plat}/{key}：{'登录有效' if good else '没查到有效登录' if good is False else '没查出来'}（{detail[:120]}）"
+
+
+def _login_state(name: str, **fields: object) -> None:
+    LOGINS.mkdir(parents=True, exist_ok=True)
+    path = LOGINS / f"{name}.json"
+    try:
+        cur = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        cur = {}
+    cur.update(fields, updated_at=datetime.now().astimezone().isoformat())
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(cur, ensure_ascii=False), encoding="utf-8")
+    tmp.replace(path)
+
+
+def _free_display() -> int:
+    for n in range(120, 160):
+        if not Path(f"/tmp/.X11-unix/X{n}").exists() and not Path(f"/tmp/.X{n}-lock").exists():
+            return n
+    raise RuntimeError("找不到空闲的虚拟屏号")
+
+
+def _login_worker(plat: str, key: str, aid: int) -> None:
+    """在一块虚拟屏上开有界面的浏览器跑 sau 登录，定时截屏给网页看；人扫完码 sau 自己存 cookie、退出。"""
+    name = f"{plat}_{key}"
+    slot = _logins[name]
+    xvfb = proc = None
+    log_path = LOGINS / f"{name}.log"
+    try:
+        disp = _free_display()
+        xvfb = subprocess.Popen(["Xvfb", f":{disp}", "-screen", "0", "1280x1600x24", "-nolisten", "tcp"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(2)
+        env = dict(os.environ, DISPLAY=f":{disp}", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+        log_fh = log_path.open("w", encoding="utf-8")
+        proc = subprocess.Popen(["uv", "run", "sau", plat, "login", "--account", key, "--headed"],
+                                cwd=SAU, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        slot["proc"] = proc
+        _login_state(name, state="waiting", message="登录页打开中，二维码出来后用手机 App 扫")
+        png = LOGINS / f"{name}.png"
+        started = time.monotonic()
+        while proc.poll() is None:
+            if slot.get("cancel"):
+                proc.terminate()
+                break
+            if time.monotonic() - started > LOGIN_TIMEOUT:
+                proc.terminate()
+                slot["timeout"] = True
+                break
+            tmp = LOGINS / f".{name}.shot.png"
+            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "x11grab",
+                                "-video_size", "1280x1600", "-i", f":{disp}", "-frames:v", "1", str(tmp)],
+                               capture_output=True, timeout=20)
+            if r.returncode == 0 and tmp.exists():
+                tmp.replace(png)
+                _login_state(name, state="waiting", message="用手机 App 扫屏幕上的二维码（截图每几秒刷新一次）")
+            time.sleep(LOGIN_SHOT_EVERY)
+        try:
+            proc.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        log_fh.close()
+        tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:]
+        if slot.get("cancel"):
+            _login_state(name, state="cancelled", message="已取消")
+        elif slot.get("timeout"):
+            _login_state(name, state="failed", message="等了三分多钟没扫，二维码多半已经过期，点重试")
+        else:
+            _login_state(name, state="checking", message="扫完了，正在检查登录…")
+            good, detail = _check_login(plat, key)
+            api(f"/accounts/{aid}/login-status", method="POST", body={"ok": good, "detail": detail[:2000]})
+            if good:
+                _login_state(name, state="done", message="登录成功")
+            else:
+                _login_state(name, state="failed", message=f"扫码流程结束了，但没查到有效登录：{(detail or ' '.join(tail))[:200]}")
+        log(f"account login {name}: {json.loads((LOGINS / f'{name}.json').read_text(encoding='utf-8')).get('state')}")
+    except Exception as exc:  # noqa: BLE001 -- 后台线程里的错必须写到状态文件，不然网页一直转圈
+        _login_state(name, state="failed", message=f"出错：{exc}")
+        log(f"account login {name} crashed: {exc}")
+    finally:
+        if proc and proc.poll() is None:
+            proc.kill()
+        if xvfb:
+            xvfb.terminate()
+        _logins.pop(name, None)
+
+
+def account_login(p: dict) -> tuple[bool, str]:
+    """开始扫码登录：起一个后台线程就回话，不占着助手的队列（一次登录要等人好几分钟）。"""
+    plat, key, aid = _account_ref(p)
+    name = f"{plat}_{key}"
+    if name in _logins:
+        return True, "这个号的扫码登录已经在进行了"
+    _logins[name] = {}
+    # 上一次的截图不能留着：网页会把旧二维码当成新的给人扫。
+    (LOGINS / f"{name}.png").unlink(missing_ok=True)
+    _login_state(name, state="starting", message="正在打开登录页…", started_at=datetime.now().astimezone().isoformat())
+    threading.Thread(target=_login_worker, args=(plat, key, aid), daemon=True).start()
+    return True, f"{plat}/{key} 扫码登录已开始"
+
+
+def account_login_cancel(p: dict) -> tuple[bool, str]:
+    plat, key, _aid = _account_ref(p)
+    slot = _logins.get(f"{plat}_{key}")
+    if not slot:
+        return True, "没有正在进行的登录"
+    slot["cancel"] = True
+    return True, "已取消"
+
+
 ACTIONS = {
     "library_refresh": lambda p: library_refresh(),
     "web_tutorials": lambda p: web_tutorials(),
@@ -392,6 +548,9 @@ ACTIONS = {
     "beatreel_config": beatreel_config,
     "beatreel_models": beatreel_models,
     "unit_set": unit_set,
+    "account_check": account_check,
+    "account_login": account_login,
+    "account_login_cancel": account_login_cancel,
     "factory_status": factory_status,
     "factory_write": factory_write,
 }

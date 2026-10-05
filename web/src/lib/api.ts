@@ -625,11 +625,28 @@ export const api = {
     `${BASE}/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/video`,
   factoryFileUrl: (stage: string, slug: string, rel: string) =>
     `${BASE}/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/file?path=${encodeURIComponent(rel)}`,
-  factorySetStatus: (stage: string, slug: string, status: string) =>
+  /** 改稿件状态。「通过」时可以一起定发哪几个平台、每个平台发哪个号。 */
+  factorySetStatus: (
+    stage: string,
+    slug: string,
+    status: string,
+    target?: { platforms: string[]; accounts: Record<string, string> },
+  ) =>
     request<OpsRequest>(`/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/status`, {
       method: 'POST',
-      body: JSON.stringify({ status }),
+      body: JSON.stringify({ status, ...(target ?? {}) }),
     }),
+  /** 自媒体账号（只取稿件台选号要用的那点）。完整的管理在设置里。 */
+  publishAccounts: () =>
+    request<{
+      platforms: { id: string; label: string }[]
+      accounts: { id: number; platform: string; key: string; name: string; is_default: boolean; logged_in: boolean | null; note: string }[]
+    }>('/accounts'),
+  routeAccounts: (body: { title: string; summary?: string; kind?: string; platforms: string[]; mode?: 'default' | 'ai' }) =>
+    request<{ mode: string; accounts: Record<string, { id: number | null; key: string; name: string; reason: string }> }>(
+      '/accounts/route',
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   factorySetText: (stage: string, slug: string, text: string) =>
     request<OpsRequest>(`/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/text`, {
       method: 'PUT',

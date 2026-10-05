@@ -10,6 +10,7 @@ from .api.routes import backfill_folders, router
 from .api.workbench import router as workbench_router
 from .api.pipelines import router as pipelines_router
 from .api.archive import router as archive_router
+from .api.accounts import router as accounts_router
 from .config import settings
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
@@ -57,6 +58,7 @@ app.include_router(router, prefix="/api", dependencies=[Depends(require_token)])
 app.include_router(workbench_router, prefix="/api", dependencies=[Depends(require_token)])
 app.include_router(pipelines_router, prefix="/api", dependencies=[Depends(require_token)])
 app.include_router(archive_router, prefix="/api", dependencies=[Depends(require_token)])
+app.include_router(accounts_router, prefix="/api", dependencies=[Depends(require_token)])
 
 
 @app.get("/api/health")
