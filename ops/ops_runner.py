@@ -24,6 +24,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -472,6 +473,8 @@ def _login_worker(plat: str, key: str, aid: int) -> None:
         _login_state(name, state="waiting", message="登录页打开中，二维码出来后用手机 App 扫")
         png = LOGINS / f"{name}.png"
         started = time.monotonic()
+        started_wall = time.time()
+        seen_qr = False
         while proc.poll() is None:
             if slot.get("cancel"):
                 proc.terminate()
@@ -480,13 +483,26 @@ def _login_worker(plat: str, key: str, aid: int) -> None:
                 proc.terminate()
                 slot["timeout"] = True
                 break
-            tmp = LOGINS / f".{name}.shot.png"
-            r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "x11grab",
-                                "-video_size", "1280x1600", "-i", f":{disp}", "-frames:v", "1", str(tmp)],
-                               capture_output=True, timeout=20)
-            if r.returncode == 0 and tmp.exists():
+            # sau 自己会把二维码存成 cookies/<平台>_<key>_…login_qrcode_<时间>.png（登录结束就删）。
+            # 优先给网页看这张：干净、就是二维码本身。截屏只是兜底——抖音创作者中心的页面比虚拟屏宽，
+            # 二维码卡片在屏幕外，还会弹「打开 xdg-open」的提示挡着（2026-10-05 实测）。
+            qrs = [q for q in (SAU / "cookies").glob(f"{plat}_{key}_*qrcode*.png") if q.stat().st_mtime >= started_wall - 2]
+            if qrs:
+                newest = max(qrs, key=lambda q: q.stat().st_mtime)
+                tmp = LOGINS / f".{name}.qr.png"
+                shutil.copyfile(newest, tmp)
                 tmp.replace(png)
-                _login_state(name, state="waiting", message="用手机 App 扫屏幕上的二维码（截图每几秒刷新一次）")
+                if not seen_qr:
+                    seen_qr = True
+                    _login_state(name, state="waiting", message="用手机 App 扫这个二维码，大约两分钟内有效")
+            elif not seen_qr:
+                tmp = LOGINS / f".{name}.shot.png"
+                r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "x11grab",
+                                    "-video_size", "1280x1600", "-i", f":{disp}", "-frames:v", "1", str(tmp)],
+                                   capture_output=True, timeout=20)
+                if r.returncode == 0 and tmp.exists():
+                    tmp.replace(png)
+                    _login_state(name, state="waiting", message="登录页打开中，二维码出来后会显示在这里")
             time.sleep(LOGIN_SHOT_EVERY)
         try:
             proc.wait(timeout=20)
@@ -522,6 +538,13 @@ def account_login(p: dict) -> tuple[bool, str]:
     """开始扫码登录：起一个后台线程就回话，不占着助手的队列（一次登录要等人好几分钟）。"""
     plat, key, aid = _account_ref(p)
     name = f"{plat}_{key}"
+    if plat == "bilibili":
+        # sau 的 B 站登录走 biliup 的交互式终端菜单（没有终端就直接拒绝），后台跑不了。
+        msg = (f"B 站扫码要在服务器终端里做一次：ssh owner-server，然后 "
+               f"cd ~/tools/social-auto-upload && uv run sau bilibili login --account {key}，"
+               "选扫码登录、用 B 站 App 扫；做完回来点「检查登录」。")
+        _login_state(name, state="failed", message=msg, started_at=datetime.now().astimezone().isoformat())
+        return True, msg
     if name in _logins:
         return True, "这个号的扫码登录已经在进行了"
     _logins[name] = {}
