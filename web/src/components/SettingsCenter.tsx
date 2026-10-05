@@ -128,6 +128,7 @@ const MODULES: ModuleDef[] = [
         id: 'auto',
         label: '自动出片',
         keys: [
+          'createhub_line_material',
           'createhub_daily_auto',
           'createhub_autoselect_enabled',
           'createhub_autoselect_per_day',
