@@ -71,7 +71,15 @@ export interface AccountInput {
   is_default?: boolean
 }
 
-export type LoginStateName = 'idle' | 'starting' | 'waiting' | 'done' | 'failed' | 'cancelled'
+export type LoginStateName = 'idle' | 'starting' | 'waiting' | 'checking' | 'done' | 'failed' | 'cancelled'
+
+/** 对登录画面的一次操作；x、y 是画面上的比例（0–1）。 */
+export type LoginInput =
+  | { type: 'click'; x: number; y: number }
+  | { type: 'type'; text: string }
+  | { type: 'key'; key: 'Enter' | 'Backspace' | 'Tab' | 'Escape' }
+  | { type: 'scroll'; dx?: number; dy?: number }
+  | { type: 'reload' }
 
 export interface LoginState {
   state: LoginStateName
@@ -82,6 +90,8 @@ export interface LoginState {
   image: boolean
   /** 截图的修改时间（秒），拼进图片地址里刷新缓存。 */
   image_mtime: number | null
+  /** 服务器上那个浏览器现在打开的页面。 */
+  page?: { url: string; title: string } | null
   account: Account
 }
 
@@ -120,6 +130,10 @@ export const accountsApi = {
   startLogin: (id: number) => request<OpsRequest>(`/accounts/${id}/login`, { method: 'POST' }),
 
   loginState: (id: number) => request<LoginState>(`/accounts/${id}/login`),
+
+  /** 点一下、输入、按键：照着做到服务器上那个登录页上。 */
+  loginInput: (id: number, input: LoginInput) =>
+    request<OpsRequest>(`/accounts/${id}/login/input`, { method: 'POST', body: JSON.stringify(input) }),
 
   cancelLogin: (id: number) => request<OpsRequest>(`/accounts/${id}/login/cancel`, { method: 'POST' }),
 

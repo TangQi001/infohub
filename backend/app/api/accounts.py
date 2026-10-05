@@ -138,6 +138,30 @@ def start_login(aid: int, db: Session = Depends(get_db)) -> dict:
     return _ops_out(r)
 
 
+class InputIn(BaseModel):
+    """网页上对登录画面的一次操作。x、y 是画面上的比例（0–1）。"""
+
+    type: str = Field(pattern="^(click|type|key|scroll|reload)$")
+    x: float | None = Field(default=None, ge=0, le=1)
+    y: float | None = Field(default=None, ge=0, le=1)
+    text: str | None = Field(default=None, max_length=64)
+    key: str | None = Field(default=None, pattern="^(Enter|Backspace|Tab|Escape|ArrowUp|ArrowDown|ArrowLeft|ArrowRight|Delete)$")
+    dx: int | None = Field(default=None, ge=-3000, le=3000)
+    dy: int | None = Field(default=None, ge=-3000, le=3000)
+
+
+@router.post("/{aid}/login/input", status_code=202)
+def login_input(aid: int, body: InputIn, db: Session = Depends(get_db)) -> dict:
+    """点一下、输验证码、按回车……照着做到服务器上那个登录页上。"""
+    a = _account(db, aid)
+    cmd = {k: v for k, v in body.model_dump().items() if v is not None}
+    # 带个时间戳：连点两下同一个位置是常事，不能被「同样的请求已经在排队」去重吞掉。
+    payload = {**_ref(a), "input": cmd, "t": datetime.now(timezone.utc).timestamp()}
+    r = _queue_ops(db, "account_login_input", payload)
+    db.commit()
+    return _ops_out(r)
+
+
 @router.post("/{aid}/login/cancel", status_code=202)
 def cancel_login(aid: int, db: Session = Depends(get_db)) -> dict:
     r = _queue_ops(db, "account_login_cancel", _ref(_account(db, aid)))
@@ -156,19 +180,33 @@ def login_state(aid: int, db: Session = Depends(get_db)) -> dict:
         state = json.loads(_login_file(a, "json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {"state": "idle"}
-    png = _login_file(a, "png")
-    state["image"] = png.is_file()
-    state["image_mtime"] = png.stat().st_mtime if png.is_file() else None
+    img = _login_image(a)
+    state["image"] = img is not None
+    state["image_mtime"] = img.stat().st_mtime if img else None
+    try:
+        state["page"] = json.loads(_login_file(a, "page.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state["page"] = None
     state["account"] = svc.account_out(a)
     return state
 
 
+def _login_image(a: SocialAccount) -> Path | None:
+    """登录画面：远程浏览器的实时画面（jpg）优先，老的二维码图（png）兜底。"""
+    for ext in ("jpg", "png"):
+        p = _login_file(a, ext)
+        if p.is_file():
+            return p
+    return None
+
+
 @router.get("/{aid}/login.png")
 def login_image(aid: int, db: Session = Depends(get_db)) -> FileResponse:
-    png = _login_file(_account(db, aid), "png")
-    if not png.is_file():
-        raise HTTPException(404, "还没有截图")
-    return FileResponse(png, media_type="image/png", headers={"Cache-Control": "no-store"})
+    img = _login_image(_account(db, aid))
+    if img is None:
+        raise HTTPException(404, "还没有画面")
+    media = "image/jpeg" if img.suffix == ".jpg" else "image/png"
+    return FileResponse(img, media_type=media, headers={"Cache-Control": "no-store"})
 
 
 class StatusIn(BaseModel):

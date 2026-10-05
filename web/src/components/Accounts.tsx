@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
 import { api, waitOps } from '../lib/api'
 import {
+  type LoginInput,
   ACCOUNT_KEY_RE,
   accountsApi,
   type Account,
@@ -18,8 +19,9 @@ import { Toggle } from './Settings'
  * 每个平台（抖音 / 小红书 / 快手 / B 站）可以有好几个号。这里管账号本身（名字、定位、收哪些内容、
  * 属性、参与不参与自动发布、默认号），在服务器上扫码登录 / 检查登录，以及自动发布时怎么挑号。
  *
- * 登录态（cookie）只在服务器上：扫码和检查都是记一条请求让宿主机助手开浏览器去做，
- * 扫码时助手把浏览器截图写出来，这里每 2.5 秒取一次。
+ * 登录态（cookie）只在服务器上：扫码和检查都是记一条请求让宿主机助手开浏览器去做。
+ * 登录时网页上看到的是服务器上那个浏览器的实时画面（约每秒一帧），点画面、在下面输入，
+ * 都会照着做到那个浏览器上——扫码后要短信验证、点「确认」的，在这里就能完成（2026-10-05）。
  */
 
 const ctrl =
@@ -157,7 +159,7 @@ export default function AccountsPage() {
 
   if (!data) {
     return (
-      <div className="mx-auto w-full max-w-3xl px-5 py-4 text-xs">
+      <div className="mx-auto w-full max-w-6xl px-5 py-4 text-xs">
         {loadErr ? (
           <div className="space-y-2">
             <p className="text-accent">账号列表没拿到：{loadErr}</p>
@@ -175,7 +177,7 @@ export default function AccountsPage() {
   const kindLabel = (id: string) => data.kinds.find((k) => k.id === id)?.label ?? id
 
   return (
-    <div className="mx-auto w-full max-w-3xl space-y-5 px-5 py-4 text-xs">
+    <div className="mx-auto w-full max-w-6xl space-y-5 px-5 py-4 text-xs">
       <div className="space-y-1 leading-relaxed">
         <p>
           每个平台可以登录好几个号。视频在稿件台点「通过」时可以选发哪个号；自动发布按下面的方式挑。
@@ -234,25 +236,14 @@ export default function AccountsPage() {
               {!list.some((a) => a.is_default) && list.length > 0 && (
                 <span className="text-amber-600">还没有默认号</span>
               )}
-              <button
-                disabled={adding}
-                onClick={() => setEditing({ platform: p.id, account: null })}
-                className={`${btn} ml-auto`}
-              >
-                ＋ 新增账号
-              </button>
             </div>
 
-            {list.length === 0 && !adding && (
-              <p className="rounded-md border border-dashed border-line px-3 py-2 text-ink-soft">
-                这个平台还没有号。自动发布会用服务器上的 main 登录文件。
-              </p>
-            )}
-
+            <div className="grid grid-cols-[repeat(auto-fill,minmax(15.5rem,1fr))] gap-3">
             {list.map((a) =>
               editing?.account?.id === a.id ? (
                 <AccountForm
                   key={a.id}
+                  wide
                   platform={p.id}
                   platformLabel={p.label}
                   account={a}
@@ -267,6 +258,7 @@ export default function AccountsPage() {
               ) : (
                 <AccountCard
                   key={a.id}
+                  platformLabel={p.label}
                   account={a}
                   kindLabel={kindLabel}
                   busy={busy[a.id] ?? null}
@@ -283,8 +275,19 @@ export default function AccountsPage() {
               ),
             )}
 
+            {!adding && (
+              <button
+                onClick={() => setEditing({ platform: p.id, account: null })}
+                className="flex min-h-[11rem] flex-col items-center justify-center gap-1 rounded-xl border-2 border-dashed border-line text-ink-soft transition-colors hover:border-accent/50 hover:text-accent"
+              >
+                <span className="text-2xl leading-none">＋</span>
+                <span>新增{p.label}账号</span>
+                {list.length === 0 && <span className="px-4 text-center text-[11px]">还没有号时，自动发布用服务器上的 main 登录文件</span>}
+              </button>
+            )}
             {adding && (
               <AccountForm
+                wide
                 platform={p.id}
                 platformLabel={p.label}
                 account={null}
@@ -297,6 +300,7 @@ export default function AccountsPage() {
                 }}
               />
             )}
+            </div>
           </section>
         )
       })}
@@ -341,8 +345,17 @@ function LoginBadge({ a }: { a: Account }) {
   )
 }
 
+const PLATFORM_ICON: Record<string, string> = { douyin: '🎵', xiaohongshu: '📕', kuaishou: '⚡', bilibili: '📺' }
+const PLATFORM_TINT: Record<string, string> = {
+  douyin: 'from-zinc-800 to-zinc-600',
+  xiaohongshu: 'from-rose-500 to-red-400',
+  kuaishou: 'from-orange-500 to-amber-400',
+  bilibili: 'from-sky-500 to-cyan-400',
+}
+
 function AccountCard({
   account: a,
+  platformLabel,
   kindLabel,
   busy,
   note,
@@ -353,6 +366,7 @@ function AccountCard({
   onDelete,
 }: {
   account: Account
+  platformLabel: string
   kindLabel: (id: string) => string
   busy: string | null
   note: Note | null
@@ -363,67 +377,87 @@ function AccountCard({
   onDelete: () => void
 }) {
   const dis = !!busy
+  const initial = [...(a.name || a.key)][0] ?? '?'
   return (
-    <div className="space-y-1.5 rounded-md border border-line bg-surface px-3 py-2.5">
-      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-        <span className="font-semibold text-ink">{a.name}</span>
-        <span className="font-mono text-[11px] text-ink-soft">{a.key}</span>
+    <div className="group flex flex-col overflow-hidden rounded-xl border border-line bg-surface shadow-sm transition-shadow hover:shadow-md">
+      {/* 顶上一条平台色：一眼看出是哪个平台的号 */}
+      <div className={`relative h-14 bg-gradient-to-r ${PLATFORM_TINT[a.platform] ?? 'from-slate-500 to-slate-400'}`}>
+        <span className="absolute top-2 left-3 text-[11px] font-medium text-white/90">
+          {PLATFORM_ICON[a.platform] ?? '📣'} {platformLabel}
+        </span>
         {a.is_default && (
-          <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-amber-700" title="自动发布在几个号都合适时用它">
+          <span
+            className="absolute top-2 right-2 rounded-full bg-white/90 px-2 py-0.5 text-[11px] text-amber-700"
+            title="自动发布在几个号都合适时用它"
+          >
             ⭐ 默认
           </span>
         )}
-        <LoginBadge a={a} />
-        {!a.auto && (
-          <span
-            className="rounded-full bg-surface-alt px-2 py-0.5 text-ink-soft"
-            title="自动发布不会挑它，只能在稿件台手动选"
-          >
-            不参与自动发布
-          </span>
-        )}
+        <span className="absolute -bottom-6 left-3 flex h-12 w-12 items-center justify-center rounded-full border-4 border-surface bg-surface-alt text-lg font-semibold text-ink">
+          {initial}
+        </span>
       </div>
 
-      <div className="flex flex-wrap items-center gap-1">
-        {a.kinds.length === 0 ? (
-          <span className="rounded-md bg-surface-alt px-1.5 py-0.5 text-ink-soft">什么内容都收</span>
-        ) : (
-          a.kinds.map((k) => (
-            <span key={k} className="rounded-md bg-surface-alt px-1.5 py-0.5 text-ink">
-              {kindLabel(k)}
+      <div className="flex flex-1 flex-col gap-2 px-3 pt-8 pb-3">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-semibold text-ink" title={a.name}>
+            {a.name}
+          </p>
+          <p className="font-mono text-[11px] text-ink-soft">{a.key}</p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <LoginBadge a={a} />
+          {!a.auto && (
+            <span className="rounded-full bg-surface-alt px-2 py-0.5 text-ink-soft" title="自动发布不会挑它，只能在稿件台手动选">
+              只手动发
             </span>
-          ))
-        )}
-        {a.tags.map(([k, v], i) => (
-          <span key={`${k}-${i}`} className="rounded-md border border-line px-1.5 py-0.5 text-ink-soft">
-            {v ? `${k}=${v}` : k}
-          </span>
-        ))}
-      </div>
+          )}
+        </div>
 
-      {a.note && <p className="line-clamp-2 leading-relaxed text-ink-soft" title={a.note}>{a.note}</p>}
+        <div className="flex flex-wrap gap-1">
+          {a.kinds.length === 0 ? (
+            <span className="rounded-md bg-surface-alt px-1.5 py-0.5 text-ink-soft">什么内容都收</span>
+          ) : (
+            a.kinds.map((k) => (
+              <span key={k} className="rounded-md bg-surface-alt px-1.5 py-0.5 text-ink">
+                {kindLabel(k)}
+              </span>
+            ))
+          )}
+          {a.tags.map(([k, v], i) => (
+            <span key={`${k}-${i}`} className="rounded-md border border-line px-1.5 py-0.5 text-ink-soft">
+              {v ? `${k}=${v}` : k}
+            </span>
+          ))}
+        </div>
 
-      <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-        <button disabled={dis} onClick={onLogin} className={primary}>
-          扫码登录
+        <p className="line-clamp-3 min-h-[2.5rem] flex-1 leading-relaxed text-ink-soft" title={a.note || undefined}>
+          {a.note || '还没写定位。写上之后，AI 挑号时会读它。'}
+        </p>
+
+        <button disabled={dis} onClick={onLogin} className={`${primary} w-full py-1.5`}>
+          {a.logged_in ? '重新扫码登录' : '扫码登录'}
         </button>
-        <button disabled={dis} onClick={onCheck} className={btn}>
-          {busy === 'check' ? '检查中…' : '检查登录'}
-        </button>
-        <button disabled={dis} onClick={onEdit} className={btn}>
-          编辑
-        </button>
-        {!a.is_default && (
-          <button disabled={dis} onClick={onDefault} className={btn}>
-            {busy === 'default' ? '设置中…' : '设为默认'}
+        <div className="flex items-center gap-1">
+          <button disabled={dis} onClick={onCheck} className={`${btn} flex-1`}>
+            {busy === 'check' ? '检查中…' : '检查'}
           </button>
-        )}
-        <button disabled={dis} onClick={onDelete} className={`${btn} ml-auto text-ink-soft hover:text-red-600`}>
-          {busy === 'delete' ? '删除中…' : '删除'}
-        </button>
-      </div>
+          <button disabled={dis} onClick={onEdit} className={`${btn} flex-1`}>
+            编辑
+          </button>
+          {!a.is_default && (
+            <button disabled={dis} onClick={onDefault} className={`${btn} flex-1`} title="设为这个平台的默认号">
+              {busy === 'default' ? '…' : '设默认'}
+            </button>
+          )}
+          <button disabled={dis} onClick={onDelete} className={`${btn} text-ink-soft hover:text-red-600`} title="删除">
+            {busy === 'delete' ? '…' : '删'}
+          </button>
+        </div>
 
-      {note && <p className={`whitespace-pre-wrap ${note.ok ? 'text-ink-soft' : 'text-accent'}`}>{note.text}</p>}
+        {note && <p className={`whitespace-pre-wrap ${note.ok ? 'text-ink-soft' : 'text-accent'}`}>{note.text}</p>}
+      </div>
     </div>
   )
 }
@@ -431,6 +465,7 @@ function AccountCard({
 // ------------------------------------------------------------ 新增 / 编辑 --
 
 function AccountForm({
+  wide,
   platform,
   platformLabel,
   account,
@@ -439,6 +474,8 @@ function AccountForm({
   onCancel,
   onSaved,
 }: {
+  /** 在卡片网格里占满一整行。 */
+  wide?: boolean
   platform: string
   platformLabel: string
   account: Account | null
@@ -529,7 +566,7 @@ function AccountForm({
   }
 
   return (
-    <div className="space-y-3 rounded-md border border-accent/50 bg-surface px-3 py-3">
+    <div className={`${wide ? 'col-span-full ' : ''}space-y-3 rounded-md border border-accent/50 bg-surface px-3 py-3`}>
       <p className="font-semibold">
         {creating ? `新增${platformLabel}账号` : `编辑「${account.name}」`}
         {!creating && <span className="ml-1.5 font-mono text-[11px] font-normal text-ink-soft">{account.key}</span>}
@@ -662,8 +699,8 @@ function AccountForm({
 
 // ------------------------------------------------------------ 扫码登录 --
 
-const ACTIVE = new Set(['starting', 'waiting'])
-const POLL_MS = 2500
+const ACTIVE = new Set(['starting', 'waiting', 'checking'])
+const POLL_MS = 1200
 
 function LoginModal({
   account,
@@ -763,6 +800,25 @@ function LoginModal({
     }
   }, [account.id, attempt])
 
+  // 对画面的操作：发出去不等结果（助手一秒内就照做，下一帧就能看到）。
+  const [typed, setTyped] = useState('')
+  const [pulse, setPulse] = useState<{ x: number; y: number; n: number } | null>(null)
+  const send = (input: LoginInput) => {
+    void accountsApi.loginInput(account.id, input).catch((e) => setErr(`操作没发出去：${errText(e)}`))
+  }
+  const clickFrame = (e: React.MouseEvent<HTMLImageElement>) => {
+    const r = e.currentTarget.getBoundingClientRect()
+    const x = (e.clientX - r.left) / r.width
+    const y = (e.clientY - r.top) / r.height
+    setPulse({ x, y, n: Date.now() })
+    send({ type: 'click', x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) })
+  }
+  const sendText = () => {
+    if (!typed) return
+    send({ type: 'type', text: typed })
+    setTyped('')
+  }
+
   const cancel = async () => {
     setCancelling(true)
     try {
@@ -802,8 +858,10 @@ function LoginModal({
   } else if (state === 'cancelled') {
     headline = `已取消${st?.message ? `：${st.message}` : ''}`
     tone = 'text-ink-soft'
+  } else if (state === 'checking') {
+    headline = '页面显示已经登录，正在检查…'
   } else if (state === 'waiting') {
-    headline = `用${plat} App 扫这个码`
+    headline = `用${plat} App 扫画面里的二维码；扫完要验证就在画面上操作`
   } else {
     headline = '正在打开登录页…'
   }
@@ -816,7 +874,7 @@ function LoginModal({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
       onMouseDown={(e) => e.target === e.currentTarget && close()}
     >
-      <div className="flex max-h-[94vh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-surface p-4 text-xs shadow-xl">
+      <div className="flex max-h-[96vh] w-full max-w-4xl flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-surface p-4 text-xs shadow-xl">
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold">
@@ -824,32 +882,79 @@ function LoginModal({
               <span className="ml-1.5 font-mono text-[11px] font-normal text-ink-soft">{account.key}</span>
             </h3>
             <p className={`mt-1 whitespace-pre-wrap leading-relaxed ${tone}`}>{headline}</p>
-            {!err && state === 'waiting' && st?.message && <p className="mt-0.5 text-ink-soft">{st.message}</p>}
+            {!err && state === 'waiting' && st?.page?.url && (
+              <p className="mt-0.5 truncate font-mono text-[11px] text-ink-soft" title={st.page.url}>
+                {st.page.title} · {st.page.url}
+              </p>
+            )}
           </div>
           <button onClick={close} className="text-base leading-none text-ink-soft hover:text-ink" aria-label="关闭">
             ×
           </button>
         </div>
 
-        <div className="mx-auto w-full max-w-[400px]">
+        <div className="relative w-full">
           {showImage ? (
-            <a href={imgUrl} target="_blank" rel="noreferrer" title="点开看大图">
+            <>
               <img
                 src={imgUrl}
-                alt={`${plat}登录页截图`}
-                className="aspect-[4/5] w-full rounded-md border border-line bg-white object-contain"
+                alt={`服务器上${plat}登录页的实时画面`}
+                onClick={state === 'waiting' ? clickFrame : undefined}
+                className={`aspect-[16/10] w-full rounded-md border border-line bg-white object-contain ${
+                  state === 'waiting' ? 'cursor-pointer' : ''
+                }`}
               />
-            </a>
+              {pulse && Date.now() - pulse.n < 1500 && (
+                <span
+                  key={pulse.n}
+                  className="pointer-events-none absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full bg-accent/60"
+                  style={{ left: `${pulse.x * 100}%`, top: `${pulse.y * 100}%` }}
+                />
+              )}
+            </>
           ) : (
-            <div className="flex aspect-[4/5] w-full items-center justify-center rounded-md border border-dashed border-line bg-surface-alt text-ink-soft">
-              {ended ? '没有截图' : '等服务器上的浏览器打开登录页，一般要十几秒…'}
+            <div className="flex aspect-[16/10] w-full items-center justify-center rounded-md border border-dashed border-line bg-surface-alt text-ink-soft">
+              {ended ? '没有画面' : '等服务器上的浏览器打开登录页，一般要十几秒…'}
             </div>
           )}
         </div>
 
+        {state === 'waiting' && showImage && (
+          <div className="space-y-2 rounded-md border border-line bg-surface-alt/40 p-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <input
+                value={typed}
+                onChange={(e) => setTyped(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && sendText()}
+                maxLength={64}
+                placeholder="要输入的内容：验证码、手机号……（先点一下画面里的输入框）"
+                className={`${ctrl} min-w-[16rem] flex-1`}
+              />
+              <button onClick={sendText} disabled={!typed} className={primary}>
+                输入
+              </button>
+              <button onClick={() => send({ type: 'key', key: 'Enter' })} className={btn}>
+                回车
+              </button>
+              <button onClick={() => send({ type: 'key', key: 'Backspace' })} className={btn}>
+                退格
+              </button>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-ink-soft">画面：</span>
+              <button onClick={() => send({ type: 'scroll', dy: -400 })} className={btn}>↑ 上</button>
+              <button onClick={() => send({ type: 'scroll', dy: 400 })} className={btn}>↓ 下</button>
+              <button onClick={() => send({ type: 'scroll', dx: -500 })} className={btn}>← 左</button>
+              <button onClick={() => send({ type: 'scroll', dx: 500 })} className={btn}>→ 右</button>
+              <button onClick={() => send({ type: 'reload' })} className={btn}>刷新页面</button>
+            </div>
+          </div>
+        )}
+
         <p className="leading-relaxed text-[11px] text-ink-soft">
-          这是服务器上那个浏览器的截图，几秒刷新一次。二维码大约 3 分钟就过期，过期了点「重试」。
-          {plat}有时扫完还要在手机上点一下「确认登录」。
+          画面是服务器上那个浏览器的实时截图（约每秒一张），在画面上点哪儿就点到哪儿。用手机 App 扫二维码；
+          扫完如果要短信验证码、要点「确认」，先点画面里的输入框或按钮，再在上面输入。也可以直接用画面里的手机号 + 验证码登录。
+          {plat}有时扫完还要在手机上点一下「确认登录」。没人操作的话 5 分钟后自动结束。
         </p>
 
         <div className="flex gap-2">

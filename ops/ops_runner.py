@@ -403,8 +403,9 @@ SAU = Path(os.environ.get("TUOKEN_SAU", str(Path.home() / "tools/social-auto-upl
 LOGINS = STATUS / "logins"
 ACCOUNT_KEY = re.compile(r"[a-z0-9_-]{1,32}")
 ACCOUNT_PLATFORMS = {"douyin", "xiaohongshu", "kuaishou", "bilibili"}
-LOGIN_TIMEOUT = 200          # 秒：平台的二维码一般 2–3 分钟过期
-LOGIN_SHOT_EVERY = 3         # 秒：多久截一次虚拟屏
+REMOTE_LOGIN = Path(__file__).resolve().parent / "remote_login.py"
+LOGIN_HARD_LIMIT = 16 * 60   # 秒：远程登录脚本自己 15 分钟收，这里再兜一层
+LOGIN_INPUT_TYPES = {"click", "type", "key", "scroll", "reload"}
 _logins: dict[str, dict] = {}  # "<平台>_<key>" → {"proc", "cancel"}
 
 
@@ -455,86 +456,98 @@ def _free_display() -> int:
 
 
 def _login_worker(plat: str, key: str, aid: int) -> None:
-    """在一块虚拟屏上开有界面的浏览器跑 sau 登录，定时截屏给网页看；人扫完码 sau 自己存 cookie、退出。"""
+    """在一块虚拟屏上跑 remote_login.py：浏览器画面一帧帧给网页看，网页上的点击、输入照着做到页面上。
+
+    2026-10-05 之前直接跑 `sau <平台> login`、只给网页看二维码：抖音扫码确认后还要一步身份验证，
+    网页那头的人看不见也点不了，sau 两分钟一到判超时。现在整个登录页都在网页上，要输验证码就输。
+    """
     name = f"{plat}_{key}"
     slot = _logins[name]
     xvfb = proc = None
     log_path = LOGINS / f"{name}.log"
+    log_fh = None
     try:
         disp = _free_display()
-        xvfb = subprocess.Popen(["Xvfb", f":{disp}", "-screen", "0", "1280x1600x24", "-nolisten", "tcp"],
+        xvfb = subprocess.Popen(["Xvfb", f":{disp}", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         time.sleep(2)
         env = dict(os.environ, DISPLAY=f":{disp}", PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
         log_fh = log_path.open("w", encoding="utf-8")
-        proc = subprocess.Popen(["uv", "run", "sau", plat, "login", "--account", key, "--headed"],
-                                cwd=SAU, env=env, stdout=log_fh, stderr=subprocess.STDOUT)
+        proc = subprocess.Popen(
+            [str(SAU / ".venv/bin/python"), str(REMOTE_LOGIN), "--platform", plat, "--account", key,
+             "--dir", str(LOGINS), "--name", name],
+            cwd=SAU, env=env, stdout=log_fh, stderr=subprocess.STDOUT,
+        )
         slot["proc"] = proc
-        _login_state(name, state="waiting", message="登录页打开中，二维码出来后用手机 App 扫")
-        png = LOGINS / f"{name}.png"
+        frame = LOGINS / f"{name}.jpg"
         started = time.monotonic()
-        started_wall = time.time()
-        seen_qr = False
+        shown = False
         while proc.poll() is None:
             if slot.get("cancel"):
+                (LOGINS / f"{name}.stop").touch()
+                try:
+                    proc.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    proc.terminate()
+                break
+            if time.monotonic() - started > LOGIN_HARD_LIMIT:
                 proc.terminate()
                 break
-            if time.monotonic() - started > LOGIN_TIMEOUT:
-                proc.terminate()
-                slot["timeout"] = True
-                break
-            # sau 自己会把二维码存成 cookies/<平台>_<key>_…login_qrcode_<时间>.png（登录结束就删）。
-            # 优先给网页看这张：干净、就是二维码本身。截屏只是兜底——抖音创作者中心的页面比虚拟屏宽，
-            # 二维码卡片在屏幕外，还会弹「打开 xdg-open」的提示挡着（2026-10-05 实测）。
-            qrs = [q for q in (SAU / "cookies").glob(f"{plat}_{key}_*qrcode*.png") if q.stat().st_mtime >= started_wall - 2]
-            if qrs:
-                newest = max(qrs, key=lambda q: q.stat().st_mtime)
-                tmp = LOGINS / f".{name}.qr.png"
-                shutil.copyfile(newest, tmp)
-                tmp.replace(png)
-                if not seen_qr:
-                    seen_qr = True
-                    _login_state(name, state="waiting", message="用手机 App 扫这个二维码，大约两分钟内有效")
-            elif not seen_qr:
-                tmp = LOGINS / f".{name}.shot.png"
-                r = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "x11grab",
-                                    "-video_size", "1280x1600", "-i", f":{disp}", "-frames:v", "1", str(tmp)],
-                                   capture_output=True, timeout=20)
-                if r.returncode == 0 and tmp.exists():
-                    tmp.replace(png)
-                    _login_state(name, state="waiting", message="登录页打开中，二维码出来后会显示在这里")
-            time.sleep(LOGIN_SHOT_EVERY)
+            if not shown and frame.exists():
+                shown = True
+                _login_state(name, state="waiting",
+                             message="下面就是服务器上那个浏览器的画面：用手机扫二维码；要输验证码、点按钮，就在画面上操作")
+            time.sleep(1)
         try:
-            proc.wait(timeout=20)
+            code = proc.wait(timeout=20)
         except subprocess.TimeoutExpired:
             proc.kill()
+            code = -1
         log_fh.close()
-        tail = log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-3:]
-        if slot.get("cancel"):
+        log_fh = None
+        tail = " ".join(log_path.read_text(encoding="utf-8", errors="replace").strip().splitlines()[-2:])
+        if slot.get("cancel") or code == 3:
             _login_state(name, state="cancelled", message="已取消")
-        elif slot.get("timeout"):
-            _login_state(name, state="failed", message="等了三分多钟没扫，二维码多半已经过期，点重试")
+        elif code == 2:
+            _login_state(name, state="failed", message="好几分钟没登录上（也没人操作），二维码多半过期了，点重试")
+        elif code != 0:
+            _login_state(name, state="failed", message=f"登录脚本出错了：{tail[:200]}")
         else:
-            _login_state(name, state="checking", message="扫完了，正在检查登录…")
+            _login_state(name, state="checking", message="页面显示已经登录，正在检查…")
             good, detail = _check_login(plat, key)
             api(f"/accounts/{aid}/login-status", method="POST", body={"ok": good, "detail": detail[:2000]})
             if good:
                 _login_state(name, state="done", message="登录成功")
             else:
-                _login_state(name, state="failed", message=f"扫码流程结束了，但没查到有效登录：{(detail or ' '.join(tail))[:200]}")
-        log(f"account login {name}: {json.loads((LOGINS / f'{name}.json').read_text(encoding='utf-8')).get('state')}")
+                _login_state(name, state="failed", message=f"页面像是登录了，但检查没通过：{detail[:200]}")
+        log(f"account login {name}: exit {code}, {json.loads((LOGINS / f'{name}.json').read_text(encoding='utf-8')).get('state')}")
     except Exception as exc:  # noqa: BLE001 -- 后台线程里的错必须写到状态文件，不然网页一直转圈
         _login_state(name, state="failed", message=f"出错：{exc}")
         log(f"account login {name} crashed: {exc}")
     finally:
+        if log_fh:
+            log_fh.close()
         if proc and proc.poll() is None:
             proc.kill()
         if xvfb:
             xvfb.terminate()
-        # 取消或超时时 sau 被我们杀掉，来不及删它存的临时二维码；替它删掉，cookies 目录里别越积越多。
-        for q in (SAU / "cookies").glob(f"{plat}_{key}_*qrcode*.png"):
-            q.unlink(missing_ok=True)
+        for ext in ("cmd", "stop"):
+            (LOGINS / f"{name}.{ext}").unlink(missing_ok=True)
         _logins.pop(name, None)
+
+
+def account_login_input(p: dict) -> tuple[bool, str]:
+    """网页上对登录画面的一次操作（点一下、输入、按键），追加给正在跑的 remote_login.py。"""
+    plat, key, _aid = _account_ref(p)
+    name = f"{plat}_{key}"
+    if name not in _logins:
+        return False, "这个号现在没有在登录"
+    cmd = p.get("input") or {}
+    if cmd.get("type") not in LOGIN_INPUT_TYPES:
+        return False, "不认识的操作"
+    with (LOGINS / f"{name}.cmd").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(cmd, ensure_ascii=False) + "\n")
+    return True, f"已发给浏览器：{cmd.get('type')}"
 
 
 def account_login(p: dict) -> tuple[bool, str]:
@@ -551,8 +564,9 @@ def account_login(p: dict) -> tuple[bool, str]:
     if name in _logins:
         return True, "这个号的扫码登录已经在进行了"
     _logins[name] = {}
-    # 上一次的截图不能留着：网页会把旧二维码当成新的给人扫。
-    (LOGINS / f"{name}.png").unlink(missing_ok=True)
+    # 上一次的画面不能留着：网页会把旧二维码当成新的给人扫。
+    for ext in ("png", "jpg", "page.json"):
+        (LOGINS / f"{name}.{ext}").unlink(missing_ok=True)
     _login_state(name, state="starting", message="正在打开登录页…", started_at=datetime.now().astimezone().isoformat())
     threading.Thread(target=_login_worker, args=(plat, key, aid), daemon=True).start()
     return True, f"{plat}/{key} 扫码登录已开始"
@@ -577,6 +591,7 @@ ACTIONS = {
     "account_check": account_check,
     "account_login": account_login,
     "account_login_cancel": account_login_cancel,
+    "account_login_input": account_login_input,
     "factory_status": factory_status,
     "factory_write": factory_write,
 }
@@ -618,7 +633,8 @@ def main() -> int:
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 log(f"result submit failed for #{job['id']}: {exc}")
             continue
-        time.sleep(POLL)
+        # 有人在网页上操作登录画面时一秒领一次活，不然点一下要等五秒才有反应。
+        time.sleep(1 if _logins else POLL)
 
 
 if __name__ == "__main__":

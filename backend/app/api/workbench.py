@@ -60,6 +60,7 @@ OPS_ACTIONS = {
     "account_check": "检查账号登录",
     "account_login": "扫码登录账号",
     "account_login_cancel": "取消扫码登录",
+    "account_login_input": "操作登录画面",
     "factory_status": "改稿件状态",
     "factory_write": "保存稿件正文",
 }
