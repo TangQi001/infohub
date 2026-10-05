@@ -531,6 +531,9 @@ def _login_worker(plat: str, key: str, aid: int) -> None:
             proc.kill()
         if xvfb:
             xvfb.terminate()
+        # 取消或超时时 sau 被我们杀掉，来不及删它存的临时二维码；替它删掉，cookies 目录里别越积越多。
+        for q in (SAU / "cookies").glob(f"{plat}_{key}_*qrcode*.png"):
+            q.unlink(missing_ok=True)
         _logins.pop(name, None)
 
 
