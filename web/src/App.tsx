@@ -623,7 +623,7 @@ export default function App() {
       ) : isPipeline ? (
         <PipelineMap />
       ) : selection.type === 'workbench' ? (
-        <Workbench page={selection.page} onQueued={() => void loadCreateTasks()} />
+        <Workbench page={selection.page} onQueued={() => void loadCreateTasks()} onPage={(page) => select({ type: 'workbench', page })} />
       ) : isCreateSettings ? (
         <SettingsCenter
           initialModule={selection.type === 'create-settings' ? selection.module : undefined}

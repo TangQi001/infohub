@@ -4,7 +4,7 @@ import FeedIcon from './FeedIcon'
 import { useContextMenu } from './ContextMenu'
 import { feedMenuItems, groupMenuItems } from '../lib/menus'
 import type { Mode, Theme } from '../lib/prefs'
-import type { WorkbenchPage } from './Workbench'
+import { DATA_PAGES, lastDataPage, type WorkbenchPage } from './Workbench'
 import type { VideoTab } from './CreateHub'
 
 export type Selection =
@@ -297,15 +297,18 @@ export default function Sidebar({
             )}
           </button>
           <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">工作台</p>
+          <button
+            className={rowClass(selection.type === 'workbench' && DATA_PAGES.has(selection.page))}
+            onClick={() => onSelect({ type: 'workbench', page: lastDataPage() })}
+            title="做视频用的料都在这里：文件、素材库、文章存档、上传素材包，进去后顶上切换"
+          >
+            <span>📚</span>
+            <span className="flex-1">资料</span>
+          </button>
           {(
             [
-              ['files', '📁', '文件', '像网盘一样翻产线的所有素材和稿件：教程、日报、资料、旧素材；挑一个做成视频'],
               ['pipelines', '🧪', '视频管线', '指向一个文件夹，每天按顺序把里面的东西做成视频；可以用一句话让 AI 配'],
-              ['archive', '🗄️', '文章存档', '每天抓的文章和网上搜来的教程，压缩存进数据库；条目被清理后正文还在'],
-              ['uploads', '📥', '上传素材', '把自己的图文素材传上来做成视频'],
-              ['library', '📚', '素材库', '教程素材：蓝皮书、社区案例、网络教程，可预览、可排片、可现在就搜一轮'],
               ['factory', '🗂️', '稿件台', '内容工厂五个阶段：出片、看片、通过都在这里点'],
-              ['engine', '🛠️', '出片引擎', '老引擎和 beatreel 二选一，选模板'],
             ] as const
           ).map(([page, icon, label, hint]) => (
             <button
@@ -330,10 +333,10 @@ export default function Sidebar({
           <button
             className={rowClass(selection.type === 'create-settings' && selection.module === 'models')}
             onClick={() => onSelect({ type: 'create-settings', module: 'models' })}
-            title="出片引擎二选一，再给每个引擎配写稿、生图、配音用的模型"
+            title="出片引擎二选一、选模板，再给每个引擎配写稿、生图、配音用的模型"
           >
-            <span>🧠</span>
-            <span className="flex-1">模型设置</span>
+            <span>🛠️</span>
+            <span className="flex-1">出片引擎与模型</span>
           </button>
           <button
             className={rowClass(same(selection, { type: 'pipeline' }))}

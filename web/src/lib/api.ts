@@ -931,5 +931,5 @@ export async function waitOps(req: OpsRequest, timeoutMs = 120_000): Promise<Ops
       /* 下一轮再看 */
     }
   }
-  throw new Error('服务器上的工作台助手一直没回话：看「出片引擎」页最下面的助手记录，或者服务器上的 logs/ops.log')
+  throw new Error('服务器上的工作台助手一直没回话：看「设置中心 → 出片引擎与模型」最下面的助手记录，或者服务器上的 logs/ops.log')
 }

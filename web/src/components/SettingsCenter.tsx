@@ -7,6 +7,7 @@ import { FieldControl, Row, Section, Toggle } from './Settings'
 import FeedIcon from './FeedIcon'
 import XhsLogin from './XhsLogin'
 import BeatreelModels from './BeatreelModels'
+import { EnginePage } from './Workbench'
 import { HOME_CARDS } from './Home'
 import { SIDEBAR_MODULES } from './Sidebar'
 
@@ -18,7 +19,7 @@ import { SIDEBAR_MODULES } from './Sidebar'
  * 所有服务端设置共用一份草稿，顶上一个保存按钮把改过的键一次存掉。
  */
 
-type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel'
+type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine'
 
 interface TabDef {
   id: string
@@ -80,13 +81,16 @@ const MODULES: ModuleDef[] = [
   },
   {
     id: 'models',
-    icon: '🧠',
-    label: '模型设置',
-    desc: '先选出片引擎，再给每个引擎配它写稿、生图、配音用的模型。保存后从下一条任务开始生效。',
+    icon: '🛠️',
+    label: '出片引擎与模型',
+    desc: '先选出片引擎和模板，再给每个引擎配它写稿、生图、配音用的模型。保存后从下一条任务开始生效。',
     tabs: [
       {
         id: 'engine',
         label: '出片引擎',
+        // 整页就是原来工作台的「出片引擎」页（选引擎、选模板、beatreel 状态、助手记录），
+        // keys 只是认领这三个键，免得它们掉进「其他」。
+        render: 'engine',
         keys: ['createhub_engine', 'createhub_beatreel_template', 'createhub_beatreel_aspect'],
         hint: '新闻片、日报片、教程片用哪个引擎出；工作台上传的素材包不看这个，一律走 beatreel。选好引擎再到它那一页配模型。',
       },
@@ -392,6 +396,12 @@ export default function SettingsCenter({
                     fields.some((f) => f.key === 'xhs_mcp_url' && String(f.value ?? '').trim()) && <XhsLogin />}
                 </Section>
               )}
+            </div>
+          )}
+
+          {render === 'engine' && (
+            <div className="flex min-h-full">
+              <EnginePage />
             </div>
           )}
 

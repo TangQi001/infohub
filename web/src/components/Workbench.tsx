@@ -104,7 +104,7 @@ function useOps(onDone?: () => void) {
         }
         if (n > 400) {
           setBusy(null)
-          setMsg({ ok: false, text: '等了很久还没做完：看「出片引擎」页最下面的助手记录，或者服务器上的 logs/ops.log' })
+          setMsg({ ok: false, text: '等了很久还没做完：看「设置中心 → 出片引擎与模型」最下面的助手记录，或者服务器上的 logs/ops.log' })
           return
         }
         timer.current = window.setTimeout(() => void poll(n + 1), n < 10 ? 1500 : 4000)
@@ -451,7 +451,7 @@ function LibraryPage({ onQueued }: { onQueued: () => void }) {
     setQmsg(null)
     try {
       const r = await api.enqueueCreate({ tutorial_key: key })
-      setQmsg({ ok: true, text: r.created ? '已排进视频队列（按「出片引擎」页选的引擎出片）' : '这一条已经在队列里了' })
+      setQmsg({ ok: true, text: r.created ? '已排进视频队列（按设置里选的出片引擎出片）' : '这一条已经在队列里了' })
       onQueued()
       void load()
     } catch (err) {
@@ -786,7 +786,7 @@ function FactoryPage() {
 }
 
 // ============================================================== 出片引擎
-function EnginePage() {
+export function EnginePage() {
   const [info, setInfo] = useState<EngineInfo | null>(null)
   const [log, setLog] = useState<OpsRequest[]>([])
   const [error, setError] = useState<string | null>(null)
@@ -1790,12 +1790,86 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
   )
 }
 
-export default function Workbench({ page, onQueued }: { page: WorkbenchPage; onQueued: () => void }) {
-  if (page === 'files') return <FilesPage onQueued={onQueued} />
+// ============================================================== 资料
+// 文件、素材库、文章存档、上传素材包都是「拿来做视频的料」，侧栏只放一个「资料」入口，
+// 进来以后顶上横向切换（2026-10-05 用户要求：工作台不要一长串平铺）。
+
+export const DATA_TABS: { page: WorkbenchPage; label: string; hint: string }[] = [
+  { page: 'files', label: '📁 文件', hint: '像网盘一样翻所有素材和稿件，分组、上传、选中做成视频' },
+  { page: 'library', label: '📚 素材库', hint: '教程素材：蓝皮书、社区案例、网络教程，可预览、可排片' },
+  { page: 'archive', label: '🗄️ 文章存档', hint: '每天抓的文章和网上搜来的教程，压缩存在数据库里' },
+  { page: 'uploads', label: '📥 上传素材包', hint: '自己的图文素材打成一包，写一句要求做成视频' },
+]
+export const DATA_PAGES = new Set<WorkbenchPage>(DATA_TABS.map((t) => t.page))
+const LAST_DATA_TAB = 'infohub.data.tab'
+
+/** 侧栏「资料」点进来落在哪一页：上次看的那页，没有就是「文件」。 */
+export function lastDataPage(): WorkbenchPage {
+  try {
+    const v = window.localStorage.getItem(LAST_DATA_TAB) as WorkbenchPage | null
+    if (v && DATA_PAGES.has(v)) return v
+  } catch {
+    /* 记不住就从文件开始 */
+  }
+  return 'files'
+}
+
+function DataTabs({ page, onPage, children }: { page: WorkbenchPage; onPage: (p: WorkbenchPage) => void; children: ReactNode }) {
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(LAST_DATA_TAB, page)
+    } catch {
+      /* 无所谓 */
+    }
+  }, [page])
+  return (
+    <section className="flex min-w-[24rem] flex-1 flex-col overflow-hidden">
+      <header className="flex items-end gap-4 border-b border-line bg-surface px-5 pt-2.5">
+        <h2 className="pb-2 text-sm font-semibold">📚 资料</h2>
+        <nav className="flex gap-1 overflow-x-auto">
+          {DATA_TABS.map((t) => (
+            <button
+              key={t.page}
+              onClick={() => onPage(t.page)}
+              title={t.hint}
+              className={`-mb-px shrink-0 border-b-2 px-3 pb-2 text-sm transition-colors ${
+                t.page === page ? 'border-accent font-medium text-ink' : 'border-transparent text-ink-soft hover:text-ink'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </nav>
+      </header>
+      <div className="flex min-h-0 flex-1">{children}</div>
+    </section>
+  )
+}
+
+export default function Workbench({
+  page, onQueued, onPage,
+}: {
+  page: WorkbenchPage
+  onQueued: () => void
+  onPage: (p: WorkbenchPage) => void
+}) {
+  if (DATA_PAGES.has(page)) {
+    return (
+      <DataTabs page={page} onPage={onPage}>
+        {page === 'files' ? (
+          <FilesPage onQueued={onQueued} />
+        ) : page === 'library' ? (
+          <LibraryPage onQueued={onQueued} />
+        ) : page === 'archive' ? (
+          <ArchivePage />
+        ) : (
+          <UploadsPage onQueued={onQueued} />
+        )}
+      </DataTabs>
+    )
+  }
   if (page === 'pipelines') return <PipelinesPage onQueued={onQueued} />
-  if (page === 'archive') return <ArchivePage />
-  if (page === 'uploads') return <UploadsPage onQueued={onQueued} />
-  if (page === 'library') return <LibraryPage onQueued={onQueued} />
   if (page === 'factory') return <FactoryPage />
+  // 「出片引擎」2026-10-05 搬进了设置中心；老链接点进来还能看到同一页。
   return <EnginePage />
 }
