@@ -305,9 +305,17 @@ export default function Sidebar({
             <span>📚</span>
             <span className="flex-1">资料</span>
           </button>
+          {/* 视频管线就是产线流程图（2026-10-05）：自动出片全在流程图上用节点搭，不再有单独的管线页。 */}
+          <button
+            className={rowClass(selection.type === 'pipeline' || same(selection, { type: 'workbench', page: 'pipelines' }))}
+            onClick={() => onSelect({ type: 'pipeline' })}
+            title="视频管线就在产线流程图上：触发 → 素材 → 挑选 → 出片 → 确认 → 发布，一个个节点搭出来"
+          >
+            <span>🧭</span>
+            <span className="flex-1">视频管线</span>
+          </button>
           {(
             [
-              ['pipelines', '🧪', '视频管线', '指向一个文件夹，每天按顺序把里面的东西做成视频；可以用一句话让 AI 配'],
               ['factory', '🗂️', '稿件台', '内容工厂五个阶段：出片、看片、通过都在这里点'],
             ] as const
           ).map(([page, icon, label, hint]) => (
@@ -337,14 +345,6 @@ export default function Sidebar({
           >
             <span>🛠️</span>
             <span className="flex-1">出片引擎与模型</span>
-          </button>
-          <button
-            className={rowClass(same(selection, { type: 'pipeline' }))}
-            onClick={() => onSelect({ type: 'pipeline' })}
-            title="一张图看完整条产线：每一步做什么、开关在哪、用的哪个模型"
-          >
-            <span>🧭</span>
-            <span className="flex-1">产线流程图</span>
           </button>
           <button
             className={rowClass(same(selection, { type: 'system' }))}

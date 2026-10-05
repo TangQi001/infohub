@@ -444,6 +444,33 @@ def job_options(conf: dict, kind: CreateTaskKind | None = None) -> dict:
     }
 
 
+# 管线任务的快照里认的键（docs/flows.md）。别的键不往 runner 那边传，免得一行坏数据带进奇怪的开关。
+TASK_OPTION_KEYS = (
+    "screenshots", "auto_upload", "upload_platforms", "engine", "beatreel_template", "beatreel_aspect",
+    "brief", "accounts", "pipeline_id",
+)
+
+
+def options_for_task(conf: dict, task: CreateTask) -> dict:
+    """认领时交给 runner 的 options：全局 job_options，任务自己有快照（视频管线排的）就盖在上面。
+
+    快照里没写的键（管线的出片引擎选「跟设置走」、模板和画面方向留空）照旧按认领这一刻的设置。
+    素材包和文件只有 beatreel 做得了，快照里写了老引擎也改回 beatreel。
+    """
+    out = job_options(conf, task.kind)
+    raw = getattr(task, "options", None)
+    if raw:
+        try:
+            snap = json.loads(raw)
+        except ValueError:
+            snap = None
+        if isinstance(snap, dict):
+            out.update({k: v for k, v in snap.items() if k in TASK_OPTION_KEYS})
+    if task.kind in (CreateTaskKind.upload, CreateTaskKind.file):
+        out["engine"] = "beatreel"
+    return out
+
+
 def claim_next(
     db: Session,
     claim_timeout: int = DEFAULT_CLAIM_TIMEOUT,

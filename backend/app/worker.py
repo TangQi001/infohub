@@ -35,7 +35,7 @@ from .collectors.xhs_search import XhsSearchCollector
 from .config import settings
 from .db import init_db, session_scope
 from .models import DailyReport, Entry, Feed, FeedKind
-from .services import auto_translate, createhub, pain, pipelines, reports, runtime_settings
+from .services import auto_translate, createhub, flows, flows_migrate, pain, pipelines, reports, runtime_settings
 from .services import archive
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -236,6 +236,47 @@ def pipeline_pass() -> None:
         logger.exception("pipeline scheduling pass failed")
 
 
+def flows_pass() -> None:
+    """节点式视频管线（services/flows.py，docs/flows.md）：每分钟一次。
+
+    1. 定时触发：过了点、今天还没跑过的节点各记一条运行（按日报时区算「今天」）；
+    2. 把 pending 的运行一条一条跑掉——定时的、接口里记下的事件（日报生成完、收藏一篇）、
+       手动跑但带 AI 挑选的。每条一个会话，一条出错只记它自己失败，别的照跑。
+    """
+    try:
+        with session_scope() as db:
+            conf = runtime_settings.load(db)
+            tz = reports.get_tz(str(conf.get("report_timezone") or ""))
+            runs = flows.schedule_pass(db, conf, tz)
+            if runs:
+                logger.info("flows: %d scheduled run(s) due", len(runs))
+    except Exception:
+        logger.exception("flows schedule pass failed")
+    try:
+        for r in flows.run_pending(session_scope):
+            logger.info("flows: run %s pipeline %s → %s: %s", r["id"], r.get("pipeline_id"), r["status"], r["summary"])
+    except Exception:
+        logger.exception("flows run pass failed")
+
+
+def flows_startup() -> None:
+    """worker 起来时：上一个 worker 跑到一半的运行记成失败；五条写死的自动线迁成管线（只迁一次）。"""
+    try:
+        with session_scope() as db:
+            n = flows.fail_stale_running(db)
+            if n:
+                logger.warning("flows: marked %d interrupted run(s) failed", n)
+    except Exception:
+        logger.exception("flows: could not clean interrupted runs")
+    try:
+        with session_scope() as db:
+            steps = flows_migrate.migrate(db)
+            if steps is not None:
+                logger.info("flows: migrated %d pipeline(s); old auto switches turned off", len(steps))
+    except Exception:
+        logger.exception("flows migration failed; old auto lines keep running until it succeeds")
+
+
 def archive_pass() -> None:
     """把新条目和网络教程存进文章存档（services/archive.py），条目到期被 prune 删了存档里还在。
 
@@ -332,6 +373,8 @@ def apply_schedule(scheduler) -> None:
 
 def main() -> None:
     init_db()
+    # 先迁移、再起定时器：迁移要在旧的 tutorial_pass / pipeline_pass 第一次跑之前关掉旧开关。
+    flows_startup()
     scheduler = BackgroundScheduler(timezone="UTC")
 
     scheduler.add_job(
@@ -418,6 +461,12 @@ def main() -> None:
         pipeline_pass, "interval", minutes=5, id="pipelines",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=210),
+    )
+    # 节点式视频管线：定时触发和 pending 运行，每分钟一次（和 report_pass 同一个理由：要准点）。
+    scheduler.add_job(
+        flows_pass, "interval", minutes=1, id="flows",
+        max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=60),
     )
     # 文章存档：半小时一轮足够——条目要 120 天后才会被 prune，网络教程一天才收一次。
     scheduler.add_job(

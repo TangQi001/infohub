@@ -51,6 +51,11 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("create_tasks", "attempts", "INTEGER NOT NULL DEFAULT 0"),
     ("create_tasks", "origin", "VARCHAR(20)"),
     ("feeds", "is_favorite", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    # 节点式视频管线（2026-10-05，docs/flows.md）。
+    ("video_pipelines", "graph", "TEXT"),
+    ("video_pipelines", "last_fired", "TEXT"),
+    ("create_tasks", "pipeline_id", "INTEGER"),
+    ("create_tasks", "options", "TEXT"),
 )
 
 
@@ -62,6 +67,9 @@ def _add_missing_columns(conn) -> None:
         text('CREATE INDEX IF NOT EXISTS ix_entries_pain_score ON entries ("pain_score")')
     )
     conn.execute(text('CREATE INDEX IF NOT EXISTS ix_feeds_pain_scan ON feeds ("pain_scan")'))
+    conn.execute(
+        text('CREATE INDEX IF NOT EXISTS ix_create_tasks_pipeline_id ON create_tasks ("pipeline_id")')
+    )
 
 
 # Widening an existing column, unlike adding one, has to happen *before*

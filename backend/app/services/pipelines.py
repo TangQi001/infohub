@@ -205,10 +205,15 @@ def pipeline_out(db: Session, p: VideoPipeline, tz=None) -> dict:
 
 
 def list_pipelines(db: Session) -> list[dict]:
-    """给系统总览画流程图用：每条管线一行，带进度。时区只取一次。"""
+    """给系统总览画流程图用：每条**老**管线（还没有图）一行，带进度。时区只取一次。
+
+    有图的管线由 services/flows.py 的 system_lanes 按节点画。
+    """
     tz = report_tz(db)
     out = []
-    for p in db.execute(select(VideoPipeline).order_by(VideoPipeline.id)).scalars():
+    for p in db.execute(
+        select(VideoPipeline).where(VideoPipeline.graph.is_(None)).order_by(VideoPipeline.id)
+    ).scalars():
         _d, problem = folder_of(p.root, p.path)
         root_meta = FILE_ROOTS.get(p.root)
         out.append({
@@ -237,9 +242,12 @@ def pipeline_pass(db: Session, conf: dict, tz) -> list[tuple[VideoPipeline, list
     midnight = _midnight_utc(tz)
 
     results: list[tuple[VideoPipeline, list[CreateTask]]] = []
+    # 只排还没有图的老管线：有图的由 services/flows.py 按节点跑（定时触发在 worker 的 flows_pass）。
     pipes = list(
         db.execute(
-            select(VideoPipeline).where(VideoPipeline.enabled.is_(True)).order_by(VideoPipeline.id)
+            select(VideoPipeline)
+            .where(VideoPipeline.enabled.is_(True), VideoPipeline.graph.is_(None))
+            .order_by(VideoPipeline.id)
         ).scalars()
     )
     for p in pipes:

@@ -77,7 +77,8 @@ export default function App() {
   // 沿用 isCreate，加载条目、j/k 快捷键这些逻辑就会一起跳过。
   const isCreateSettings = selection.type === 'create-settings'
   const isSystem = selection.type === 'system'
-  const isPipeline = selection.type === 'pipeline'
+  // 老的「视频管线」页（工作台 pipelines）并进了产线流程图：书签点进来也落到流程图上。
+  const isPipeline = selection.type === 'pipeline' || (selection.type === 'workbench' && selection.page === 'pipelines')
   const isWorkbench = selection.type === 'workbench'
   const isVideos = selection.type === 'videos'
   const isCreate =

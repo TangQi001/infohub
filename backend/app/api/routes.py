@@ -31,13 +31,27 @@ from ..models import (
     Folder,
     ReportStatus,
 )
-from ..services import createhub, pipelines, presets, report_pdf, reports, runtime_settings
+from ..services import createhub, flows, pipelines, presets, report_pdf, reports, runtime_settings
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
 
 router = APIRouter()
 
 logger = logging.getLogger(__name__)
+
+
+def _record_flow_event(db: Session, kind: str, context: dict) -> None:
+    """日报生成完 / 收藏一篇：给有这种触发的视频管线记 pending 运行（services/flows.py）。
+
+    包一层保存点、吞掉异常：管线那边出什么错，都不能让提交日报、点收藏这个请求失败。
+    """
+    try:
+        with db.begin_nested():
+            runs = flows.record_event(db, kind, context)
+        if runs:
+            logger.info("flow event %s %s: %d pending run(s)", kind, context, len(runs))
+    except Exception:  # noqa: BLE001
+        logger.exception("could not record flow event %s %s", kind, context)
 
 
 def _loads(raw: str | None) -> dict | None:
@@ -469,6 +483,10 @@ def update_entry(entry_id: int, payload: MarkPayload, db: Session = Depends(get_
             and conf.get("createhub_material_on_star", True)
         ):
             created_task, _ = createhub.enqueue_material(db, entry, origin="star")
+        # 视频管线（2026-10-05）：有「收藏一篇」触发的管线各记一条 pending 运行，worker 一分钟内跑。
+        # 所以收藏的响应里 create_task 是空的——任务要等那一分钟。管线出什么错都不能让收藏本身失败。
+        if payload.is_starred and not was_starred:
+            _record_flow_event(db, "star", {"entry_id": entry.id})
     db.commit()
     out = _entry_out(entry, db.get(Feed, entry.feed_id))
     if created_task is not None:
@@ -920,6 +938,9 @@ def submit_report(day: date, body: ReportResult, db: Session = Depends(get_db)) 
     # 自动挑选属于「素材视频」那条线：线的总开关关着就不挑（「现在挑一次」是人点的，不看它）。
     if conf.get("createhub_line_material", True) and conf.get("createhub_autoselect_enabled"):
         createhub.autoselect_from_report(db, payload, conf)
+    # 视频管线（2026-10-05）：有「日报生成完」触发的管线各记一条 pending 运行，worker 一分钟内跑。
+    # 上面两个旧开关在迁移（services/flows_migrate.py）时已经关掉，日报片和挑选题都改由管线排。
+    _record_flow_event(db, "report", {"report_date": day.isoformat()})
     db.commit()
     db.refresh(report)
     out = _report_out(report, full=True)
@@ -1014,7 +1035,8 @@ def claim_create_job(
             "entry_id": task.entry_id,
             "origin": task.origin,
             # 认领这一刻的设置快照：截不截网页、要不要自动上传、传哪几个平台。
-            "options": createhub.job_options(runtime_settings.load(db, fresh=True), task.kind),
+            # 视频管线排的任务自带一份管线快照（task.options：发哪个号、写稿要求……），盖在上面。
+            "options": createhub.options_for_task(runtime_settings.load(db, fresh=True), task),
         }
     }
 
@@ -1415,18 +1437,28 @@ def system_overview(db: Session = Depends(get_db)) -> dict[str, object]:
             }
         modules.append(module)
 
-    # 视频管线（工作台「视频管线」页建的）在流程图上各占一行，插在「文件与素材包」后面：
-    # 一行一个方块，箭头进出片队列，行首的开关就是管线的开关。它们在数据库里，不在 modules.json。
+    # 视频管线在流程图上各占一行，插在「每日教程片」后面（没有就「手动出片」后面，再没有就放最后）。
+    # 它们在数据库里，不在 modules.json，行首的开关就是管线的开关。
+    # 有图的管线（2026-10-05 起，docs/flows.md「流程图」）每个节点一个方块（kind=flow），
+    # 还没有图的老文件夹管线一行一个方块，和以前一样。
     lines = list(snapshot.get("lines") or [])
     edges = list(snapshot.get("edges") or [])
     map_ = dict(snapshot.get("map") or {})
     order = list(map_.get("lines") or [])
+    pipe_lines = []
+    try:
+        f_lines, f_modules, f_edges = flows.system_lanes(db, {m.get("id") for m in modules})
+        lines.extend(f_lines)
+        modules.extend(f_modules)
+        edges.extend(f_edges)
+        pipe_lines.extend(line["id"] for line in f_lines)
+    except Exception:  # noqa: BLE001 -- 管线读不出来不能拖垮整张总览
+        logger.exception("could not render flow pipelines for /api/system")
     try:
         pipes = pipelines.list_pipelines(db)
     except Exception:  # noqa: BLE001 -- 管线读不出来不能拖垮整张总览
         logger.exception("could not list pipelines for /api/system")
         pipes = []
-    pipe_lines = []
     for p in pipes:
         lid = f"pipe-{p['id']}"
         prog = p.get("progress") or {}
@@ -1451,7 +1483,8 @@ def system_overview(db: Session = Depends(get_db)) -> dict[str, object]:
         edges.append({"from": lid, "to": "createhub-queue", "label": f"每天 {p['per_day']} 条"})
         pipe_lines.append(lid)
     if pipe_lines and order:
-        at = order.index("v-files") + 1 if "v-files" in order else len(order)
+        anchor = next((a for a in ("v-tutorial", "v-manual") if a in order), None)
+        at = order.index(anchor) + 1 if anchor else len(order)
         map_["lines"] = order[:at] + pipe_lines + order[at:]
 
     return {

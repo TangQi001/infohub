@@ -9,7 +9,25 @@ import {
   type SystemOverview as Overview,
 } from '../lib/api'
 import BeatreelModels from './BeatreelModels'
-import { pipelinesApi } from '../lib/pipelinesApi'
+import {
+  CATEGORY_ICON,
+  GraphSaveError,
+  PLATFORM_LABEL,
+  addEdge,
+  configSummary,
+  connectProblem,
+  flowRefOf,
+  flowsApi,
+  isMissing,
+  type FlowGraph,
+  type FlowModule,
+  type FlowPipeline,
+  type NodeType,
+} from '../lib/flowsApi'
+import { loadAccounts } from './FlowFields'
+import { NewPipeline, PipelineMenu } from './FlowLegend'
+import FlowNodePanel, { FlowEdgePanel, FlowRuns } from './FlowNodePanel'
+import { Block, PanelHead } from './FlowPanelBits'
 import { Toggle } from './Settings'
 
 /**
@@ -49,7 +67,13 @@ const LINE_COLOR: Record<string, string> = {
   tutorial: '#84cc16',
   article: '#64748b',
 }
-const colorOf = (line: string) => LINE_COLOR[line] ?? (line.startsWith('pipe-') ? '#c084fc' : '#94a3b8')
+/** 视频管线一条一个颜色，按管线 id 轮着取；和上面固定线的颜色错开。 */
+const PIPE_COLORS = ['#c084fc', '#ec4899', '#0ea5e9', '#eab308', '#f97316', '#06b6d4', '#8b5cf6', '#22c55e']
+const colorOf = (line: string) => {
+  if (LINE_COLOR[line]) return LINE_COLOR[line]
+  const pipe = /^pipe-(\d+)$/.exec(line)
+  return pipe ? PIPE_COLORS[Number(pipe[1]) % PIPE_COLORS.length] : '#94a3b8'
+}
 
 /** 方块左边的小图标：认得的模块用专门的，别的按类型。 */
 const MODULE_ICON: Record<string, string> = {
@@ -90,8 +114,13 @@ const KIND_ICON: Record<string, string> = {
   api: '🔌',
   external: '🌐',
 }
-const iconOf = (m: SystemModule) =>
-  MODULE_ICON[m.id] ?? (m.id.startsWith('pipe-') ? '🧪' : (KIND_ICON[m.kind] ?? '◻️'))
+const iconOf = (m: FlowModule, types: Map<string, NodeType>) => {
+  if (m.flow) {
+    const t = types.get(m.flow.type)
+    return t?.icon || m.icon || CATEGORY_ICON[t?.category ?? m.flow.type.split('.')[0]] || '🧪'
+  }
+  return MODULE_ICON[m.id] ?? (m.id.startsWith('pipe-') ? '🧪' : (KIND_ICON[m.kind] ?? '◻️'))
+}
 
 const STATE_COLOR: Record<ModuleState, string> = {
   ok: '#22c55e',
@@ -150,9 +179,17 @@ function fitText(text: string, units: number): string {
   return text
 }
 
-type Picked = { kind: 'module'; id: string } | { kind: 'edge'; edge: SystemEdge } | null
+type Picked =
+  | { kind: 'module'; id: string }
+  | { kind: 'edge'; edge: SystemEdge }
+  /** 视频管线的一个节点 / 两个节点之间的一条线：按管线 id + 节点 id 记，存完重新拉数据也还认得。 */
+  | { kind: 'flow'; pid: number; nid: string }
+  | { kind: 'flowEdge'; pid: number; from: string; to: string }
+  | null
 type View = { x: number; y: number; k: number }
 type Save = (key: string, value: unknown) => Promise<void>
+/** 正在从一个管线节点右边的小圆点往外拖线。x/y 是指针在画布坐标里的位置。 */
+type Connecting = { pid: number; from: string; moduleId: string; x: number; y: number; target: string | null; problem: string | null }
 
 export default function PipelineMap() {
   const [data, setData] = useState<Overview | null>(null)
@@ -161,15 +198,66 @@ export default function PipelineMap() {
   const [picked, setPicked] = useState<Picked>(null)
   const [hovered, setHovered] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  // 视频管线：图以 GET /pipelines 为准（/api/system 里的 flow 模块只管画和状态）。
+  // pipes 是 null = 接口读不到（后端还没这个版本），这时管线节点只能看。
+  const [pipes, setPipes] = useState<FlowPipeline[] | null>(null)
+  const [nodeTypes, setNodeTypes] = useState<NodeType[] | null>(null)
+  const [typesError, setTypesError] = useState<string | null>(null)
+  /** 服务端校验打回来的：管线 id → 节点 id → 问题。画布上给这些节点套红圈。 */
+  const [flowErrors, setFlowErrors] = useState<Record<number, Record<string, string>>>({})
+  const [flowBusy, setFlowBusy] = useState(false)
+  const [flowMsg, setFlowMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [runsVersion, setRunsVersion] = useState(0)
+  const [platformLabels, setPlatformLabels] = useState<Record<string, string>>(PLATFORM_LABEL)
+  // 拖线状态放 ref 里（指针事件里读），另存一份 state 只为了画那条跟着指针的虚线。
+  const connect = useRef<(Connecting & { pointer: number }) | null>(null)
+  const [connecting, setConnecting] = useState<Connecting | null>(null)
 
   const load = useCallback(async () => {
     try {
-      setData(await api.system())
+      const [sys, list] = await Promise.all([api.system(), flowsApi.list().catch(() => null)])
+      setData(sys)
+      setPipes(Array.isArray(list) ? list : null)
       setError(null)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
   }, [])
+
+  // 节点类型表和平台名只取一次。类型表拿不到（404：后端还没上）就只能看、不能改。
+  useEffect(() => {
+    flowsApi
+      .nodeTypes()
+      .then((t) => {
+        setNodeTypes(Array.isArray(t) ? t : [])
+        setTypesError(null)
+      })
+      .catch((err) =>
+        setTypesError(
+          isMissing(err)
+            ? '后端还没有节点类型接口（/api/pipelines/node-types），管线节点先只能看、不能改。'
+            : `节点类型读不到：${err instanceof Error ? err.message : String(err)}`,
+        ),
+      )
+    loadAccounts()
+      .then((a) => setPlatformLabels({ ...PLATFORM_LABEL, ...Object.fromEntries(a.platforms.map((p) => [p.id, p.label])) }))
+      .catch(() => {})
+  }, [])
+  const typeMap = useMemo(() => new Map((nodeTypes ?? []).map((t) => [t.type, t])), [nodeTypes])
+  const pipeOf = useCallback((pid: number) => (pipes ?? []).find((p) => p.id === pid), [pipes])
+  /** 这条管线能不能在图上改：有图、有类型表。 */
+  const editable = useCallback(
+    (pid: number) => Boolean(nodeTypes && pipeOf(pid)?.graph),
+    [nodeTypes, pipeOf],
+  )
+  const moduleIdOf = useCallback(
+    (pid: number, nid: string) =>
+      ((data?.modules ?? []) as FlowModule[]).find((m) => {
+        const r = flowRefOf(m)
+        return r?.pid === pid && r.nid === nid
+      })?.id ?? `flow-${pid}-${nid}`,
+    [data],
+  )
 
   useEffect(() => {
     void load()
@@ -404,7 +492,9 @@ export default function PipelineMap() {
   }, [data, layout, settings])
 
   // 悬停优先于选中：鼠标指到哪个模块就亮哪个和它的邻居，其余变淡。
-  const focusId = hovered ?? (picked?.kind === 'module' ? picked.id : null)
+  const pickedId =
+    picked?.kind === 'module' ? picked.id : picked?.kind === 'flow' ? moduleIdOf(picked.pid, picked.nid) : null
+  const focusId = connecting ? connecting.moduleId : (hovered ?? pickedId)
   // 点上方的线路标签：只亮这条线的模块和它们的连线。
   const [focusLine, setFocusLine] = useState<string | null>(null)
   const related = useMemo(() => {
@@ -499,7 +589,71 @@ export default function PipelineMap() {
     return () => el.removeEventListener('wheel', onWheel)
   }, [zoomAt])
 
+  // ------------------------------------------------------------------ 拖线：从管线节点右边的小圆点拖到另一个节点
+  const toCanvas = (cx: number, cy: number) => {
+    const rect = wrapRef.current?.getBoundingClientRect()
+    return { x: (cx - (rect?.left ?? 0) - view.x) / view.k, y: (cy - (rect?.top ?? 0) - view.y) / view.k }
+  }
+  const cancelConnect = () => {
+    connect.current = null
+    setConnecting(null)
+  }
+  const startConnect = (e: ReactPointerEvent<SVGElement>, m: FlowModule) => {
+    if (e.button !== 0) return
+    const ref = flowRefOf(m)
+    if (!ref || !editable(ref.pid)) return
+    // 不往外层传：外层的 pointerdown 会当成拖画布。
+    e.stopPropagation()
+    e.preventDefault()
+    const p = toCanvas(e.clientX, e.clientY)
+    connect.current = { pointer: e.pointerId, pid: ref.pid, from: ref.nid, moduleId: m.id, ...p, target: null, problem: null }
+    setConnecting(connect.current)
+    // 抓到外层：指针拖出画布再松手也收得到。抓住之后节点收不到 pointerenter，落点用 elementFromPoint 找。
+    wrapRef.current?.setPointerCapture(e.pointerId)
+  }
+  const moveConnect = (cx: number, cy: number) => {
+    const c = connect.current
+    if (!c) return
+    const p = toCanvas(cx, cy)
+    const el = document.elementFromPoint(cx, cy)?.closest('[data-flow-node]')
+    let target: string | null = null
+    let problem: string | null = null
+    if (el) {
+      const pid = Number(el.getAttribute('data-flow-pid'))
+      const nid = el.getAttribute('data-flow-node') ?? ''
+      if (!(pid === c.pid && nid === c.from)) {
+        target = `${pid}:${nid}`
+        const graph = pipeOf(c.pid)?.graph
+        problem =
+          pid !== c.pid
+            ? '只能连同一条管线里的节点'
+            : graph
+              ? connectProblem(graph, typeMap, c.from, nid)
+              : '这条管线的图读不到'
+      }
+    }
+    connect.current = { ...c, ...p, target, problem }
+    setConnecting(connect.current)
+  }
+  const finishConnect = (cancelled: boolean) => {
+    const c = connect.current
+    cancelConnect()
+    suppressClick.current = true
+    window.setTimeout(() => {
+      suppressClick.current = false
+    }, 0)
+    if (cancelled || !c?.target) return
+    if (c.problem) {
+      setFlowMsg({ ok: false, text: `连不上：${c.problem}` })
+      return
+    }
+    const graph = pipeOf(c.pid)?.graph
+    const to = c.target.split(':')[1]
+    if (graph) void saveGraph(c.pid, addEdge(graph, c.from, to))
+  }
+
   const onPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (connect.current) return
     if (e.pointerType === 'mouse' && e.button > 2) return
     // 中键默认是浏览器的自动滚动，拦掉。
     if (e.button === 1) e.preventDefault()
@@ -522,6 +676,7 @@ export default function PipelineMap() {
   }
 
   const onPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (connect.current?.pointer === e.pointerId) return moveConnect(e.clientX, e.clientY)
     if (!pointers.current.has(e.pointerId)) return
     pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY })
     const pz = pinch.current
@@ -552,6 +707,10 @@ export default function PipelineMap() {
   }
 
   const onPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (connect.current?.pointer === e.pointerId) {
+      if (e.type !== 'pointercancel') moveConnect(e.clientX, e.clientY)
+      return finishConnect(e.type === 'pointercancel')
+    }
     pointers.current.delete(e.pointerId)
     if (pointers.current.size < 2) pinch.current = null
     if (drag.current?.id === e.pointerId) {
@@ -580,8 +739,10 @@ export default function PipelineMap() {
     else if (e.key === 'ArrowRight') move(-step, 0)
     else if (e.key === 'ArrowUp') move(0, step)
     else if (e.key === 'ArrowDown') move(0, -step)
-    else if (e.key === 'Escape') setPicked(null)
-    else return
+    else if (e.key === 'Escape') {
+      if (connect.current) cancelConnect()
+      else setPicked(null)
+    } else return
     e.preventDefault()
   }
 
@@ -669,9 +830,9 @@ export default function PipelineMap() {
     if (on === null) return
     if (band.pipeline) {
       const id = band.pipeline.id
-      if (!on && !window.confirm(`打开「${band.name}」：到日报的钟点后，每天按顺序从它的文件夹里排几条进视频队列（出片总开关开着才会真的出片）。确定？`)) return
+      if (!on && !window.confirm(`打开「${band.name}」：之后它按自己的触发节点（定时、日报出来、收藏）挑素材排进视频队列，出片总开关开着才会真的出片、花钱。确定？`)) return
       setBusy(`pipe-${id}`)
-      pipelinesApi
+      flowsApi
         .update(id, { enabled: !on })
         .then(() => load())
         .catch((err) => setError(err instanceof Error ? err.message : String(err)))
@@ -682,8 +843,73 @@ export default function PipelineMap() {
     else if (band.unit) void setUnit(band.unit, !on)
   }
 
+  // ------------------------------------------------------------------ 视频管线：存图
+  /** 整张图 PUT 回去；通过了重新拉数据，select 决定之后选中哪个节点（null 取消，undefined 不动）。 */
+  const saveGraph = useCallback(
+    async (pid: number, graph: FlowGraph, select?: string | null): Promise<boolean> => {
+      setFlowBusy(true)
+      try {
+        await flowsApi.saveGraph(pid, graph)
+        setFlowErrors((prev) => {
+          const next = { ...prev }
+          delete next[pid]
+          return next
+        })
+        setFlowMsg(null)
+        await load()
+        setRunsVersion((v) => v + 1)
+        if (select === null) setPicked(null)
+        else if (select !== undefined) setPicked({ kind: 'flow', pid, nid: select })
+        return true
+      } catch (err) {
+        if (err instanceof GraphSaveError) {
+          const byNode = Object.fromEntries(err.errors.filter((x) => x.node).map((x) => [x.node!, x.message]))
+          setFlowErrors((prev) => ({ ...prev, [pid]: byNode }))
+          const label = (nid: string) => {
+            const n = graph.nodes.find((x) => x.id === nid)
+            return n ? n.label || typeMap.get(n.type)?.label || n.type : nid
+          }
+          const lines = err.errors.map((x) => (x.node ? `「${label(x.node)}」${x.message}` : x.message))
+          setFlowMsg({ ok: false, text: `没存上：${[err.message, ...lines.filter((l) => l !== err.message)].join('；')}（标红圈的节点）` })
+        } else {
+          setFlowMsg({ ok: false, text: `没存上：${err instanceof Error ? err.message : String(err)}` })
+        }
+        return false
+      } finally {
+        setFlowBusy(false)
+      }
+    },
+    [load, typeMap],
+  )
+
+  // 选中的管线节点被删了（别处改的、或者刚删的），面板跟着收起。
+  useEffect(() => {
+    if (!pipes || !picked) return
+    if (picked.kind === 'flow') {
+      const g = pipes.find((p) => p.id === picked.pid)?.graph
+      if (g && !g.nodes.some((n) => n.id === picked.nid)) setPicked(null)
+      if (!pipes.some((p) => p.id === picked.pid)) setPicked(null)
+    } else if (picked.kind === 'flowEdge') {
+      const g = pipes.find((p) => p.id === picked.pid)?.graph
+      if (!g || !g.edges.some((e) => e.from === picked.from && e.to === picked.to)) setPicked(null)
+    }
+  }, [pipes, picked])
+
+  const modById = useMemo(() => new Map(((data?.modules ?? []) as FlowModule[]).map((m) => [m.id, m])), [data])
+  /** 两个同一条管线的节点之间的线：返回管线和两端节点 id；别的线返回 null。 */
+  const flowEdgeOf = (e: SystemEdge) => {
+    const a = flowRefOf(modById.get(e.from))
+    const b = flowRefOf(modById.get(e.to))
+    return a && b && a.pid === b.pid ? { pid: a.pid, from: a.nid, to: b.nid } : null
+  }
+
   const module = picked?.kind === 'module' ? (data?.modules ?? []).find((m) => m.id === picked.id) : undefined
   const nameOf = (id: string) => (data?.modules ?? []).find((m) => m.id === id)?.name ?? id
+  const flowPicked = picked?.kind === 'flow' ? picked : null
+  const flowPipe = flowPicked ? pipeOf(flowPicked.pid) : undefined
+  const flowModule = flowPicked ? modById.get(moduleIdOf(flowPicked.pid, flowPicked.nid)) : undefined
+  const flowEdgePicked = picked?.kind === 'flowEdge' ? picked : null
+  const flowEdgePipe = flowEdgePicked ? pipeOf(flowEdgePicked.pid) : undefined
 
   return (
     <section className="flex min-w-[24rem] flex-1 flex-col overflow-hidden">
@@ -720,6 +946,14 @@ export default function PipelineMap() {
         <p className={`px-5 py-1.5 text-xs ${unitMsg.ok ? 'text-ok' : 'text-accent'}`}>
           {unitMsg.text}
           <button onClick={() => setUnitMsg(null)} className="ml-2 text-ink-soft hover:text-ink">
+            ×
+          </button>
+        </p>
+      )}
+      {flowMsg && (
+        <p className={`px-5 py-1.5 text-xs ${flowMsg.ok ? 'text-ok' : 'text-accent'}`}>
+          {flowMsg.text}
+          <button onClick={() => setFlowMsg(null)} className="ml-2 text-ink-soft hover:text-ink">
             ×
           </button>
         </p>
@@ -763,9 +997,34 @@ export default function PipelineMap() {
                 ) : (
                   <span className="w-1" />
                 )}
+                {band.pipeline && pipes && (
+                  <PipelineMenu
+                    pipeline={band.pipeline}
+                    name={pipeOf(band.pipeline.id)?.name ?? band.name}
+                    onMsg={(ok, text) => setFlowMsg({ ok, text })}
+                    onRan={() => setRunsVersion((v) => v + 1)}
+                    onDone={(deleted) => {
+                      if (deleted && (picked?.kind === 'flow' || picked?.kind === 'flowEdge') && picked.pid === band.pipeline!.id) {
+                        setPicked(null)
+                      }
+                      if (deleted && focusLine === band.id) setFocusLine(null)
+                      void load()
+                    }}
+                  />
+                )}
               </div>
             )
           })}
+          {pipes && (
+            <NewPipeline
+              types={nodeTypes}
+              onMsg={(ok, text) => setFlowMsg({ ok, text })}
+              onCreated={(p) => {
+                void load()
+                if (p) setFocusLine(`pipe-${p.id}`)
+              }}
+            />
+          )}
         </div>
       )}
 
@@ -785,7 +1044,7 @@ export default function PipelineMap() {
             }
           }}
           onDoubleClick={(e) => {
-            if ((e.target as Element).closest('[data-node],[data-dot]')) return
+            if ((e.target as Element).closest('[data-node],[data-dot],[data-handle]')) return
             const rect = e.currentTarget.getBoundingClientRect()
             zoomAt(e.clientX - rect.left, e.clientY - rect.top, 1.6)
           }}
@@ -804,7 +1063,7 @@ export default function PipelineMap() {
               role="img"
               aria-label="产线流程图：从左往右是数据流向，颜色是线路。点方块看详情。"
               onClick={(e) => {
-                if (!(e.target as Element).closest('[data-node],[data-dot]')) {
+                if (!(e.target as Element).closest('[data-node],[data-dot],[data-handle]')) {
                   setPicked(null)
                   setFocusLine(null)
                 }
@@ -845,6 +1104,10 @@ export default function PipelineMap() {
                   const lit = focusId !== null && (focusId === e.from || focusId === e.to)
                   const inLine = related !== null && related.has(e.from) && related.has(e.to)
                   const faded = related !== null && !lit && !inLine
+                  const fe = flowEdgeOf(e)
+                  const fePicked =
+                    fe !== null && flowEdgePicked !== null && flowEdgePicked.pid === fe.pid &&
+                    flowEdgePicked.from === fe.from && flowEdgePicked.to === fe.to
                   return (
                     <g key={edgeKey(e)} opacity={faded ? 0.15 : 1} data-edge>
                       <path
@@ -896,40 +1159,95 @@ export default function PipelineMap() {
                           <title>{`${e.label}（开关：${on ? '开' : '关'}，点一下改）`}</title>
                         </circle>
                       )}
+                      {!e.setting && fe && (
+                        // 管线里两个节点之间的线：中间一个中性色的小圆点，点开能删。
+                        <circle
+                          data-dot
+                          cx={mid.x}
+                          cy={mid.y}
+                          r={fePicked ? 6 : 4.5}
+                          className={`cursor-pointer stroke-ink-soft ${fePicked ? 'fill-ink-soft' : 'fill-surface'}`}
+                          strokeWidth={1.6}
+                          onClick={() => setPicked({ kind: 'flowEdge', ...fe })}
+                        >
+                          <title>点一下：看这条连线、删掉它</title>
+                        </circle>
+                      )}
                     </g>
                   )
                 })}
 
                 {lanes.flatMap((lane) =>
-                  lane.mods.map((m) => {
+                  lane.mods.map((mod) => {
+                    const m = mod as FlowModule
                     const p = layout.pos.get(m.id)!
                     const color = colorOf(m.line)
                     const state = stateOf(m)
                     const modelKey = modelKeyOf(m)
                     const model = modelKey ? String(settings[modelKey] ?? '') : ''
-                    const selected = picked?.kind === 'module' && picked.id === m.id
+                    const ref = flowRefOf(m)
+                    const flowNode = ref ? pipeOf(ref.pid)?.graph?.nodes.find((n) => n.id === ref.nid) : undefined
+                    const flowType = m.flow ? typeMap.get(m.flow.type) : flowNode ? typeMap.get(flowNode.type) : undefined
+                    const selected = ref
+                      ? picked?.kind === 'flow' && picked.pid === ref.pid && picked.nid === ref.nid
+                      : picked?.kind === 'module' && picked.id === m.id
                     const faded = related !== null && !related.has(m.id)
                     const dim = related === null && laneOff.has(m.id)
                     const knobs = (m.settings?.length ?? 0) + (m.engine_config ? 1 : 0)
-                    const foot = model
-                      ? `🧠 ${model.split('/').pop()}`
-                      : m.engine_config
-                        ? '🧠 引擎模型可设'
-                        : knobs
-                          ? `⚙ ${knobs} 项设置`
-                          : (m.schedule ?? '')
+                    // 管线节点：名字是节点自己的名字（空就用类型名），第二行是类型 + 设置摘要。
+                    const typeLabel = flowType?.label ?? m.flow?.type ?? flowNode?.type ?? ''
+                    const name = ref ? (flowNode?.label || m.flow?.label || typeLabel || m.name) : m.name
+                    const summary = ref
+                      ? configSummary(flowNode ?? { type: m.flow?.type ?? '', config: m.flow?.config }, flowType, platformLabels)
+                      : ''
+                    const foot = ref
+                      ? name === typeLabel
+                        ? summary
+                        : [typeLabel, summary].filter(Boolean).join(' · ')
+                      : model
+                        ? `🧠 ${model.split('/').pop()}`
+                        : m.engine_config
+                          ? '🧠 引擎模型可设'
+                          : knobs
+                            ? `⚙ ${knobs} 项设置`
+                            : (m.schedule ?? '')
                     const off = state === 'off'
+                    const flowErr = ref ? flowErrors[ref.pid]?.[ref.nid] : undefined
+                    const canLink = Boolean(ref && editable(ref.pid) && flowType?.emits)
+                    const showHandle = canLink && !connecting && (hovered === m.id || selected)
+                    const dropKey = ref ? `${ref.pid}:${ref.nid}` : ''
+                    const dropping = connecting !== null && connecting.target === dropKey
                     return (
                       <g
                         key={m.id}
                         data-node
+                        data-flow-node={ref?.nid}
+                        data-flow-pid={ref?.pid}
                         transform={`translate(${p.x} ${p.y})`}
                         opacity={faded ? 0.3 : dim ? 0.62 : 1}
                         className="cursor-pointer"
                         onPointerEnter={() => setHovered(m.id)}
                         onPointerLeave={() => setHovered((h) => (h === m.id ? null : h))}
-                        onClick={() => setPicked({ kind: 'module', id: m.id })}
+                        onClick={() =>
+                          setPicked(ref ? { kind: 'flow', pid: ref.pid, nid: ref.nid } : { kind: 'module', id: m.id })
+                        }
                       >
+                        {(flowErr || dropping) && (
+                          // 红圈：服务端校验说这个节点有问题；拖线时落点上的圈：绿 = 能连，红 = 不能连。
+                          <rect
+                            x={-5}
+                            y={-5}
+                            width={NODE_W + 10}
+                            height={NODE_H + 10}
+                            rx={(NODE_H + 10) / 2}
+                            fill="none"
+                            stroke={dropping ? (connecting?.problem ? '#ef4444' : '#22c55e') : '#ef4444'}
+                            strokeWidth={2.5}
+                            strokeDasharray={dropping ? undefined : '6 3'}
+                          >
+                            {flowErr && <title>{flowErr}</title>}
+                          </rect>
+                        )}
                         <rect
                           width={NODE_W}
                           height={NODE_H}
@@ -949,19 +1267,68 @@ export default function PipelineMap() {
                           className="text-[17px]"
                           opacity={off ? 0.5 : 1}
                         >
-                          {iconOf(m)}
+                          {iconOf(m, typeMap)}
                         </text>
                         <text x={NODE_H + 2} y={25} className={`text-[12.5px] font-medium ${off ? 'fill-ink-soft' : 'fill-ink'}`}>
-                          {fitText(m.name, 9.5)}
+                          {fitText(name, 9.5)}
                         </text>
                         <circle cx={NODE_H + 6} cy={39.5} r={3.2} fill={STATE_COLOR[state]} />
                         <text x={NODE_H + 13} y={43} className="fill-ink-soft text-[10.5px]">
-                          {fitText(`${STATE_TEXT[state]}${foot ? ` · ${foot}` : ''}`, 11.5)}
+                          {fitText(ref ? foot || STATE_TEXT[state] : `${STATE_TEXT[state]}${foot ? ` · ${foot}` : ''}`, 11.5)}
                         </text>
-                        <title>{m.status?.text || m.desc || m.name}</title>
+                        <title>
+                          {ref
+                            ? [flowErr && `⚠ ${flowErr}`, m.status?.text, flowType?.desc].filter(Boolean).join('\n') || name
+                            : m.status?.text || m.desc || m.name}
+                        </title>
+                        {showHandle && (
+                          // 拖线的把手：从这儿按住拖到同一条管线的另一个方块上，松手就连上。
+                          <g
+                            data-handle
+                            className="cursor-crosshair"
+                            onPointerDown={(e) => startConnect(e, m)}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <circle cx={NODE_W} cy={NODE_H / 2} r={13} fill="transparent" />
+                            <circle cx={NODE_W} cy={NODE_H / 2} r={6.5} fill={color} className="stroke-surface" strokeWidth={2.5} />
+                            <title>按住拖到下一步的方块上，连一条线</title>
+                          </g>
+                        )}
                       </g>
                     )
                   }),
+                )}
+
+                {connecting && layout.pos.get(connecting.moduleId) && (
+                  // 拖线时跟着指针的虚线。不接指针事件，免得 elementFromPoint 找落点时找到它自己。
+                  <g pointerEvents="none">
+                    <path
+                      d={(() => {
+                        const s = layout.pos.get(connecting.moduleId)!
+                        const x1 = s.x + NODE_W
+                        const y1 = s.y + NODE_H / 2
+                        const dx = Math.max(30, Math.abs(connecting.x - x1) * 0.4)
+                        return `M ${x1} ${y1} C ${x1 + dx} ${y1} ${connecting.x - dx} ${connecting.y} ${connecting.x} ${connecting.y}`
+                      })()}
+                      fill="none"
+                      stroke={connecting.target ? (connecting.problem ? '#ef4444' : '#22c55e') : colorOf(`pipe-${connecting.pid}`)}
+                      strokeWidth={2.2}
+                      strokeDasharray="6 5"
+                      strokeLinecap="round"
+                    />
+                    <circle cx={connecting.x} cy={connecting.y} r={4} fill={colorOf(`pipe-${connecting.pid}`)} />
+                    {connecting.problem && (
+                      <text
+                        x={connecting.x + 10}
+                        y={connecting.y - 10}
+                        className="fill-accent stroke-surface text-[11px]"
+                        strokeWidth={3.5}
+                        paintOrder="stroke"
+                      >
+                        {connecting.problem}
+                      </text>
+                    )}
+                  </g>
                 )}
               </g>
             </svg>
@@ -1022,6 +1389,11 @@ export default function PipelineMap() {
                 </p>
                 <p className="leading-relaxed">点箭头上的圆点，可以断开或接上那条连接。</p>
                 <p className="leading-relaxed">
+                  视频管线（上面一排里带 ⋯ 的线）就画在这张图上：点它的方块改这一步的设置、「＋ 接下一步」加节点；
+                  鼠标指着方块时右边会冒出一个小圆点，按住拖到同一条管线的另一个方块上就连一条线；
+                  管线里线中间的白点点开能删线。「＋ 新建管线」在那一排最后。
+                </p>
+                <p className="leading-relaxed">
                   画布：滚轮缩放（以鼠标为中心），空白处左键拖、或右键在任何地方拖来平移，双击放大；
                   键盘 + − 缩放、0 适应窗口、方向键平移。
                 </p>
@@ -1035,6 +1407,49 @@ export default function PipelineMap() {
                   <EdgeSwitch edge={picked.edge} field={byKey.get(picked.edge.setting)!} settings={settings} busy={busy} save={save} />
                 )}
               </div>
+            )}
+
+            {flowPicked && flowPipe && (
+              <FlowNodePanel
+                pipeline={flowPipe}
+                nodeId={flowPicked.nid}
+                module={flowModule}
+                types={nodeTypes}
+                typesError={typesError}
+                error={flowErrors[flowPicked.pid]?.[flowPicked.nid]}
+                busy={flowBusy}
+                saveGraph={saveGraph}
+                runsVersion={runsVersion}
+                platformLabels={platformLabels}
+                onClose={() => setPicked(null)}
+              />
+            )}
+            {flowPicked && !flowPipe && (
+              // 管线接口读不到（后端还没上），只能看 /api/system 给的那点东西。
+              <div className="space-y-3">
+                <PanelHead
+                  title={flowModule?.name ?? flowPicked.nid}
+                  sub={`视频管线 #${flowPicked.pid} 的一步`}
+                  onClose={() => setPicked(null)}
+                />
+                {flowModule?.status?.text && <p className="leading-relaxed">{flowModule.status.text}</p>}
+                <p className="leading-relaxed text-ink-soft">
+                  {pipes ? '这条管线已经不在了。' : '管线接口（/api/pipelines）读不到，先只能看、不能改。'}
+                </p>
+                {pipes === null && <FlowRuns pid={flowPicked.pid} nodeId={flowPicked.nid} version={runsVersion} />}
+              </div>
+            )}
+
+            {flowEdgePicked && flowEdgePipe && (
+              <FlowEdgePanel
+                pipeline={flowEdgePipe}
+                from={flowEdgePicked.from}
+                to={flowEdgePicked.to}
+                types={nodeTypes}
+                busy={flowBusy}
+                saveGraph={saveGraph}
+                onClose={() => setPicked(null)}
+              />
             )}
 
             {module && (
@@ -1060,29 +1475,6 @@ export default function PipelineMap() {
 }
 
 // ====================================================================== 右侧面板
-
-function PanelHead({ title, sub, onClose }: { title: string; sub: string; onClose: () => void }) {
-  return (
-    <div className="flex items-start gap-2">
-      <div className="min-w-0 flex-1">
-        <h3 className="text-sm font-semibold">{title}</h3>
-        <p className="mt-0.5 text-ink-soft">{sub}</p>
-      </div>
-      <button onClick={onClose} className="shrink-0 rounded px-1.5 text-base leading-none text-ink-soft hover:bg-surface-alt" title="关掉（Esc）">
-        ×
-      </button>
-    </div>
-  )
-}
-
-function Block({ title, children }: { title: string; children: React.ReactNode }) {
-  return (
-    <div className="space-y-2">
-      <p className="text-[11px] font-semibold tracking-wide text-ink-soft">{title}</p>
-      {children}
-    </div>
-  )
-}
 
 function ModulePanel({
   module, live, edges, byKey, settings, busy, save, unitBusy, setUnit, nameOf, onClose,

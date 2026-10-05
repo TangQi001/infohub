@@ -172,6 +172,12 @@ EDITABLE: tuple[Field, ...] = (
     Field("createhub_upload_kuaishou", "bool", True, "createhub", "上传到快手"),
     Field("createhub_upload_xiaohongshu", "bool", False, "createhub", "上传到小红书", (),
           "小红书每次发布都要扫码验证，自动上传基本发不出去，默认关。"),
+    # 2026-10-05：五条写死的自动线迁移成节点式视频管线（services/flows_migrate.py）。
+    # worker 第一次起来时迁一次、把它置 true；之后不再迁。手动改回 false 会再迁一次——
+    # 已经有同名默认管线的会跳过，不会重复建。
+    Field("createhub_flows_migrated", "bool", False, "createhub", "自动出片已迁移成视频管线", (),
+          "内部标记：五条自动线（日报片、日报挑选题、收藏出片、教程片、文件夹管线）已经迁成视频管线，"
+          "旧开关已关掉。一般不用动。"),
 
     # -- models -------------------------------------------------------------
     # 产线上调模型的几处。值写成 provider/model。

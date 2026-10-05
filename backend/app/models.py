@@ -348,6 +348,12 @@ class CreateTask(Base):
         Integer, nullable=False, default=0, server_default=text("0")
     )
 
+    # 节点式视频管线（2026-10-05，docs/flows.md）排的任务：哪条管线、排的那一刻这条管线的设置快照
+    # （engine / beatreel_template / screenshots / brief / auto_upload / upload_platforms / accounts …，JSON）。
+    # 认领时盖在全局 job_options 上交给 runner（createhub.options_for_task）。别的来路排的任务两列都是 NULL。
+    pipeline_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    options: Mapped[str | None] = mapped_column(Text, default=None)
+
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
@@ -418,10 +424,43 @@ class VideoPipeline(Base):
     enabled: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    # 节点式管线的图（JSON，格式见 docs/flows.md）。NULL = 2026-10-03 的老文件夹管线，
+    # 还按上面 root/path/per_day/brief 由 services/pipelines.pipeline_pass 排（迁移后应该没有）。
+    graph: Mapped[str | None] = mapped_column(Text, default=None)
+    # 定时触发上次跑在哪天：{"节点 id": "YYYY-MM-DD"}（北京时间 / 日报时区）。一天一个触发只跑一次。
+    last_fired: Mapped[str | None] = mapped_column(Text, default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
     )
+
+
+class PipelineRun(Base):
+    """视频管线跑的一次（docs/flows.md「一次运行」）。
+
+    事件触发（日报生成完、收藏一篇）在接口里只记一条 pending，worker 一分钟内执行——不拖慢那个请求；
+    定时触发由 worker 自己记、自己跑；手动触发在请求里直接跑（有 AI 挑选节点的除外，留给 worker）。
+    log 是每个节点进/出多少条、说明和出错：{"n2": {"in": 0, "out": 12, "msgs": [...], "error": null}}。
+    """
+
+    __tablename__ = "pipeline_runs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # 不加外键：删管线时运行记录留着也无妨，查的时候按 pipeline_id 过滤。
+    pipeline_id: Mapped[int] = mapped_column(Integer, index=True)
+    # 从哪个触发节点出发；手动跑是 NULL（从每个触发节点出发）。
+    trigger_node: Mapped[str | None] = mapped_column(String(20), default=None)
+    # schedule / report / star / manual
+    trigger_kind: Mapped[str] = mapped_column(String(20), default="manual")
+    context: Mapped[str | None] = mapped_column(Text, default=None)
+    # pending -> running -> done | failed
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    log: Mapped[str | None] = mapped_column(Text, default=None)
+    task_ids: Mapped[str | None] = mapped_column(Text, default=None)
+    summary: Mapped[str | None] = mapped_column(Text, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class AssetGroup(Base):
