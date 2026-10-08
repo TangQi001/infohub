@@ -57,11 +57,34 @@ MAX_NODES = 60
 MAX_COUNT = 50
 
 
-def _f(key: str, kind: str, label: str, default: Any, help: str = "", choices: list | None = None) -> dict:
+def _f(key: str, kind: str, label: str, default: Any, help: str = "", choices: list | None = None,
+       when: dict | None = None) -> dict:
+    """when = {"field": 另一个字段的 key, "in": [值…]}：那个字段的值不在列表里时，表单上不显示这一项。
+    只管显示——藏起来的字段照样校验、照样存（换回那个引擎时原来的值还在）。"""
     out = {"key": key, "kind": kind, "label": label, "help": help, "default": default}
     if choices is not None:
         out["choices"] = choices
+    if when is not None:
+        out["when"] = when
     return out
+
+
+# 视频生成节点的「这条管线用哪个模型」（2026-10-08）。下拉选项直接借设置页那几项的，不另抄一份：
+# 设置里加了新模型，这里跟着有。"" = 跟设置走（认领那一刻 models.env 里是什么就用什么）。
+def _model_choices(setting: str) -> list[str]:
+    return [""] + list(runtime_settings.BY_KEY[setting].choices)
+
+
+# 老引擎的三项只在引擎是 legacy / follow 时显示，beatreel 的三项只在 beatreel / follow 时显示：
+# follow 认领时才知道走哪个引擎，两边都可能用上。
+WHEN_LEGACY = {"field": "engine", "in": ["follow", "legacy"]}
+WHEN_BEATREEL = {"field": "engine", "in": ["follow", "beatreel"]}
+# 快照 models 里的键 ← 节点字段（docs/flows.md「一次运行」3）。
+MODEL_FIELDS = {
+    "write": "write_model", "render": "render_model", "image": "image_model",
+    "beatreel_llm": "beatreel_llm", "beatreel_image": "beatreel_image", "beatreel_voice": "beatreel_voice",
+}
+MODEL_NAME_MAX = 200
 
 
 NODE_TYPES: list[dict] = [
@@ -162,6 +185,24 @@ NODE_TYPES: list[dict] = [
             _f("aspect", "choice", "画面方向", "", "留空跟设置走。", ["", "9:16", "16:9"]),
             _f("brief", "text", "要求", "", "交给每条视频的写稿要求：受众、口吻、时长、重点。"),
             _f("screenshots", "bool", "截原网页", True, "新闻片写稿时截原文网页（老引擎）。"),
+            # 这条管线自己的模型（2026-10-08）。留空 = 跟「模型设置」/「出片引擎」页走。只写名字，不写密钥。
+            _f("write_model", "choice", "写稿模型（老引擎）", "",
+               "pi 写口播稿和外行复述用的。留空跟设置「视频写稿 · 外行复述」走。",
+               _model_choices("model_content_factory_daily"), WHEN_LEGACY),
+            _f("render_model", "choice", "成稿模型（老引擎）", "",
+               "tuoken 把稿子拆成分镜（plan.mjs）用的；教程选题池里还没写的题，初稿也用它写。留空跟设置「教程写稿 · 成稿分镜」走。",
+               _model_choices("model_tuoken_pi"), WHEN_LEGACY),
+            _f("image_model", "choice", "讲解图模型（老引擎）", "",
+               "tuoken 画讲解图用的，走 junli。留空跟设置「讲解图生图模型」走。",
+               _model_choices("model_explain_image"), WHEN_LEGACY),
+            _f("beatreel_llm", "str", "写分镜模型（beatreel）", "",
+               "beatreel 写分镜、挑模板用的模型名（它自己 llm 网关上的名字）。留空跟「出片引擎」页的设置走。",
+               when=WHEN_BEATREEL),
+            _f("beatreel_image", "str", "生图模型（beatreel）", "",
+               "beatreel 生图的模型名。留空跟「出片引擎」页的设置走。", when=WHEN_BEATREEL),
+            _f("beatreel_voice", "str", "配音音色（beatreel）", "",
+               "beatreel 配音的音色 id（要是它当前配音服务认的音色）。留空跟「出片引擎」页的设置走。",
+               when=WHEN_BEATREEL),
         ],
     },
     # -- 确认 ---------------------------------------------------------------
@@ -243,6 +284,9 @@ def _check_config(nid: str, ntype: str, cfg: Any, errors: list[dict]) -> None:
         elif kind in ("str", "text", "template"):
             if not isinstance(v, str) or len(v) > 4000:
                 err(f"「{label}」要是不超过 4000 字的文字")
+            elif key in MODEL_FIELDS.values() and (len(v.strip()) > MODEL_NAME_MAX or any(ord(ch) < 32 or ord(ch) == 127 for ch in v)):
+                # beatreel 那边按同样的规矩拒（200 字以内、单行），这里先拦住，免得存进去了出片时才失败。
+                err(f"「{label}」要是 {MODEL_NAME_MAX} 字以内、一行的模型名")
         elif kind == "choice":
             if v not in field["choices"]:
                 err(f"「{label}」只能是 {' / '.join(repr(c) for c in field['choices'])}")
@@ -418,6 +462,8 @@ def options_snapshot(pipe_id: int, graph: dict, gen_id: str) -> dict:
     * 能走到的 review 里有一个是 manual 就不自动上传（平台和号照样记着，稿件台「通过」时预选）；
     * 没有 publish：auto_upload=false、upload_platforms=[]。
     * engine=follow、模板和画面方向留空时**不写进快照**：认领那一刻按设置里的值走（job_options）。
+    * models：节点里填了的模型（留空的不写；一个都没填就整个不写）。不按引擎筛：
+      follow 认领时才定引擎，两边的都带上，引擎只认自己那几个键。
     """
     by_id, down, _up = _adjacency(graph)
     gen = by_id[gen_id]
@@ -448,6 +494,10 @@ def options_snapshot(pipe_id: int, graph: dict, gen_id: str) -> dict:
         out["beatreel_template"] = str(cfg["template"]).strip()
     if cfg.get("aspect") in ("9:16", "16:9"):
         out["beatreel_aspect"] = cfg["aspect"]
+    models = {k: str(cfg.get(f) or "").strip() for k, f in MODEL_FIELDS.items()}
+    models = {k: v for k, v in models.items() if v}
+    if models:
+        out["models"] = models
     return out
 
 
@@ -1201,7 +1251,11 @@ def _node_desc(n: dict) -> str:
                         for p, a in targets.items())
     if ntype == "generate.video":
         eng = {"follow": "跟设置走", "legacy": "老引擎", "beatreel": "beatreel"}.get(cfg.get("engine"), cfg.get("engine"))
-        return f"排进视频队列（引擎：{eng}）" + (f"；要求：{str(cfg.get('brief'))[:60]}" if cfg.get("brief") else "")
+        names = {"write_model": "写稿", "render_model": "成稿", "image_model": "讲解图",
+                 "beatreel_llm": "分镜", "beatreel_image": "生图", "beatreel_voice": "音色"}
+        picked = [f"{n} {str(cfg[k]).split('/')[-1]}" for k, n in names.items() if str(cfg.get(k) or "").strip()]
+        return (f"排进视频队列（引擎：{eng}）" + (f"；模型：{'、'.join(picked)}" if picked else "")
+                + (f"；要求：{str(cfg.get('brief'))[:60]}" if cfg.get("brief") else ""))
     return t.get("desc", "")
 
 

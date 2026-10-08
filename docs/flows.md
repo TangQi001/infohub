@@ -47,17 +47,24 @@ watch.mjs → 分发器）不变，只是多认几个 options。
 | filter.limit | filter | items → items | count(int) | 只留前 N 条（每次运行） |
 | filter.daily_quota | filter | items → items | per_day(int) | 这条管线今天最多排 N 条（已排的算进去） |
 | filter.ai_pick | filter | items → items | instruction(text), count(int) | 让 AI 按要求从候选里挑 N 条 |
-| generate.video | generate | items → videos | engine(choice: follow/legacy/beatreel), template(template), aspect(choice: ""/9:16/16:9), brief(text), screenshots(bool) | 排进视频队列出片 |
+| generate.video | generate | items → videos | engine(choice: follow/legacy/beatreel), template(template), aspect(choice: ""/9:16/16:9), brief(text), screenshots(bool)；老引擎（when engine∈follow/legacy）：write_model、render_model、image_model(choice: "" + 设置里对应那项的选项)；beatreel（when engine∈follow/beatreel）：beatreel_llm、beatreel_image、beatreel_voice(str) | 排进视频队列出片；模型留空 = 跟设置走 |
 | review.gate | review | videos → videos | mode(choice: auto/manual，默认 auto) | auto：出完直接发；manual：停在稿件台「待确认」 |
 | publish.accounts | publish | videos → – | targets(platform_accounts) | 发到哪些平台、哪个号 |
 
-字段（fields 里每项）：`{key, kind, label, help, default, choices?}`，kind 是：
+字段（fields 里每项）：`{key, kind, label, help, default, choices?, when?}`，kind 是：
 `str` `text` `int` `bool` `choice` `time` `folder` `template` `platform_accounts`。
+
+- `when`（可选）：`{"field": "engine", "in": ["follow", "legacy"]}`——同一个节点里 `field` 那一项的值在 `in` 里才显示这一项。
+  只管表单显示：藏起来的字段照样校验、照样存、照样进快照（换回那个引擎时原来的值还在）。
 
 - `folder` 的值：`{"root": "wb", "path": "2026年09月01日"}`（root 是 services/file_roots.py 的键）。
 - `platform_accounts` 的值：`{"douyin": "a1", "kuaishou": "ai", "bilibili": "default"}`——
   键是要发的平台（不在里面就不发），值是账号 key、`"default"`（这个平台的默认号）或 `"ai"`（AI 按定位挑）。
 - `generate.video` 的 engine=`follow` 表示跟设置里的出片引擎走。
+- `generate.video` 的模型字段：`write_model` / `render_model` / `image_model` 的选项是 `""` 加设置页
+  `model_content_factory_daily` / `model_tuoken_pi` / `model_explain_image` 的选项（同一份列表，不另抄），值写成 `provider/model`；
+  `beatreel_llm` / `beatreel_image` / `beatreel_voice` 是 beatreel 自己网关上的模型名、配音服务认的音色 id（200 字以内、一行）。
+  `""` 一律是跟设置走。只放名字，不放密钥。
 
 校验（PUT 图时服务端做，前端也可以先做一遍）：至少一个 trigger；连线两端都存在、类型对得上；
 没有环；每个 generate 都能从某个 trigger 走到；publish 必须在某个 generate 下游。
@@ -71,7 +78,10 @@ watch.mjs → 分发器）不变，只是多认几个 options。
 3. generate 往下能走到的 review / publish 决定这条任务的 options 快照：
    `{"pipeline_id": 3, "engine": "beatreel", "beatreel_template": "auto", "beatreel_aspect": "",
      "screenshots": true, "brief": "…", "auto_upload": true,
-     "upload_platforms": ["douyin","kuaishou"], "accounts": {"douyin": "a1", "kuaishou": "ai"}}`
+     "upload_platforms": ["douyin","kuaishou"], "accounts": {"douyin": "a1", "kuaishou": "ai"},
+     "models": {"write": "nai-chat/deepseek-v4-pro", "beatreel_voice": "zh-CN-YunxiNeural"}}`
+   - models 只放节点里填了的（键：write、render、image、beatreel_llm、beatreel_image、beatreel_voice），一个都没填就整个不写。
+     不按引擎筛：follow 认领时才定引擎，两边的都带上，引擎只认自己那几个键。
    - 没有 publish：auto_upload=false、upload_platforms=[]。review 为 manual：auto_upload=false（但平台和号照样记着，稿件台点「通过」时预选）。
 4. 任务 origin = `pipe:<管线 id>`，create_tasks.pipeline_id = 管线 id。
 5. 每次运行记一条 pipeline_runs：触发、每个节点进/出多少条、排了哪些任务、出错信息。
@@ -79,6 +89,7 @@ watch.mjs → 分发器）不变，只是多认几个 options。
 ## 队列以下多认的东西
 
 - `/createhub/tasks/jobs/next` 发给 runner 的 options：任务自己有 options 就用它盖在全局 job_options 上。
+- options.models 也在认的键里（createhub.py 的 TASK_OPTION_KEYS；models 里只留认得的键、非空字符串）。
 - 两个出片引擎（pipeline/content-factory/from-createhub.mjs、pipeline/engines/beatreel.mjs）
   写 frontmatter 时：`上传平台` 照旧；options.accounts 里是具体账号 key 的写进 `上传账号: douyin=a1;bilibili=main`；
   值是 `ai` 的写 `挑号: ai`（watch.mjs 交给分发器前按这个用 AI 挑）；`default` 不写（watch.mjs 用默认号）。
@@ -127,3 +138,28 @@ watch.mjs → 分发器）不变，只是多认几个 options。
   重试时已经写过的题直接用，不再花一次钱。
 - 自己写的稿没有出处，frontmatter 不写「署名」。
 - 流程图：「视频生成」后面那根线画成点线，标「经 ③ 出片」——视频生成只是排进出片队列，片子在 ③ 出片里做好再回到管线的确认、发布。
+
+## 每条管线自己的模型（2026-10-08）
+
+「视频生成」节点可以给这条管线单独指定模型，留空的照旧跟设置走（老管线没有这几个字段，行为不变）。
+
+| 节点字段 | 快照 models 键 | 谁用、怎么生效 |
+| --- | --- | --- |
+| write_model | write | 老引擎 from-createhub.mjs：pi 写稿和外行复述的 `--provider/--model`（按第一个 `/` 拆），盖过 CF_DAILY_* |
+| render_model | render | 老引擎：给所有子进程设 `TUOKEN_PI_PROVIDER` / `TUOKEN_PI_MODEL`——render-one → tuoken render-poll（成稿 plan.mjs），以及教程选题池写初稿的 tuoken writer.mjs（和设置里的 tuoken-pi 管同样两处）。beatreel 引擎拿教程选题时也认它（同一个 writer） |
+| image_model | image | 老引擎：`EXPLAIN_IMAGE_MODEL` = `/` 后面那一半（和 apply.mjs 渲染 models.env 的写法一样），explain-gen.mjs 读 |
+| beatreel_llm / beatreel_image / beatreel_voice | 同名 | beatreel.mjs 在 POST /jobs 里带 `config: {llm: {model}, image: {model}, tts: {voice}}`（只带填了的）。beatreel 只收这几项（外加 tts.model），别的键直接拒；存成任务目录里的 config.override.json，只交给那个任务的子进程（环境变量 BEATREEL_CONFIG_OVERRIDE），盖在 config.json 和 BEATREEL_TTS_* 之上 |
+
+两个引擎开跑时都在日志里写一行「这条管线指定的模型」，哪个生效一眼看得见。
+
+## 流程图按区排（2026-10-08 晚）
+
+用户要的样子：左边素材，中间各条管线，「出片引擎」「确认」「发布」做成竖着的一溜，每条管线横着穿过去；
+每条管线的引擎、模型、发布平台各设各的，不是全体一套。
+
+- modules.json 的 map.zones：① 素材（trigger、source）→ ② 挑选（filter）→ ③ 出片引擎（generate）→ ④ 确认（review）→ ⑤ 发布（publish）。
+  管线节点按类别进区；系统模块按 modules（点名，比如 review-gate 进 ④）或 lines 进区，排在区的下半截，是共用的部分；
+  哪个区都不归的（tuoken 教程看板、每日图文稿）进 map.extras 那张卡片。
+- 每条管线一横行（标题行带开关和上次运行），行里的线都是平的；管线节点和共用模块之间的线收成标签，指着才画。
+- 区里共用模块按区内连线分层，横排超过两列就竖过来排（出片引擎那一溜就是竖的）。
+- 「视频生成」后面那根线是点线、标「出好片后」：视频生成只排队，片子由 ③ 下面共用的出片调度和引擎做。

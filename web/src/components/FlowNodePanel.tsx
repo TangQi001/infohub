@@ -236,6 +236,8 @@ export default function FlowNodePanel({
               key={f.key}
               field={f}
               value={draft.config[f.key]}
+              config={draft.config}
+              type={t}
               onChange={(v) => setDraft((d) => ({ ...d, config: { ...d.config, [f.key]: v } }))}
             />
           ))}
@@ -276,6 +278,8 @@ export default function FlowNodePanel({
                       key={f.key}
                       field={f}
                       value={pending.config[f.key]}
+                      config={pending.config}
+                      type={pending.type}
                       onChange={(v) => setPending((p) => (p ? { ...p, config: { ...p.config, [f.key]: v } } : p))}
                     />
                   ))}

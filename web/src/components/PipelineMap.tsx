@@ -4,7 +4,7 @@ import {
   waitOps,
   type ModuleState,
   type SettingField,
-  type SystemGroup,
+  type SystemZone,
   type SystemEdge,
   type SystemModule,
   type SystemOverview as Overview,
@@ -60,10 +60,20 @@ const CARD_PAD = 18
 const CARD_HEAD = 30
 /** 卡片标题和节点之间给节点顶上的小标签（「← 📰 每日日报」）留的高度。 */
 const CARD_TAG = 14
-const CARD_GAP_Y = 22
 const CARD_MIN_W = 420
-/** beside 的卡片和左边那张之间的空。 */
-const SIDE_GAP = 40
+/** 区（竖着的带子）里左右留的边、区与区之间的空、区顶上标题占的高度；管线行与行之间的空。 */
+const ZONE_PAD = 16
+const ZONE_GAP = 28
+const ZONE_HEAD = 58
+const ROW_SPACE = 12
+/** modules.json 没写 map.zones 时的默认分区。 */
+const DEFAULT_ZONES: SystemZone[] = [
+  { id: 'z-src', title: '① 素材', categories: ['trigger', 'source'], lines: ['info', 'v-manual', 'v-tutorial'] },
+  { id: 'z-pick', title: '② 挑选', categories: ['filter'] },
+  { id: 'z-make', title: '③ 出片引擎', categories: ['generate'], lines: ['video'] },
+  { id: 'z-review', title: '④ 确认', categories: ['review'], modules: ['review-gate'] },
+  { id: 'z-pub', title: '⑤ 发布', categories: ['publish'], lines: ['upload'] },
+]
 /** 大卡片（来源、出片、发布）的边框色；管线卡片用管线自己的颜色。 */
 const GROUP_COLOR = '#94a3b8'
 
@@ -452,15 +462,18 @@ export default function PipelineMap() {
   }, [data])
 
   /**
-   * 整张图是一摞大卡片，从上往下讲一遍：① 素材从哪来 → ② 视频管线（一条一张） → ③ 出片 → ④ 确认和发布
-   * → 另外的老线。分哪几张、每张装哪几条线，看 modules.json 的 map.groups；没写的线归到最后的「其他」。
+   * 整张图按「区」从左往右排：① 素材 → ② 挑选 → ③ 出片引擎 → ④ 确认 → ⑤ 发布（modules.json 的 map.zones）。
+   * 每条视频管线是一横行，从左到右穿过这几个区：它的触发和素材节点落在 ①，筛选落在 ②，视频生成落在 ③，
+   * 确认落在 ④，发布落在 ⑤——同一行里的线都是平的，管线之间一根都不交叉。
+   * 每个区下面是这个区各条管线**共用**的部分（出片引擎那一溜：队列、出片调度、写稿、渲染……；
+   * 发布那一溜：分发器、各平台），区就是一条竖着的带子，每条管线都从里面穿过去。
+   * 管线自己的引擎、模型、发哪些平台，设在它在那个区里的节点上，不是全体一套。
    *
-   * 每张卡片只按**卡片里面**的连线排（layerCard：分层 + barycenter + 纵向松弛，不是一格一格的表格），
-   * 所以卡片之间不会有线互相穿。2026-10-08 之前是全部模块一起分层、再折成两行，
-   * 四条管线各有三根线伸进共用部分，满屏交叉。
+   * 区里共用模块的排法：按区里的连线分层（layerCard）。横着排太宽（出片引擎一串五层）就竖过来排，
+   * 区别被一串模块撑得老宽、管线那一行在里面空着一大段。
    *
-   * 卡片之间的连线（cross）平时不画，两头各贴一个小标签（「← 📰 每日日报」「→ 📥 队列」「← 4 条管线」）；
-   * 指着或选中一头、或者点亮一条管线时才画成虚线。
+   * 管线节点和共用模块之间的线（日报 → 触发、视频生成 → 队列、发布 → 分发器……）平时不画，
+   * 两头贴小标签；指着、选中一头，或点亮这条管线时画成虚线。不进任何区的老线（map.extras）在最下面单独一张卡片。
    */
   const layout = useMemo(() => {
     const isPipe = (line: string) => line.startsWith('pipe-')
@@ -480,17 +493,91 @@ export default function PipelineMap() {
       }
     }
 
-    // ---- 分组
-    const sysLines = lanes.filter((l) => !isPipe(l.id)).map((l) => l.id)
-    const groups: SystemGroup[] = data?.map?.groups?.length
-      ? data.map.groups.map((g) => ({ ...g }))
-      : [
-          { id: 'g-pipes', title: '视频管线', pipelines: true },
-          { id: 'g-sys', title: '系统', lines: sysLines },
-        ]
-    const claimed = new Set(groups.flatMap((g) => g.lines ?? []))
-    const rest = sysLines.filter((l) => !claimed.has(l))
-    if (rest.length) groups.push({ id: 'g-rest', title: '其他', lines: rest })
+    // ---- 区和归属
+    const zones: SystemZone[] = data?.map?.zones?.length ? data.map.zones : DEFAULT_ZONES
+    const sysLanes = lanes.filter((l) => !isPipe(l.id))
+    const zoneOfMod = new Map<string, number>()
+    zones.forEach((z, zi) => (z.modules ?? []).forEach((id) => zoneOfMod.set(id, zi)))
+    zones.forEach((z, zi) =>
+      sysLanes
+        .filter((l) => (z.lines ?? []).includes(l.id))
+        .forEach((l) => l.mods.forEach((m) => zoneOfMod.has(m.id) || zoneOfMod.set(m.id, zi))),
+    )
+    const extras = sysLanes.flatMap((l) => l.mods.map((m) => m.id)).filter((id) => !zoneOfMod.has(id))
+    const catOf = (m: FlowModule) => {
+      const ref = flowRefOf(m)
+      const t = m.flow?.type ?? (ref ? pipes?.find((p) => p.id === ref.pid)?.graph?.nodes.find((n) => n.id === ref.nid)?.type : '')
+      return String(t ?? '').split('.')[0]
+    }
+    const zoneOfCat = (cat: string) => {
+      const i = zones.findIndex((z) => (z.categories ?? []).includes(cat))
+      return i === -1 ? zones.length - 1 : i
+    }
+
+    // ---- 每条管线：节点按管线自己的连线分先后（最长路径），各进各的区
+    const pipeLanes = lanes.filter((l) => isPipe(l.id))
+    const pipeEdges = edges.filter((e) => e.from.startsWith('flow-') && e.to.startsWith('flow-'))
+    const rowsOf = pipeLanes.map((lane) => {
+      const nids = lane.mods.map((m) => m.id)
+      const inLane = new Set(nids)
+      const pre = new Map<string, string[]>()
+      for (const e of pipeEdges) if (inLane.has(e.to) && inLane.has(e.from)) pre.set(e.to, [...(pre.get(e.to) ?? []), e.from])
+      const rk = new Map<string, number>()
+      const busyIds = new Set<string>()
+      const rankIn = (id: string): number => {
+        const known = rk.get(id)
+        if (known !== undefined) return known
+        if (busyIds.has(id)) return 0
+        busyIds.add(id)
+        const p = pre.get(id) ?? []
+        const v = p.length ? Math.max(...p.map((x) => rankIn(x) + 1)) : 0
+        busyIds.delete(id)
+        rk.set(id, v)
+        return v
+      }
+      nids.forEach(rankIn)
+      const perZone: string[][] = zones.map(() => [])
+      lane.mods
+        .slice()
+        .sort((a, b) => (rk.get(a.id) ?? 0) - (rk.get(b.id) ?? 0) || nids.indexOf(a.id) - nids.indexOf(b.id))
+        .forEach((m) => perZone[zoneOfCat(catOf(m as FlowModule))].push(m.id))
+      return { lane, perZone }
+    })
+
+    // ---- 区里共用的那部分：横排太宽就竖排
+    const colW = NODE_W + CARD_GAP_X
+    const shared = zones.map((_, zi) => {
+      const sids = mods.filter((m) => zoneOfMod.get(m.id) === zi).map((m) => m.id)
+      if (!sids.length) return { pos: new Map<string, { x: number; y: number }>(), cols: 0, h: 0 }
+      const flat = layerCard(sids, edges, CARD_GAP_X)
+      const flatCols = Math.round((flat.w + CARD_GAP_X) / colW)
+      if (flatCols <= 2) return { pos: flat.pos, cols: flatCols, h: flat.h }
+      // 竖过来：原来的层变成行，层里的先后变成列。
+      const vstep = NODE_H + 72 // 比 NODE_H + 60 高：竖排的连线才走「从上面方块底下出、下面方块顶上进」那种画法
+      const byRank = new Map<number, [string, number][]>()
+      for (const [id, p] of flat.pos) {
+        const r = Math.round(p.x / colW)
+        byRank.set(r, [...(byRank.get(r) ?? []), [id, p.y]])
+      }
+      const tpos = new Map<string, { x: number; y: number }>()
+      for (const [r, list] of byRank) {
+        list.sort((p, q) => p[1] - q[1]).forEach(([id], i) => tpos.set(id, { x: i * colW, y: r * vstep }))
+      }
+      const tCols = Math.max(...[...byRank.values()].map((l) => l.length))
+      if (tCols >= flatCols) return { pos: flat.pos, cols: flatCols, h: flat.h }
+      return { pos: tpos, cols: tCols, h: Math.max(...[...tpos.values()].map((p) => p.y)) + NODE_H }
+    })
+
+    // ---- 区的宽度和位置
+    const need = zones.map((_, zi) => Math.max(1, shared[zi].cols, ...rowsOf.map((r) => r.perZone[zi].length)))
+    const zx: number[] = []
+    let x = PAD
+    for (let zi = 0; zi < zones.length; zi++) {
+      zx.push(x)
+      x += ZONE_PAD * 2 + need[zi] * colW - CARD_GAP_X + ZONE_GAP
+    }
+    const right = x - ZONE_GAP
+    const zw = zones.map((_, zi) => ZONE_PAD * 2 + need[zi] * colW - CARD_GAP_X)
 
     type Card = {
       id: string
@@ -508,58 +595,69 @@ export default function PipelineMap() {
     const cards: Card[] = []
     const rows: { y: number; label: string }[] = []
     const pos = new Map<string, { x: number; y: number }>()
-    let bottom = PAD - CARD_GAP_Y // 已经摆下的最低处
-    let prev: Card | null = null
-    const place = (card: Omit<Card, 'x' | 'y' | 'w' | 'h'>, beside: boolean) => {
-      const lay = layerCard(card.mods, edges, CARD_GAP_X)
-      const w = Math.max(CARD_MIN_W, CARD_PAD * 2 + lay.w)
-      const h = CARD_HEAD + CARD_TAG + lay.h + CARD_PAD
-      const x = beside && prev ? prev.x + prev.w + SIDE_GAP : PAD
-      const y = beside && prev ? prev.y : bottom + CARD_GAP_Y
-      const c: Card = { ...card, x, y, w, h }
-      for (const [id, p] of lay.pos) pos.set(id, { x: x + CARD_PAD + p.x, y: y + CARD_HEAD + CARD_TAG + p.y })
-      cards.push(c)
-      bottom = Math.max(bottom, y + h)
-      prev = c
-    }
-    for (const g of groups) {
-      if (g.pipelines) {
-        const pipeLanes = lanes.filter((l) => isPipe(l.id))
-        if (!pipeLanes.length) continue
-        // 管线那组没有外框，一个小标题下面摞着各条管线的卡片。
-        rows.push({ y: bottom + CARD_GAP_Y + 18, label: `${g.title}${g.desc ? `　${g.desc}` : ''}` })
-        bottom += 26
-        for (const lane of pipeLanes) {
-          place(
-            {
-              id: lane.id,
-              kind: 'pipe',
-              title: lane.name.replace(/^管线 · /, ''),
-              desc: '',
-              color: colorOf(lane.id),
-              pipeline: lane.pipeline,
-              mods: lane.mods.map((m) => m.id),
-            },
-            false,
-          )
-        }
-        prev = null
-        continue
-      }
-      const groupMods = lanes.filter((l) => (g.lines ?? []).includes(l.id)).flatMap((l) => l.mods.map((m) => m.id))
-      if (!groupMods.length) continue
-      place(
-        { id: g.id, kind: 'group', title: g.title, desc: g.desc ?? '', color: GROUP_COLOR, mods: groupMods },
-        Boolean(g.beside),
+
+    // 一行管线：标题（名字、开关、上次运行）一行，下面一排节点。
+    let y = PAD + ZONE_HEAD
+    const rowH = CARD_HEAD + CARD_TAG + NODE_H + 14
+    for (const { lane, perZone } of rowsOf) {
+      perZone.forEach((list, zi) =>
+        list.forEach((id, i) => pos.set(id, { x: zx[zi] + ZONE_PAD + i * colW, y: y + CARD_HEAD + CARD_TAG })),
       )
+      cards.push({
+        id: lane.id,
+        kind: 'pipe',
+        title: lane.name.replace(/^管线 · /, ''),
+        desc: '',
+        color: colorOf(lane.id),
+        pipeline: lane.pipeline,
+        mods: lane.mods.map((m) => m.id),
+        x: PAD - 10,
+        y,
+        w: right - PAD + 20,
+        h: rowH,
+      })
+      y += rowH + ROW_SPACE
     }
 
-    const cardOf = new Map(cards.flatMap((c) => c.mods.map((id) => [id, c.id] as const)))
-    const inner = edges.filter((e) => cardOf.get(e.from) === cardOf.get(e.to))
-    const cross = edges.filter((e) => cardOf.get(e.from) !== cardOf.get(e.to))
+    // 各区共用的部分，并排放在所有管线下面。
+    const sharedTop = y + (rowsOf.length ? 34 : 0)
+    if (shared.some((s) => s.cols)) rows.push({ y: sharedTop - 10, label: '各条管线共用的部分（每个区一溜，管线都从这里过）' })
+    let bottom = sharedTop
+    shared.forEach((s, zi) => {
+      for (const [id, p] of s.pos) pos.set(id, { x: zx[zi] + ZONE_PAD + p.x, y: sharedTop + CARD_TAG + p.y })
+      if (s.cols) bottom = Math.max(bottom, sharedTop + CARD_TAG + s.h)
+    })
+    const zoneRects = zones.map((z, zi) => ({ ...z, x: zx[zi], y: PAD, w: zw[zi], h: bottom + 24 - PAD }))
 
-    const width = Math.max(0, ...cards.map((c) => c.x + c.w)) + PAD
-    const height = Math.max(0, ...cards.map((c) => c.y + c.h)) + PAD
+    // 不进任何区的老线：最下面一张卡片。
+    if (extras.length) {
+      const lay = layerCard(extras, edges, CARD_GAP_X)
+      const cy = bottom + 24 + 40
+      const ex = data?.map?.extras
+      for (const [id, p] of lay.pos) pos.set(id, { x: PAD + CARD_PAD + p.x, y: cy + CARD_HEAD + CARD_TAG + p.y })
+      cards.push({
+        id: 'extras',
+        kind: 'group',
+        title: ex?.title ?? '其他',
+        desc: ex?.desc ?? '',
+        color: GROUP_COLOR,
+        mods: extras,
+        x: PAD,
+        y: cy,
+        w: Math.max(CARD_MIN_W, CARD_PAD * 2 + lay.w),
+        h: CARD_HEAD + CARD_TAG + lay.h + CARD_PAD,
+      })
+    }
+
+    // 管线节点 ↔ 共用模块、老线卡片 ↔ 别处：收成标签。其余（同一行管线、共用部分之间）照画。
+    const extraSet = new Set(extras)
+    const isCross = (e: { from: string; to: string }) =>
+      e.from.startsWith('flow-') !== e.to.startsWith('flow-') || extraSet.has(e.from) !== extraSet.has(e.to)
+    const inner = edges.filter((e) => !isCross(e))
+    const cross = edges.filter(isCross)
+
+    const width = Math.max(right, ...cards.map((c) => c.x + c.w)) + PAD
+    const height = Math.max(bottom + 24, ...cards.map((c) => c.y + c.h)) + PAD
 
     const bands = lanes.map((lane) => ({
       id: lane.id,
@@ -571,8 +669,8 @@ export default function PipelineMap() {
       pipeline: lane.pipeline,
       mods: lane.mods.map((m) => m.id),
     }))
-    return { pos, bands, width, height, edges: inner, cross, cards, rows }
-  }, [lanes, data])
+    return { pos, bands, width, height, edges: inner, cross, cards, rows, zones: zoneRects }
+  }, [lanes, data, pipes])
 
   const drawn = useMemo(() => {
     const lineOf = new Map((data?.modules ?? []).map((m) => [m.id, m.line]))
@@ -1347,6 +1445,31 @@ export default function PipelineMap() {
               <rect width="100%" height="100%" fill="url(#pm-grid)" />
 
               <g transform={`translate(${view.x} ${view.y}) scale(${view.k})`}>
+                {layout.zones.map((z) => (
+                  // 区：竖着的一条带子，管线行从里面横穿过去，下半截是这个区共用的模块。
+                  <g key={z.id} pointerEvents="none">
+                    <rect
+                      x={z.x}
+                      y={z.y}
+                      width={z.w}
+                      height={z.h}
+                      rx={18}
+                      fill={GROUP_COLOR}
+                      fillOpacity={0.06}
+                      stroke={GROUP_COLOR}
+                      strokeOpacity={0.35}
+                      strokeDasharray="5 5"
+                    />
+                    <text x={z.x + ZONE_PAD} y={z.y + 25} className="fill-ink text-[15px] font-semibold">
+                      {z.title}
+                    </text>
+                    {z.desc && (
+                      <text x={z.x + ZONE_PAD} y={z.y + 44} className="fill-ink-soft text-[11px]">
+                        {fitText(z.desc, (z.w - 2 * ZONE_PAD) / 11)}
+                      </text>
+                    )}
+                  </g>
+                ))}
                 {layout.rows.map((r) => (
                   <text key={r.label} x={PAD} y={r.y} className="fill-ink-soft text-[13px] font-semibold tracking-wide">
                     {r.label}
@@ -1454,8 +1577,8 @@ export default function PipelineMap() {
                           strokeWidth={3.5}
                           paintOrder="stroke"
                         >
-                          经 ③ 出片
-                          <title>视频生成只是把这条排进出片队列；片子在下面「③ 出片」里做好，再回到这里确认、发布</title>
+                          出好片后
+                          <title>视频生成只是把这条排进出片队列；片子由「③ 出片引擎」下面共用的出片调度和引擎做好，再到这条管线的确认、发布</title>
                         </text>
                       )}
                       {on && !viaMake && (

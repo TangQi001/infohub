@@ -903,14 +903,17 @@ export interface SystemEdge {
   invert?: boolean
 }
 
-/** 流程图上的一张大卡片：按 lines 归组；pipelines 那组放视频管线卡片；beside 摆在上一张右边。 */
-export interface SystemGroup {
+/**
+ * 流程图上的一个区（竖着的带子）：每条管线按节点类别（categories：trigger/source/filter/generate/review/publish）
+ * 把节点放进对应的区；系统模块按 modules（点名）或 lines（整条线）归进来，排在区的下半截，是各条管线共用的。
+ */
+export interface SystemZone {
   id: string
   title: string
   desc?: string
+  categories?: string[]
   lines?: string[]
-  pipelines?: boolean
-  beside?: boolean
+  modules?: string[]
 }
 
 export interface SystemOverview {
@@ -928,7 +931,7 @@ export interface SystemOverview {
   modules?: SystemModule[]
   edges?: SystemEdge[]
   /** 流程图页画哪几条线、哪些模块不画（modules.json 的 map 段，采集器原样带过来）。 */
-  map?: { lines?: string[]; hide?: string[]; groups?: SystemGroup[] }
+  map?: { lines?: string[]; hide?: string[]; zones?: SystemZone[]; extras?: { title?: string; desc?: string } }
   live: Record<string, string[]>
   settings: Record<string, string | number | boolean>
 }

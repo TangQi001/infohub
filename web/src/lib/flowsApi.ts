@@ -28,6 +28,8 @@ export interface NodeField {
   help?: string
   default?: unknown
   choices?: RawChoice[]
+  /** 同一个节点里 field 那一项的值在 in 里才显示这一项（只管显示，藏起来的值照样存）。 */
+  when?: { field: string; in: string[] }
 }
 
 export interface NodeType {
@@ -258,6 +260,18 @@ const choiceLabel = (field: NodeField | undefined, value: unknown) => {
   return choiceOptions(field).find((o) => o.value === v)?.label ?? CHOICE_TEXT[v] ?? v
 }
 
+/** 按 when 判断这一项现在显不显示。依赖的那一项还没值时按它的默认值算（新加的节点 engine 默认 follow）。 */
+export function fieldVisible(field: NodeField, config: Record<string, unknown> | null | undefined, t?: NodeType): boolean {
+  const w = field.when
+  if (!w) return true
+  let v = config?.[w.field]
+  if (v === undefined || v === null) {
+    const dep = t?.fields.find((f) => f.key === w.field)
+    v = dep ? fieldDefault(dep) : ''
+  }
+  return w.in.includes(String(v))
+}
+
 /** 一个字段的默认值；没给 default 的按类型给个空的。 */
 export function fieldDefault(f: NodeField): unknown {
   if (f.default !== undefined && f.default !== null) {
@@ -372,6 +386,16 @@ export function nextTypes(types: NodeType[], from: NodeType | undefined): NodeTy
 
 const n = (v: unknown, d = 0) => (typeof v === 'number' ? v : Number(v ?? d) || d)
 
+/** 视频生成节点里的模型字段 → 方块上的简称，以及哪个引擎下它算数（follow 两边都算）。 */
+const MODEL_HINTS: [string, string, string[]][] = [
+  ['write_model', '写稿', ['follow', 'legacy']],
+  ['render_model', '成稿', ['follow', 'legacy']],
+  ['image_model', '讲解图', ['follow', 'legacy']],
+  ['beatreel_llm', '分镜', ['follow', 'beatreel']],
+  ['beatreel_image', '生图', ['follow', 'beatreel']],
+  ['beatreel_voice', '音色', ['follow', 'beatreel']],
+]
+
 /** 方块上第二行的那句话：「每天 08:00」「前 2 条」「抖音·快手」。 */
 export function configSummary(
   node: { type: string; config?: Record<string, unknown> | null },
@@ -413,8 +437,14 @@ export function configSummary(
     case 'generate.video': {
       const eng = String(c.engine ?? 'follow')
       const tpl = String(c.template ?? '')
-      const e = eng === 'follow' ? '跟设置' : eng
-      return tpl && tpl !== 'auto' && eng !== 'legacy' ? `${e} · ${tpl}` : e
+      const e = eng === 'follow' ? '跟设置' : eng === 'legacy' ? '老引擎' : eng
+      const head = tpl && tpl !== 'auto' && eng !== 'legacy' ? `${e} · ${tpl}` : e
+      // 管线自己指定了模型就带一句，只说第一个（方块上放不下更多），还有别的写「等 N 项」。
+      const picked = MODEL_HINTS.filter(([k, , engines]) => engines.includes(eng) && String(c[k] ?? '').trim())
+      if (!picked.length) return head
+      const [k, name] = picked[0]
+      const more = picked.length > 1 ? ` 等 ${picked.length} 项` : ''
+      return `${head} · ${name} ${String(c[k]).trim().split('/').pop()}${more}`
     }
     case 'review.gate':
       return String(c.mode ?? 'auto') === 'manual' ? '人工确认' : '自动通过'

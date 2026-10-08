@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { api, type FileListing, type FileRoot } from '../lib/api'
-import { choiceOptions, type NodeField } from '../lib/flowsApi'
+import { choiceOptions, fieldVisible, type NodeField, type NodeType } from '../lib/flowsApi'
 import { Toggle } from './Settings'
 
 /**
@@ -64,13 +64,18 @@ export const useAccounts = (want = true) => useLoaded(want, loadAccounts)
 // ------------------------------------------------------------------ 一项
 
 export function FlowField({
-  field, value, onChange, disabled,
+  field, value, onChange, disabled, config, type,
 }: {
   field: NodeField
   value: unknown
   onChange: (v: unknown) => void
   disabled?: boolean
+  /** 这个节点眼下（还没保存）的整份配置：字段带 when 时按它决定显不显示，例如引擎选 beatreel 就藏掉老引擎的模型。 */
+  config?: Record<string, unknown>
+  /** 节点类型：when 依赖的那一项还没值时按它的默认值算。 */
+  type?: NodeType
 }) {
+  if (config && !fieldVisible(field, config, type)) return null
   return (
     <div className="space-y-1.5 rounded-md border border-line bg-surface-alt/40 px-3 py-2">
       {field.kind === 'bool' ? (

@@ -449,8 +449,10 @@ def job_options(conf: dict, kind: CreateTaskKind | None = None) -> dict:
 # 管线任务的快照里认的键（docs/flows.md）。别的键不往 runner 那边传，免得一行坏数据带进奇怪的开关。
 TASK_OPTION_KEYS = (
     "screenshots", "auto_upload", "upload_platforms", "engine", "beatreel_template", "beatreel_aspect",
-    "brief", "accounts", "pipeline_id",
+    "brief", "accounts", "pipeline_id", "models",
 )
+# options.models 里认的键（视频管线「视频生成」节点的模型，2026-10-08）：值只是模型名 / 音色名。
+TASK_MODEL_KEYS = ("write", "render", "image", "beatreel_llm", "beatreel_image", "beatreel_voice")
 
 
 def options_for_task(conf: dict, task: CreateTask) -> dict:
@@ -468,6 +470,11 @@ def options_for_task(conf: dict, task: CreateTask) -> dict:
             snap = None
         if isinstance(snap, dict):
             out.update({k: v for k, v in snap.items() if k in TASK_OPTION_KEYS})
+            models = out.pop("models", None)
+            if isinstance(models, dict):
+                models = {k: v.strip() for k, v in models.items() if k in TASK_MODEL_KEYS and isinstance(v, str) and v.strip()}
+                if models:
+                    out["models"] = models
     if task.kind in (CreateTaskKind.upload, CreateTaskKind.file):
         out["engine"] = "beatreel"
     return out
