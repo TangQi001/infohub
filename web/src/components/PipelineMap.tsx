@@ -54,6 +54,17 @@ const NODE_H = 60
 const COL_GAP = 96
 const ROW_GAP = 24
 const PAD = 48
+/** 视频管线卡片：节点间距比系统那块小（卡片里都是直线），卡片之间、卡片和系统之间留的空。 */
+const CARD_GAP_X = 52
+const CARD_PAD = 18
+const CARD_HEAD = 30
+/** 卡片标题和节点之间给节点顶上的小标签（「← 📰 每日日报」）留的高度。 */
+const CARD_TAG = 14
+const CARD_GAP_Y = 16
+const CARD_MIN_W = 420
+const SECTION_GAP = 84
+/** 系统那块超过这么多层才折成两行。管线拆出去以后只剩十来层，一行摆得下；折行的那几根长弯线反而最乱。 */
+const FOLD_AT = 14
 
 /** 每条线一个颜色。深浅两种主题下都看得清的中等饱和色；不认识的线（以后加的）用灰。 */
 const LINE_COLOR: Record<string, string> = {
@@ -179,6 +190,13 @@ function fitText(text: string, units: number): string {
   return text
 }
 
+/** 显示宽度，单位同 fitText：汉字和表情算 1，英文数字算 0.55。 */
+function textUnits(text: string): number {
+  let used = 0
+  for (const ch of text) used += /[\u0000-ÿ]/.test(ch) ? 0.55 : 1
+  return used
+}
+
 type Picked =
   | { kind: 'module'; id: string }
   | { kind: 'edge'; edge: SystemEdge }
@@ -291,19 +309,38 @@ export default function PipelineMap() {
   }, [data])
 
   /**
-   * 分层布局（没用库，模块就三四十个）：
+   * 图分两块，各排各的：
+   *
+   * 上面是**视频管线**，一条管线一张卡片。管线本来就是一条链（触发 → 素材 → 筛 → 出片 → 确认 → 发布），
+   * 卡片里只按它自己的连线排，所以卡片之间一根线都不交叉。2026-10-08 之前管线节点和下面的共用模块
+   * 混在一起分层，四条管线各有三根线伸进共用部分（日报 → 触发、出片 → 队列、发布 → 分发器），
+   * 再一折行，满屏交叉，看不清。
+   *
+   * 下面是**系统**：来源、出片、发布这些各条管线共用的模块，照旧按数据流自动分层（不是一线一行）：
    *   1. 每个模块的层 = 从源头到它最长的那条路有几步；纯来源往右挪到紧挨着它的下游，别孤零零吊在最左边。
    *   2. 层内的顺序按邻居的平均位置来回排几遍（barycenter），交叉少很多。
    *   3. 纵向位置先按顺序摞起来，再往邻居的平均高度拉几轮、撞了就推开——所以不是一格一格的表格。
+   *
+   * 两块之间的连线（cross）平时不画，两头各贴一个小标签（「← 📰 每日日报」「→ 📥 队列」「← 4 条管线」）；
+   * 指着或选中一头时才画成虚线。
    */
   const layout = useMemo(() => {
-    const mods = lanes.flatMap((l) => l.mods)
+    const isPipe = (line: string) => line.startsWith('pipe-')
+    const pipeLanes = lanes.filter((l) => isPipe(l.id))
+    const mods = lanes.filter((l) => !isPipe(l.id)).flatMap((l) => l.mods)
     const ids = new Set(mods.map((m) => m.id))
-    const lineOf = new Map(mods.map((m) => [m.id, m.line]))
+    const flowIds = new Set(pipeLanes.flatMap((l) => l.mods.map((m) => m.id)))
+    const lineOf = new Map(lanes.flatMap((l) => l.mods.map((m) => [m.id, m.line] as const)))
     const lineRank = new Map(lanes.map((l, i) => [l.id, i]))
     const seq = new Map(mods.map((m, i) => [m.id, i]))
     const all = data?.edges ?? []
     const edges = all.filter((e) => ids.has(e.from) && ids.has(e.to) && e.from !== e.to)
+    const pipeEdges = all.filter(
+      (e) => flowIds.has(e.from) && flowIds.has(e.to) && e.from !== e.to && lineOf.get(e.from) === lineOf.get(e.to),
+    )
+    const cross = all.filter(
+      (e) => (flowIds.has(e.from) && ids.has(e.to)) || (ids.has(e.from) && flowIds.has(e.to)),
+    )
     // 经过一个不画的模块（数据库、模型网关这些基础设施）的两段连线，合成一条画出来：
     // 不然「InfoHub 抓取 → 数据库 → 每日日报」断在中间，抓取那两格就孤零零吊在一边。
     const seen = new Set(edges.map((e) => `${e.from}>${e.to}`))
@@ -411,7 +448,7 @@ export default function PipelineMap() {
     // 折在「汇流点」——进来的连线最多的那个模块（就是出片队列）：上一行是从哪来、怎么选题，
     // 下一行是出片、确认、发布。进汇流点的线从上一行弯下来。
     const rows: { y: number; label: string }[] = []
-    if (maxRank + 1 >= 8) {
+    if (maxRank + 1 >= FOLD_AT) {
       // 折在中间那段里跨过去的连线最少的地方：两行差不多长，往下弯的线也最少。
       const n = maxRank + 1
       let cut = Math.ceil(n / 2)
@@ -433,10 +470,73 @@ export default function PipelineMap() {
         const p = pos.get(m.id)!
         pos.set(m.id, { x: p.x - cut * (NODE_W + COL_GAP), y: p.y + shiftY })
       }
-      rows.push({ y: PAD - 22, label: '① 前半段' }, { y: topEnd + 130 - 26, label: '② 后半段（接上一行）' })
+      rows.push({ y: PAD - 22, label: '系统 · 前半段' }, { y: topEnd + 130 - 26, label: '系统 · 后半段（接上一行）' })
+    } else if (mods.length) {
+      rows.push({ y: PAD - 22, label: '系统' })
     }
-    const width = Math.max(...[...pos.values()].map((p) => p.x)) + NODE_W + PAD
-    const height = Math.max(...[...pos.values()].map((p) => p.y)) + NODE_H + PAD
+
+    // ---- 视频管线：一条一张卡片，摞在系统上面。卡片里按这条管线自己的连线分层（一般就是一条直链；
+    // 有分叉的话同一层的节点上下摞着）。卡片宽度跟着链的长短走。
+    const cards: {
+      id: string
+      name: string
+      color: string
+      pipeline?: { id: number; enabled: boolean }
+      x: number
+      y: number
+      w: number
+      h: number
+    }[] = []
+    let cy = PAD
+    for (const lane of pipeLanes) {
+      const nids = lane.mods.map((m) => m.id)
+      const pre = new Map<string, string[]>()
+      for (const e of pipeEdges) {
+        if (lineOf.get(e.from) === lane.id) pre.set(e.to, [...(pre.get(e.to) ?? []), e.from])
+      }
+      const rk = new Map<string, number>()
+      const busyIds = new Set<string>()
+      const rankIn = (id: string): number => {
+        const known = rk.get(id)
+        if (known !== undefined) return known
+        if (busyIds.has(id)) return 0
+        busyIds.add(id)
+        const p = pre.get(id) ?? []
+        const v = p.length ? Math.max(...p.map((x) => rankIn(x) + 1)) : 0
+        busyIds.delete(id)
+        rk.set(id, v)
+        return v
+      }
+      nids.forEach(rankIn)
+      const colsP: string[][] = []
+      for (const id of nids) (colsP[rk.get(id) ?? 0] ??= []).push(id)
+      const ncol = Math.max(1, colsP.length)
+      const nrow = Math.max(1, ...colsP.map((c) => c?.length ?? 0))
+      const top = cy + CARD_HEAD + CARD_TAG
+      colsP.forEach((c, r) =>
+        c?.forEach((id, i) =>
+          pos.set(id, { x: PAD + CARD_PAD + r * (NODE_W + CARD_GAP_X), y: top + i * (NODE_H + ROW_GAP) }),
+        ),
+      )
+      const w = Math.max(CARD_MIN_W, CARD_PAD * 2 + ncol * (NODE_W + CARD_GAP_X) - CARD_GAP_X)
+      const h = CARD_HEAD + CARD_TAG + nrow * (NODE_H + ROW_GAP) - ROW_GAP + CARD_PAD
+      cards.push({ id: lane.id, name: lane.name, color: colorOf(lane.id), pipeline: lane.pipeline, x: PAD, y: cy, w, h })
+      cy += h + CARD_GAP_Y
+    }
+    if (cards.length) {
+      // 系统那块整体往下挪到卡片底下。
+      const shift = cy - CARD_GAP_Y + SECTION_GAP - PAD
+      for (const m of mods) {
+        const p = pos.get(m.id)
+        if (p) pos.set(m.id, { x: p.x, y: p.y + shift })
+      }
+      rows.forEach((r) => (r.y += shift))
+      rows.unshift({ y: PAD - 22, label: '视频管线（一条一张卡片；开关和 ⋯ 在上面那排）' })
+    }
+
+    const xs = [...pos.values()].map((p) => p.x + NODE_W)
+    const width = Math.max(0, ...xs, ...cards.map((c) => c.x + c.w)) + PAD
+    const height = Math.max(0, ...[...pos.values()].map((p) => p.y + NODE_H), ...cards.map((c) => c.y + c.h)) + PAD
 
     const bands = lanes.map((lane) => ({
       id: lane.id,
@@ -448,7 +548,7 @@ export default function PipelineMap() {
       pipeline: lane.pipeline,
       mods: lane.mods.map((m) => m.id),
     }))
-    return { pos, bands, width, height, edges, rows }
+    return { pos, bands, width, height, edges: [...edges, ...pipeEdges], cross, cards, rows }
   }, [lanes, data])
 
   const drawn = useMemo(() => {
@@ -498,15 +598,88 @@ export default function PipelineMap() {
   // 点上方的线路标签：只亮这条线的模块和它们的连线。
   const [focusLine, setFocusLine] = useState<string | null>(null)
   const related = useMemo(() => {
-    if (!focusId && focusLine) return new Set(layout.bands.find((b) => b.id === focusLine)?.mods ?? [])
+    if (!focusId && focusLine) {
+      const s = new Set(layout.bands.find((b) => b.id === focusLine)?.mods ?? [])
+      // 点亮一条管线时，把它连到的系统模块（日报、队列、分发器）也亮着。
+      for (const e of layout.cross) {
+        if (s.has(e.from)) s.add(e.to)
+        else if (s.has(e.to)) s.add(e.from)
+      }
+      return s
+    }
     if (!focusId) return null
     const s = new Set([focusId])
-    for (const { e } of drawn) {
+    for (const e of [...drawn.map((x) => x.e), ...layout.cross]) {
       if (e.from === focusId) s.add(e.to)
       if (e.to === focusId) s.add(e.from)
     }
     return s
   }, [focusId, focusLine, drawn, layout])
+
+  /**
+   * 管线和系统之间的线：只画指着/选中的那头连出去的，或者点亮的那条管线的。
+   * 两头一个在上面的卡片里、一个在下面，从起点右边出、终点左边进，弯一下。
+   */
+  const crossShown = useMemo(() => {
+    const lineOf = new Map((data?.modules ?? []).map((m) => [m.id, m.line]))
+    return layout.cross
+      .filter((e) =>
+        focusId
+          ? e.from === focusId || e.to === focusId
+          : focusLine !== null && (lineOf.get(e.from) === focusLine || lineOf.get(e.to) === focusLine),
+      )
+      .map((e) => {
+        const a = layout.pos.get(e.from)
+        const b = layout.pos.get(e.to)
+        if (!a || !b) return null
+        const x1 = a.x + NODE_W
+        const y1 = a.y + NODE_H / 2
+        const x2 = b.x
+        const y2 = b.y + NODE_H / 2
+        const dx = Math.max(90, Math.abs(x2 - x1) * 0.5)
+        const pipeEnd = e.from.startsWith('flow-') ? e.from : e.to
+        return {
+          e,
+          d: `M ${x1} ${y1} C ${x1 + dx} ${y1} ${x2 - dx} ${y2} ${x2 - 9} ${y2}`,
+          color: colorOf(lineOf.get(pipeEnd) ?? ''),
+        }
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+  }, [layout, data, focusId, focusLine])
+
+  /**
+   * 节点顶上的小标签，替代那些不画的线：管线节点写它连着哪个系统模块，
+   * 系统模块写有几条管线连着它。
+   */
+  const tags = useMemo(() => {
+    const mods = new Map(((data?.modules ?? []) as FlowModule[]).map((m) => [m.id, m]))
+    const short = (id: string) => {
+      const m = mods.get(id)
+      return `${m ? iconOf(m, typeMap) : ''} ${fitText(m?.name ?? id, 7)}`.trim()
+    }
+    const out = new Map<string, string[]>()
+    const add = (id: string, t: string) => out.set(id, [...(out.get(id) ?? []), t])
+    const fan = new Map<string, { inn: Set<string>; out: Set<string> }>()
+    const pipeOfMod = (id: string) => /^flow-(\d+)-/.exec(id)?.[1] ?? id
+    for (const e of layout.cross) {
+      if (e.from.startsWith('flow-')) {
+        add(e.from, `→ ${short(e.to)}`)
+        const f = fan.get(e.to) ?? { inn: new Set(), out: new Set() }
+        f.inn.add(pipeOfMod(e.from))
+        fan.set(e.to, f)
+      } else {
+        add(e.to, `← ${short(e.from)}`)
+        const f = fan.get(e.from) ?? { inn: new Set(), out: new Set() }
+        f.out.add(pipeOfMod(e.to))
+        fan.set(e.from, f)
+      }
+    }
+    for (const [id, f] of fan) {
+      if (f.inn.size) add(id, `← ${f.inn.size} 条管线`)
+      if (f.out.size) add(id, `→ ${f.out.size} 条管线`)
+    }
+    return new Map([...out].map(([id, ts]) => [id, ts.join('  ')]))
+  }, [layout, data, typeMap])
 
   // ------------------------------------------------------------------ 视角：缩放和平移
   const wrapRef = useRef<HTMLDivElement>(null)
@@ -514,6 +687,7 @@ export default function PipelineMap() {
   const [panning, setPanning] = useState(false)
   const touched = useRef(false)
   const fitted = useRef(false)
+  const fitMode = useRef(false)
   const pointers = useRef(new Map<number, { x: number; y: number }>())
   const drag = useRef<{ id: number; sx: number; sy: number; vx: number; vy: number; moved: boolean } | null>(null)
   const pinch = useRef<{ dist: number; cx: number; cy: number; view: View } | null>(null)
@@ -569,11 +743,12 @@ export default function PipelineMap() {
     const el = wrapRef.current
     if (!el) return
     const ro = new ResizeObserver(() => {
-      if (fitted.current && !touched.current) initialView()
+      // 点过「适应窗口」就一直按整张放，别被刚建的监听（数据一刷新就重建）打回初始视角。
+      if (fitted.current && !touched.current) (fitMode.current ? fit : initialView)()
     })
     ro.observe(el)
     return () => ro.disconnect()
-  }, [initialView])
+  }, [initialView, fit])
 
   // 滚轮缩放。React 的 onWheel 是 passive 的，preventDefault 拦不住页面滚动，只能自己挂原生监听。
   useEffect(() => {
@@ -917,7 +1092,7 @@ export default function PipelineMap() {
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">🧭 产线流程图</h2>
           <p className="mt-0.5 truncate text-xs text-ink-soft">
-            数据从左往右流：来源 → 排队 → 出片 → 确认 → 发布。颜色是线路，上面一排是各条线的开关。点方块看详情、改设置；滚轮缩放，拖动平移。
+            上面一张卡片一条视频管线，下面是它们共用的来源、出片和发布。两块之间的线收成方块顶上的小标签，指着方块才画出来。点方块看详情、改设置；滚轮缩放，拖动平移。
           </p>
         </div>
         {masterBand?.unit && (
@@ -1100,6 +1275,60 @@ export default function PipelineMap() {
                     {r.label}
                   </text>
                 ))}
+                {layout.cards.map((c) => {
+                  const p = c.pipeline ? pipeOf(c.pipeline.id) : undefined
+                  const on = c.pipeline?.enabled ?? true
+                  const lit = focusLine === c.id
+                  const faded = related !== null && !lit && !(layout.bands.find((b) => b.id === c.id)?.mods ?? []).some((id) => related.has(id))
+                  const last = p?.last_run
+                  const when = last?.at
+                    ? new Date(last.at).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Shanghai' })
+                    : ''
+                  const status = [
+                    on ? '' : '关着',
+                    last ? `上次 ${when}${last.summary ? ` · ${last.summary}` : ''}` : '还没跑过',
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')
+                  return (
+                    <g key={c.id} opacity={faded ? 0.35 : 1}>
+                      <rect
+                        x={c.x}
+                        y={c.y}
+                        width={c.w}
+                        height={c.h}
+                        rx={20}
+                        fill={c.color}
+                        fillOpacity={lit ? 0.09 : 0.045}
+                        stroke={c.color}
+                        strokeOpacity={lit ? 0.7 : on ? 0.3 : 0.2}
+                        strokeWidth={lit ? 2 : 1.2}
+                        strokeDasharray={on ? undefined : '6 5'}
+                      />
+                      <g
+                        data-node
+                        className="cursor-pointer"
+                        onClick={() => {
+                          setPicked(null)
+                          setFocusLine((cur) => (cur === c.id ? null : c.id))
+                        }}
+                      >
+                        <circle cx={c.x + CARD_PAD + 5} cy={c.y + 19} r={5} fill={c.color} fillOpacity={on ? 1 : 0.4} />
+                        <text x={c.x + CARD_PAD + 16} y={c.y + 23.5} className={`text-[13px] font-semibold ${on ? 'fill-ink' : 'fill-ink-soft'}`}>
+                          {c.name.replace(/^管线 · /, '')}
+                        </text>
+                        <text
+                          x={c.x + CARD_PAD + 22 + textUnits(c.name.replace(/^管线 · /, '')) * 13}
+                          y={c.y + 23}
+                          className="fill-ink-soft text-[11px]"
+                        >
+                          {fitText(status, Math.max(8, (c.w - 120) / 11 - textUnits(c.name)))}
+                        </text>
+                        <title>点一下：只看这条管线和它连着的系统模块（再点一下取消）</title>
+                      </g>
+                    </g>
+                  )
+                })}
                 {drawn.map(({ e, d, mid, on, color }) => {
                   const lit = focusId !== null && (focusId === e.from || focusId === e.to)
                   const inLine = related !== null && related.has(e.from) && related.has(e.to)
@@ -1176,6 +1405,21 @@ export default function PipelineMap() {
                     </g>
                   )
                 })}
+
+                {crossShown.map(({ e, d, color }) => (
+                  <g key={`x:${edgeKey(e)}`} pointerEvents="none">
+                    <path
+                      d={d}
+                      fill="none"
+                      stroke={color}
+                      strokeOpacity={0.75}
+                      strokeWidth={2}
+                      strokeDasharray="6 5"
+                      strokeLinecap="round"
+                      markerEnd="url(#pm-ar)"
+                    />
+                  </g>
+                ))}
 
                 {lanes.flatMap((lane) =>
                   lane.mods.map((mod) => {
@@ -1281,6 +1525,24 @@ export default function PipelineMap() {
                             ? [flowErr && `⚠ ${flowErr}`, m.status?.text, flowType?.desc].filter(Boolean).join('\n') || name
                             : m.status?.text || m.desc || m.name}
                         </title>
+                        {tags.get(m.id) && (
+                          // 顶上的小标签：替代不画的那根线（管线 ↔ 系统）。指着这个方块时那根线才画出来。
+                          <g pointerEvents="none">
+                            <rect
+                              x={NODE_H - 8}
+                              y={-10}
+                              width={Math.min(NODE_W - NODE_H + 4, textUnits(tags.get(m.id)!) * 10 + 16)}
+                              height={18}
+                              rx={9}
+                              className="fill-surface"
+                              stroke={color}
+                              strokeOpacity={0.45}
+                            />
+                            <text x={NODE_H} y={3} className="fill-ink-soft text-[10px]">
+                              {fitText(tags.get(m.id)!, (NODE_W - NODE_H - 12) / 10)}
+                            </text>
+                          </g>
+                        )}
                         {showHandle && (
                           // 拖线的把手：从这儿按住拖到同一条管线的另一个方块上，松手就连上。
                           <g
@@ -1359,6 +1621,7 @@ export default function PipelineMap() {
             <button
               onClick={() => {
                 touched.current = false
+                fitMode.current = true
                 fit()
               }}
               className="h-7 rounded px-2 hover:bg-surface-alt"
