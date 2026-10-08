@@ -393,6 +393,8 @@ export function configSummary(
       return '手动点才跑'
     case 'source.starred':
       return `近 ${n(c.lookback_days, 3)} 天的收藏`
+    case 'source.tutorial_topics':
+      return c.use_drafts === false ? '只取选题池的新题' : '先用写好的稿，再取新题'
     case 'source.folder': {
       const f = (c.folder ?? {}) as { root?: string; path?: string }
       return f.root ? `${f.root}/${f.path || ''}` : '还没选文件夹'
