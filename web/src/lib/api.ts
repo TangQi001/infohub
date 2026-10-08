@@ -876,6 +876,13 @@ export interface SystemModule {
   timers?: { unit: string; active: boolean; enabled: boolean }[]
   /** 视频管线的方块：点开时面板给一个去「视频管线」页的入口。 */
   pipeline_id?: number
+  /**
+   * 没有自己开关的模块听谁的（modules.json 的 control）：follows = 跟着哪个模块跑，
+   * always = 常驻、不用开关，manual = 你点了才动；setting (+invert) = 指定一个设置键当开关。
+   * 有 enabled_setting 或定时器的模块不写，开关自动认。
+   */
+  control?: { follows?: string; always?: string; manual?: string; setting?: string; invert?: boolean; text?: string }
+  enabled_setting?: string
   config?: { label: string; path?: string; setting_group?: string; note?: string }[]
   status?: {
     state: ModuleState
@@ -896,6 +903,16 @@ export interface SystemEdge {
   invert?: boolean
 }
 
+/** 流程图上的一张大卡片：按 lines 归组；pipelines 那组放视频管线卡片；beside 摆在上一张右边。 */
+export interface SystemGroup {
+  id: string
+  title: string
+  desc?: string
+  lines?: string[]
+  pipelines?: boolean
+  beside?: boolean
+}
+
 export interface SystemOverview {
   generated_at?: string
   age_seconds: number | null
@@ -911,7 +928,7 @@ export interface SystemOverview {
   modules?: SystemModule[]
   edges?: SystemEdge[]
   /** 流程图页画哪几条线、哪些模块不画（modules.json 的 map 段，采集器原样带过来）。 */
-  map?: { lines?: string[]; hide?: string[] }
+  map?: { lines?: string[]; hide?: string[]; groups?: SystemGroup[] }
   live: Record<string, string[]>
   settings: Record<string, string | number | boolean>
 }
