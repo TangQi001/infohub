@@ -17,6 +17,7 @@ enqueue_* 会把 failed 改回 pending 再烧一次付费会话，那是人看�
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -34,6 +35,7 @@ from ..models import (
     DailyReport,
     Entry,
     Feed,
+    OpsRequest,
     PipelineRun,
     ReportStatus,
     VideoPipeline,
@@ -105,6 +107,16 @@ NODE_TYPES: list[dict] = [
         "type": "source.tutorial_library", "category": "source", "label": "教程库", "icon": "📚",
         "desc": "教程库（WorkBuddy 蓝皮书、社区案例、网络教程）里还没做过的小节，按顺序。",
         "accepts": ["run"], "emits": "items", "fields": [],
+    },
+    {
+        "type": "source.tutorial_topics", "category": "source", "label": "教程选题池", "icon": "✏️",
+        "desc": "WorkBuddy 教程写作：先出已经写好、还没做成视频的教程稿，再出选题池里没写的题"
+                "（出片时才写，模型用「模型设置」里的 tuoken-pi）。池子不够 9 个题时自动补一批。",
+        "accepts": ["run"], "emits": "items",
+        "fields": [
+            _f("use_drafts", "bool", "先用已经写好的稿", True,
+               "tuoken 写稿定时器以前写好、停在看板「待编辑」的那些。关掉就只从选题池取新题。"),
+        ],
     },
     {
         "type": "source.folder", "category": "source", "label": "文件夹", "icon": "📁",
@@ -569,6 +581,99 @@ def _src_tutorial_library(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
     return out
 
 
+# tuoken 的内容目录（只读挂载）：教程/<日期>/<编号-标题>/ 是写好的教程稿，topics.md 是选题池。
+TUOKEN_DATA = FILE_ROOTS["tuoken"][1]
+TOPIC_LINE_RE = re.compile(r"^\s*-\s*\[( |x|X)\]\s*(.+?)\s*$")
+TOPIC_DOC_RE = re.compile(r"^(.*?)[（(]([^）)]*)[）)]\s*$")
+TOPICS_LOW = 9
+
+
+def _short_hash(s: str) -> str:
+    return hashlib.sha1(s.encode("utf-8")).hexdigest()[:10]
+
+
+def _tutorial_drafts() -> list[dict]:
+    """写好、还停在 drafted、没交给过视频管线的教程稿，老的在前。"""
+    out = []
+    for st_path in sorted((TUOKEN_DATA / "教程").glob("*/*/status.json")):
+        try:
+            st = json.loads(st_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        d = st_path.parent
+        if (
+            not isinstance(st, dict) or st.get("state") != "drafted" or st.get("交给")
+            or st.get("类型") not in (None, "", "教程") or not (d / "tutorial.md").is_file()
+        ):
+            continue
+        out.append({"rel": f"{d.parent.name}/{d.name}", "title": str(st.get("title") or d.name),
+                    "topic": str(st.get("topic") or "")})
+    return out
+
+
+def _tutorial_topics() -> tuple[list[dict], int]:
+    """选题池里没打勾的题（按池子里的顺序），和没打勾的总数。"""
+    try:
+        lines = (TUOKEN_DATA / "topics.md").read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return [], 0
+    out = []
+    for line in lines:
+        m = TOPIC_LINE_RE.match(line)
+        if not m or m.group(1).lower() == "x":
+            continue
+        text = m.group(2)
+        g = TOPIC_DOC_RE.match(text)
+        out.append({"text": text, "title": (g.group(1) if g else text).strip(), "doc": g.group(2).strip() if g else None})
+    return out, len(out)
+
+
+def _ask_topics_refill(ctx: _Ctx, msgs: list[str]) -> None:
+    """池子快空了：让宿主机的工作台助手补一批题（tuoken topics.mjs，要调 pi）。一天最多请一次。"""
+    today = ctx.midnight_utc()
+    asked = ctx.db.execute(
+        select(OpsRequest.id).where(OpsRequest.action == "tutorial_topics_refill", OpsRequest.created_at >= today)
+    ).first()
+    if asked is None:
+        ctx.db.add(OpsRequest(action="tutorial_topics_refill", payload="{}", status="pending"))
+        msgs.append(f"选题池不到 {TOPICS_LOW} 个题，已让工作台助手补一批")
+
+
+def _src_tutorial_topics(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
+    if not (TUOKEN_DATA / "topics.md").exists():
+        raise RuntimeError(f"读不到选题池（{TUOKEN_DATA}/topics.md）：api/worker 没挂 tuoken 内容目录？")
+    taken = set(
+        ctx.db.execute(select(CreateTask.slug).where(CreateTask.kind == CreateTaskKind.tutorial)).scalars()
+    )
+    out: list[dict] = []
+    drafts = _tutorial_drafts()
+    written = {d["topic"] for d in drafts if d["topic"]}
+    if cfg.get("use_drafts", True):
+        for d in drafts:
+            key = f"d{_short_hash(d['rel'])}"
+            slug = createhub.slug_for_tutorial(key)
+            if slug in taken:
+                continue
+            item = {"key": key, "title": d["title"], "source": "WorkBuddy 教程写作（写好的稿）", "draft": d["rel"]}
+            out.append({"kind": "tutorial", "key": slug, "slug": slug, "item": item,
+                        "title": d["title"], "source": item["source"], "note": d["rel"]})
+    topics, free = _tutorial_topics()
+    for t in topics:
+        if t["title"] in written:  # 写过、稿子还在看板上：上面那段会出它，别再写一遍
+            continue
+        key = f"t{_short_hash(t['title'])}"
+        slug = createhub.slug_for_tutorial(key)
+        if slug in taken:
+            continue
+        item = {"key": key, "title": t["title"], "source": "WorkBuddy 教程写作（选题池）",
+                "topic": t["title"], "topic_text": t["text"], "doc": t["doc"]}
+        out.append({"kind": "tutorial", "key": slug, "slug": slug, "item": item,
+                    "title": t["title"], "source": item["source"], "note": t["doc"] or ""})
+    if free < TOPICS_LOW:
+        _ask_topics_refill(ctx, msgs)
+    return out
+
+
 def _src_folder(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
     fo = cfg.get("folder") or {}
     root, path = str(fo.get("root") or ""), _norm_path(str(fo.get("path") or ""))
@@ -596,6 +701,7 @@ SOURCES: dict[str, Callable[[_Ctx, dict, list[str]], list[dict]]] = {
     "source.report_items": _src_report_items,
     "source.starred": _src_starred,
     "source.tutorial_library": _src_tutorial_library,
+    "source.tutorial_topics": _src_tutorial_topics,
     "source.folder": _src_folder,
 }
 
@@ -1104,6 +1210,7 @@ SYSTEM_LINKS = {
     "trigger.report": ("daily-report", "日报生成完"),
     "trigger.star": ("infohub-web", "收藏一篇"),
     "source.tutorial_library": ("tutorial-library", "教程库"),
+    "source.tutorial_topics": ("tuoken-write", "选题池"),
     "source.folder": ("file-pick", "文件夹"),
 }
 

@@ -201,7 +201,9 @@ def enqueue_tutorial(db: Session, item: dict, origin: str = "auto") -> tuple[Cre
         url=str(item["url"])[:2000] if item.get("url") else None,
         # 内容工厂按 key 回教程库取正文和图；其余几项只是给人看的。
         extra=json.dumps(
-            {k: item.get(k) for k in ("key", "part", "chapter", "section", "images", "chars")},
+            # draft / topic / topic_text / doc：视频管线「教程选题池」排的稿子或题（pipeline/content-factory/tutorial-write.mjs 认）。
+            {k: item.get(k) for k in ("key", "part", "chapter", "section", "images", "chars",
+                                      "draft", "topic", "topic_text", "doc") if item.get(k) is not None},
             ensure_ascii=False,
         ),
         origin=origin,

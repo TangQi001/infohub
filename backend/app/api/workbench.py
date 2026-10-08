@@ -54,6 +54,7 @@ OPS_ACTIONS = {
     "library_refresh": "刷新素材库索引",
     "web_tutorials": "搜一次网络教程",
     "beatreel_status": "刷新出片引擎状态和模板",
+    "tutorial_topics_refill": "给教程选题池补一批题",
     "beatreel_config": "改 beatreel 用的模型",
     "beatreel_models": "列 beatreel 可选的模型",
     "unit_set": "开关定时器",

@@ -1428,6 +1428,10 @@ export default function PipelineMap() {
                   const fePicked =
                     fe !== null && flowEdgePicked !== null && flowEdgePicked.pid === fe.pid &&
                     flowEdgePicked.from === fe.from && flowEdgePicked.to === fe.to
+                  // 「视频生成」后面那根线不是直接连过去的：视频生成只是排进出片队列，片子在「③ 出片」里做好，
+                  // 才回到这条管线的确认、发布。画成点线，上面写明。
+                  const viaMake =
+                    fe !== null && pipeOf(fe.pid)?.graph?.nodes.find((n) => n.id === fe.from)?.type === 'generate.video'
                   return (
                     <g key={edgeKey(e)} opacity={faded ? 0.15 : 1} data-edge>
                       <path
@@ -1436,12 +1440,25 @@ export default function PipelineMap() {
                         stroke={on ? color : 'currentColor'}
                         strokeOpacity={on ? (lit ? 0.9 : 0.4) : 0.25}
                         strokeWidth={lit ? 3 : 2}
-                        strokeDasharray={on ? undefined : '5 5'}
+                        strokeDasharray={viaMake ? '2 6' : on ? undefined : '5 5'}
                         strokeLinecap="round"
                         markerEnd="url(#pm-ar)"
                         className={on ? '' : 'text-ink-soft'}
                       />
-                      {on && (
+                      {viaMake && (
+                        <text
+                          x={mid.x}
+                          y={mid.y - 10}
+                          textAnchor="middle"
+                          className="fill-ink-soft stroke-surface text-[10.5px] font-medium"
+                          strokeWidth={3.5}
+                          paintOrder="stroke"
+                        >
+                          经 ③ 出片
+                          <title>视频生成只是把这条排进出片队列；片子在下面「③ 出片」里做好，再回到这里确认、发布</title>
+                        </text>
+                      )}
+                      {on && !viaMake && (
                         // 流动的小点：开着的连线上数据在走。
                         <path
                           d={d}
@@ -1453,7 +1470,7 @@ export default function PipelineMap() {
                           className="pm-flow"
                         />
                       )}
-                      {(lit || inLine) && (
+                      {(lit || inLine) && !viaMake && (
                         <text
                           x={mid.x}
                           y={mid.y - 9}

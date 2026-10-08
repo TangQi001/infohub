@@ -119,6 +119,20 @@ def web_tutorials() -> tuple[bool, str]:
     return ok, out
 
 
+
+def tutorial_topics_refill() -> tuple[bool, str]:
+    """视频管线「教程选题池」不够 9 个题时请求的：tuoken 的 topics.mjs 从 WorkBuddy教程/ 的资料里补一批。
+
+    要调 pi（约一分钟），环境和原来的 tuoken-write.service 一样：先 source env.sh 拿 models.env。
+    topics.mjs 自己有「一天最多补一次」的闸门。
+    """
+    tool = Path.home() / "tuoken/current/tools/topics.mjs"
+    if not tool.exists():
+        return False, f"找不到 {tool}"
+    return run(["bash", "-lc", f"source ~/tuoken/env.sh && exec node {tool} --min 9"],
+               timeout=15 * 60, cwd=Path.home() / "tuoken")
+
+
 def _key_env_names() -> list[str]:
     """beatreel 的 keys.env 里配了哪些密钥变量 —— **只要名字**，值永远不出这台机器。
 
@@ -584,6 +598,7 @@ def account_login_cancel(p: dict) -> tuple[bool, str]:
 ACTIONS = {
     "library_refresh": lambda p: library_refresh(),
     "web_tutorials": lambda p: web_tutorials(),
+    "tutorial_topics_refill": lambda p: tutorial_topics_refill(),
     "beatreel_status": lambda p: beatreel_status(),
     "beatreel_config": beatreel_config,
     "beatreel_models": beatreel_models,

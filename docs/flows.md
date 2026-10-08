@@ -41,6 +41,7 @@ watch.mjs → 分发器）不变，只是多认几个 options。
 | source.report_items | source | run → items | – | 日报里列出的文章，按日报里的顺序 |
 | source.starred | source | run → items | lookback_days(int, 默认 3) | 触发带来的那篇收藏；没有就取最近几天收藏了、还没做过的 |
 | source.tutorial_library | source | run → items | – | 教程库（WorkBuddy 蓝皮书、社区案例、网络教程）里还没做过的小节，按顺序 |
+| source.tutorial_topics | source | run → items | use_drafts(bool, 默认开) | WorkBuddy 教程写作：先出已经写好、还没做成视频的教程稿（~/tuoken/content/教程/ 里 drafted 的），再出选题池（topics.md）里没写的题；没写的题不够 9 个时请工作台助手补一批（ops 动作 tutorial_topics_refill） |
 | source.folder | source | run → items | folder(folder: {root, path}) | 「文件」里一个文件夹的子项（子文件夹或 md/txt），按名字顺序，做过的跳过 |
 | filter.keywords | filter | items → items | include(str, 逗号分隔), exclude(str) | 标题/来源/摘要里含或不含这些词 |
 | filter.limit | filter | items → items | count(int) | 只留前 N 条（每次运行） |
@@ -114,3 +115,15 @@ watch.mjs → 分发器）不变，只是多认几个 options。
 - filter.limit 在去重之前：日报重新生成时不会多排；已经排过的占一个名额。
 - 收藏一篇不再当场排任务（接口返回的 create_task 为 null），worker 一分钟内按「收藏出片」管线排；重新收藏一篇失败过的不重试，手动「做成视频」照旧会。
 - 有 AI 挑选节点的管线，「现在跑一次」交给 worker 跑（不在请求里等 AI）；没有的当场跑完。
+
+## 教程写作并进管线（2026-10-08）
+
+- 原来 tuoken-write.timer 每天 06:00 写 3 篇纯文字教程，停在教程看板「待编辑」等人改，一个多月 28 篇没人动，一条视频都没出。
+  定时器已关（disable --now），也从 modules.json 撤掉了登记（网页开关不了它）；模块 tuoken-write 改成「教程选题池」，挪到 ① 素材从哪来。
+- 「教程选题池」排的是 kind=tutorial 的任务，key 前缀 `d`（写好的稿，extra.draft = "<日期>/<目录>"）或 `t`（选题，extra.topic / topic_text / doc）。
+- 写稿在出片时做：两个引擎拿教程单元都走 pipeline/content-factory/tutorial-write.mjs 的 resolveUnit()——
+  topic 先跑 tuoken writer.mjs --topic（体裁红线、出口检查、每题最多两次都在 writer 里，模型 = 模型设置里的 tuoken-pi），
+  写完按原行给选题池打勾；拿到稿子后在它的 status.json 记「交给: CreateHub <slug>」，选题池不会再排它第二次（试稿 / --dry 不记）。
+  重试时已经写过的题直接用，不再花一次钱。
+- 自己写的稿没有出处，frontmatter 不写「署名」。
+- 流程图：「视频生成」后面那根线画成点线，标「经 ③ 出片」——视频生成只是排进出片队列，片子在 ③ 出片里做好再回到管线的确认、发布。
