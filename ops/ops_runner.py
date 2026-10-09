@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """InfoHub 工作台助手 -- the host side of the CreateHub workbench buttons.
 
-The API container mounts the factory and the tutorial library read-only and
-cannot run the Node pipeline, so a workbench button records an ops_request
-and this long-running service does the work on the host:
+The API container cannot reach beatreel (it listens on the host's 127.0.0.1),
+cannot drive a browser for platform logins and cannot toggle systemd units, so
+a workbench button records an ops_request and this long-running service does
+the work on the host:
 
     every 5 s    GET  /api/workbench/ops/next          -> one request, or nothing
                  run it (fixed list of actions, below)
                  POST /api/workbench/ops/<id>/result
-    every 10 min refresh the tutorial index + per-unit previews, and the
-                 beatreel status/template list/model config, so the pages are
-                 never stale even when nobody clicks anything
-    every 60 s   copy the models chosen on the web page into models.yaml /
-                 models.env (apply.mjs --set) when they differ
+    every 10 min refresh the beatreel status/template list/model config, so the
+                 pages are never stale even when nobody clicks anything
+    every 60 s   copy the daily-report model chosen on the web page into
+                 models.yaml / models.env (apply.mjs --set) for the pi fallback
+
+2026-10-09: the old content-factory state machine and the WorkBuddy tutorial
+actions are gone (the stage desk is in the database now, api/desk.py).
 
 Nothing here spends money: no model calls, no rendering. (Listing a
 gateway's models and editing beatreel's config are free.) The paid work stays
@@ -50,22 +53,8 @@ STORE = Path(os.environ.get("INFOHUB_STORE", str(Path.home() / "Project/Store/in
 FACTORY = Path(os.environ.get("CF_FACTORY", str(STORE / "factory")))
 STATUS = STORE / "createhub" / "_status"
 PIPELINE = Path(__file__).resolve().parent.parent / "pipeline"
-LIBRARY_TOOL = PIPELINE / "content-factory" / "tutorial-library.mjs"
-WEB_TUTORIALS = PIPELINE / "content-factory" / "web-tutorials.mjs"
 POLL = 5
 REFRESH_EVERY = 600
-STAGES = ("1-稿件", "2-出片中", "3-待确认", "4-待发布", "5-已发布")
-# 和 api/workbench.py 的 FACTORY_TRANSITIONS 是同一张表。API 收请求时验过一次，
-# 这里落盘前对着**磁盘上现在的状态**再验一次：排队这几秒里状态机可能已经把它搬走或改了。
-TRANSITIONS = {
-    ("1-稿件", "draft"): {"done"},
-    ("1-稿件", "done"): {"draft"},
-    ("2-出片中", "failed"): {"rendering"},
-    ("3-待确认", "review"): {"approved", "done"},
-    ("3-待确认", "approved"): {"review"},
-}
-
-
 def log(msg: str) -> None:
     print(f"{datetime.now():%Y-%m-%d %H:%M:%S} ops-runner: {msg}", flush=True)
 
@@ -97,42 +86,6 @@ def run(cmd: list[str], *, timeout: int, env: dict | None = None, cwd: Path | No
 
 
 # ------------------------------------------------------------------ actions
-def library_refresh() -> tuple[bool, str]:
-    STATUS.mkdir(parents=True, exist_ok=True)
-    return run(
-        ["node", str(LIBRARY_TOOL), "--write", str(STATUS / "tutorials.json"),
-         "--units", str(STATUS / "tutorial-units")],
-        timeout=300,
-    )
-
-
-def web_tutorials() -> tuple[bool, str]:
-    # 和 wb-web-tutorials.service 一样的环境：国内站直连（系统代理到不了国内站），
-    # 拉上游教程仓库时脚本自己临时挂代理。
-    env = dict(os.environ)
-    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy"):
-        env[k] = ""
-    env["NO_PROXY"] = env["no_proxy"] = "*"
-    ok, out = run(["node", str(WEB_TUTORIALS)], timeout=30 * 60, env=env)
-    if ok:
-        library_refresh()
-    return ok, out
-
-
-
-def tutorial_topics_refill() -> tuple[bool, str]:
-    """视频管线「教程选题池」不够 9 个题时请求的：tuoken 的 topics.mjs 从 WorkBuddy教程/ 的资料里补一批。
-
-    要调 pi（约一分钟），环境和原来的 tuoken-write.service 一样：先 source env.sh 拿 models.env。
-    topics.mjs 自己有「一天最多补一次」的闸门。
-    """
-    tool = Path.home() / "tuoken/current/tools/topics.mjs"
-    if not tool.exists():
-        return False, f"找不到 {tool}"
-    return run(["bash", "-lc", f"source ~/tuoken/env.sh && exec node {tool} --min 9"],
-               timeout=15 * 60, cwd=Path.home() / "tuoken")
-
-
 def _key_env_names() -> list[str]:
     """beatreel 的 keys.env 里配了哪些密钥变量 —— **只要名字**，值永远不出这台机器。
 
@@ -244,77 +197,6 @@ def beatreel_models(p: dict) -> tuple[bool, str]:
     return True, json.dumps(out, ensure_ascii=False)
 
 
-def _item(stage: str, slug: str) -> Path:
-    if stage not in STAGES or not slug or "/" in slug or slug.startswith("."):
-        raise ValueError("阶段或稿件名不合法")
-    d = FACTORY / stage / slug
-    if not (d / "index.md").is_file():
-        raise ValueError(f"{stage}/{slug} 不在了（多半是状态机已经把它搬走了），什么都没改")
-    return d
-
-
-def _status_of(text: str) -> str:
-    m = re.search(r"^status:\s*(\S+)", text.split("\n---", 1)[0], re.M)
-    return m.group(1) if m else ""
-
-
-def _keep_history(d: Path, text: str) -> None:
-    """改之前留一份：网页上一个误点不该把人写了半天的稿子弄没。"""
-    hist = d / "_历史"
-    hist.mkdir(exist_ok=True)
-    (hist / f"index-{datetime.now():%Y%m%d-%H%M%S-%f}.md").write_text(text, encoding="utf-8")
-
-
-def factory_status(p: dict) -> tuple[bool, str]:
-    d = _item(p.get("stage", ""), p.get("slug", ""))
-    text = (d / "index.md").read_text(encoding="utf-8")
-    now = _status_of(text)
-    want = p.get("status", "")
-    if want not in TRANSITIONS.get((p["stage"], now), set()):
-        return False, f"现在的状态是 {now or '空'}，不能改成 {want}（网页上看到的可能已经过时）"
-    head, sep, rest = text.partition("\n---")
-    if re.search(r"^status:.*$", head, re.M):
-        head = re.sub(r"^status:.*$", f"status: {want}", head, count=1, flags=re.M)
-    else:
-        head = head.rstrip() + f"\nstatus: {want}"
-    # 「通过」时一起写的发布目标：上传平台、上传账号（watch.mjs 交给分发器时读）。只认这两个键。
-    for key, val in (p.get("fm") or {}).items():
-        if key not in ("上传平台", "上传账号") or "\n" in str(val):
-            continue
-        line = f"{key}: {val}"
-        if re.search(rf"^{key}:.*$", head, re.M):
-            head = re.sub(rf"^{key}:.*$", lambda _m: line, head, count=1, flags=re.M)
-        else:
-            head = head.rstrip() + f"\n{line}"
-    _keep_history(d, text)
-    (d / "index.md").write_text(head + sep + rest, encoding="utf-8")
-    return True, f"{p['stage']}/{p['slug']}：{now} → {want}"
-
-
-def factory_write(p: dict) -> tuple[bool, str]:
-    d = _item(p.get("stage", ""), p.get("slug", ""))
-    new = str(p.get("text") or "")
-    if not new.startswith("---"):
-        return False, "开头的 --- 属性块不能删"
-    old = (d / "index.md").read_text(encoding="utf-8")
-    if _status_of(old) not in ("draft", "review", "done"):
-        return False, f"状态已经是 {_status_of(old)}，不能再改正文"
-    if _status_of(new) != _status_of(old):
-        return False, "正文里的 status 和磁盘上的不一样：改状态请用按钮，别在正文里改"
-    _keep_history(d, old)
-    tmp = d / ".index.md.tmp"
-    tmp.write_text(new, encoding="utf-8")
-    tmp.replace(d / "index.md")
-    return True, f"{p['stage']}/{p['slug']} 已保存（旧版在 _历史/）"
-
-
-# 模型（2026-09-16 加）：网页上选的模型存在设置里，键名 = model_ 加 models.yaml 的渠道名
-# （横杠换下划线）。这里每轮比一次，值不一样才调 apply.mjs 改那一行、重新渲染 models.env。
-#
-# 为什么放在工作台助手里：容器写不了宿主机上的文件，而助手常驻、不花钱、本来就在跟 API 说话。
-# 2026-10-03 之前放在 create_runner 里，可出片定时器 09-27 起整个停着，网页上换的模型一直没同步。
-# 渲染出来的 env 由各个 systemd 单元**下次启动时**读——所以在网页上换完模型，
-# 是之后才开始跑的那条任务用新模型，正在跑的那条不受影响。
 MODELS_TOOL = PIPELINE / "content-pipeline" / "apply.mjs"
 # 生效的那份在 ~/.config 下（apply.mjs --set 改的就是它），仓库里的只是默认值。
 MODELS_YAML = next(
@@ -322,7 +204,8 @@ MODELS_YAML = next(
                  PIPELINE / "content-pipeline" / "models.yaml") if p.exists()),
     Path.home() / ".config/content-pipeline/models.yaml",
 )
-MODEL_CHANNELS = ("infohub-report", "content-factory-daily", "tuoken-pi", "explain-image")
+# 2026-10-09：只剩日报这一路还读 models.env（pi 回退用，report_runner.py）；老引擎那三路删了。
+MODEL_CHANNELS = ("infohub-report",)
 MODEL_SYNC_EVERY = 60
 
 
@@ -411,8 +294,7 @@ def unit_set(p: dict) -> tuple[bool, str]:
 
 
 # ------------------------------------------------------------------ 自媒体账号：检查登录、扫码登录
-# 和分发器（tuoken tools/dispatcher.mjs）用的是同一份 social-auto-upload、同一种调用方式，
-# 所以这里检查出来「登录有效」，分发器发的时候也认。cookie 在 <sau>/cookies/<平台>_<账号>.json。
+# 用的是 ~/tools/social-auto-upload（sau）的环境和 cookie 目录；M2/M7 做好之后换成 InfoHub 自己的浏览器会话。cookie 在 <sau>/cookies/<平台>_<账号>.json。
 SAU = Path(os.environ.get("TUOKEN_SAU", str(Path.home() / "tools/social-auto-upload")))
 LOGINS = STATUS / "logins"
 ACCOUNT_KEY = re.compile(r"[a-z0-9_-]{1,32}")
@@ -629,7 +511,6 @@ def _assets_dir(ref: str) -> str:
         "library": STORE / "library",
         "factory": FACTORY,
         "wb": Path.home() / "Backups/Transfer_home/WorkBuddy教程",
-        "tuoken": Path.home() / "tuoken/content",
     }
     base = roots.get(root)
     if base is None:
@@ -681,9 +562,6 @@ def article_publish(p: dict) -> tuple[bool, str]:
 
 ACTIONS = {
     "article_publish": article_publish,
-    "library_refresh": lambda p: library_refresh(),
-    "web_tutorials": lambda p: web_tutorials(),
-    "tutorial_topics_refill": lambda p: tutorial_topics_refill(),
     "beatreel_status": lambda p: beatreel_status(),
     "beatreel_config": beatreel_config,
     "beatreel_models": beatreel_models,
@@ -692,8 +570,6 @@ ACTIONS = {
     "account_login": account_login,
     "account_login_cancel": account_login_cancel,
     "account_login_input": account_login_input,
-    "factory_status": factory_status,
-    "factory_write": factory_write,
 }
 
 
@@ -717,7 +593,7 @@ def main() -> int:
             sync_models()
         if time.monotonic() - last_refresh > REFRESH_EVERY:
             last_refresh = time.monotonic()
-            for name, fn in (("library", library_refresh), ("beatreel", beatreel_status)):
+            for name, fn in (("beatreel", beatreel_status),):
                 ok, out = fn()
                 if not ok:
                     log(f"periodic {name} refresh failed: {out[:300]}")

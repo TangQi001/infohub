@@ -9,17 +9,13 @@ import {
   type FileRoot,
   type GroupItem,
   type PlannedVideo,
-  type FactoryBoard,
-  type FactoryItem,
-  type FactoryItemFull,
-  type LibraryUnit,
   type OpsRequest,
   type UploadPack,
-  type WorkbenchLibrary,
 } from '../lib/api'
 import PipelinesPage from './Pipelines'
 import ArchivePage from './Archive'
 import ArticlesPage from './Articles'
+import DeskPage from './Desk'
 
 /**
  * CreateHub 工作台（2026-10-03）：产线的素材、稿件和引擎都在这里看、在这里点。
@@ -30,7 +26,7 @@ import ArticlesPage from './Articles'
  * 所以按钮点下去是「已提交」，几秒后刷新才看到结果。
  */
 
-export type WorkbenchPage = 'articles' | 'files' | 'pipelines' | 'archive' | 'uploads' | 'library' | 'factory' | 'engine'
+export type WorkbenchPage = 'articles' | 'files' | 'pipelines' | 'archive' | 'uploads' | 'factory' | 'engine'
 
 const TASK_STATUS: Record<CreateTaskStatus, string> = {
   pending: '排队中',
@@ -413,541 +409,6 @@ export function UploadsPage({ onQueued, hint }: { onQueued: () => void; hint?: R
   )
 }
 
-// ============================================================== 素材库
-function LibraryPage({ onQueued }: { onQueued: () => void }) {
-  const [lib, setLib] = useState<WorkbenchLibrary | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [filter, setFilter] = useState<'all' | 'todo' | 'done'>('todo')
-  const [open, setOpen] = useState<string | null>(null)
-  const [unit, setUnit] = useState<LibraryUnit | null>(null)
-  const [unitErr, setUnitErr] = useState<string | null>(null)
-  const [qmsg, setQmsg] = useState<{ ok: boolean; text: string } | null>(null)
-
-  const load = useCallback(
-    () =>
-      api
-        .library()
-        .then((l) => {
-          setLib(l)
-          setError(null)
-        })
-        .catch((err) => setError(errText(err))),
-    [],
-  )
-  const ops = useOps(() => void load())
-  useEffect(() => {
-    void load()
-  }, [load])
-
-  useEffect(() => {
-    setUnit(null)
-    setUnitErr(null)
-    if (!open) return
-    api.libraryUnit(open).then(setUnit).catch((err) => setUnitErr(errText(err)))
-  }, [open])
-
-  const items = useMemo(
-    () => (lib?.items || []).filter((i) => (filter === 'all' ? true : filter === 'todo' ? !i.task : !!i.task)),
-    [lib, filter],
-  )
-
-  const enqueue = async (key: string) => {
-    setQmsg(null)
-    try {
-      const r = await api.enqueueCreate({ tutorial_key: key })
-      setQmsg({ ok: true, text: r.created ? '已排进视频队列（按设置里选的出片引擎出片）' : '这一条已经在队列里了' })
-      onQueued()
-      void load()
-    } catch (err) {
-      setQmsg({ ok: false, text: errText(err) })
-    }
-  }
-
-  const lmap: Record<string, string> = { bluebook: '蓝皮书', cases: '社区案例', web: '网络教程' }
-
-  return (
-    <Page
-      title="📚 素材库"
-      hint={
-        <>
-          做教程片用的现成图文素材：WorkBuddy 实战蓝皮书、社区案例，加上每天从网上收来的教程。按小节切成一条条，
-          带截图的才收。数据在服务器 ~/Project/Store/infohub/library/，不再放在同步树里。
-          {lib?.updated_at && <> 索引更新于 {timeLabel(lib.updated_at)}。</>}
-        </>
-      }
-      actions={
-        <>
-          <button
-            disabled={!!ops.busy}
-            onClick={() => void ops.run('refresh', () => api.runOps('library_refresh'))}
-            className={btn}
-            title="重新扫描素材目录，生成索引和逐条预览"
-          >
-            {ops.busy === 'refresh' ? '刷新中…' : '刷新素材库'}
-          </button>
-          <button
-            disabled={!!ops.busy}
-            onClick={() => void ops.run('web', () => api.runOps('web_tutorials'))}
-            className={btn}
-            title="现在就去 CSDN、Bing 等搜一轮 WorkBuddy 教程（平时每天 07:00 自动搜，定时器停着时用这个）"
-          >
-            {ops.busy === 'web' ? '搜索中（几分钟）…' : '🔎 搜一次网络教程'}
-          </button>
-        </>
-      }
-    >
-      <Msg msg={ops.msg} />
-      {error && <p className="text-xs text-accent">{error}</p>}
-      {lib && (
-        <div className="mb-3 flex flex-wrap items-center gap-2 text-xs">
-          <span className="text-ink-soft">
-            共 {lib.count} 条，{lib.remaining} 条没做过 · 网络教程收了 {lib.web.collected} 篇、跳过 {lib.web.skipped} 篇
-          </span>
-          <div className="ml-auto flex overflow-hidden rounded-md border border-line">
-            {(['todo', 'done', 'all'] as const).map((f) => (
-              <button key={f} onClick={() => setFilter(f)} className={`px-2 py-1 ${filter === f ? 'bg-accent/12 text-accent' : 'hover:bg-surface-alt'}`}>
-                {f === 'todo' ? '没做过' : f === 'done' ? '做过的' : '全部'}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      <Msg msg={qmsg} />
-      <div className="flex gap-4">
-        <ul className="w-1/2 min-w-[18rem] space-y-1.5">
-          {items.map((i) => (
-            <li
-              key={i.key}
-              onClick={() => setOpen(i.key)}
-              className={`cursor-pointer rounded-lg border p-2.5 text-xs ${open === i.key ? 'border-accent bg-accent/5' : 'border-line bg-surface hover:bg-surface-alt/60'}`}
-            >
-              <div className="flex items-center gap-2 text-[11px] text-ink-soft">
-                <span>{lmap[i.lib] || i.lib}</span>
-                <span>·</span>
-                <span>{i.images} 图 · {i.chars} 字</span>
-                {i.task && <span className="ml-auto">{TASK_STATUS[i.task.status]}</span>}
-              </div>
-              <p className="mt-0.5 font-medium leading-snug">{i.title}</p>
-            </li>
-          ))}
-          {lib && items.length === 0 && <p className="py-6 text-center text-xs text-ink-soft">这一栏是空的</p>}
-        </ul>
-        <div className="sticky top-24 max-h-[calc(100vh-8rem)] min-w-0 flex-1 overflow-y-auto rounded-lg border border-line bg-surface p-4">
-          {!open ? (
-            <p className="text-xs text-ink-soft">点左边一条看正文和截图。</p>
-          ) : unitErr ? (
-            <p className="text-xs text-accent">{unitErr}</p>
-          ) : !unit ? (
-            <p className="text-xs text-ink-soft">加载中…</p>
-          ) : (
-            <>
-              <div className="mb-2 flex items-start gap-2">
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-sm font-semibold">{unit.title}</h3>
-                  <p className="text-[11px] text-ink-soft">
-                    {unit.source}
-                    {unit.url && (
-                      <>
-                        {' · '}
-                        <a href={unit.url} target="_blank" rel="noreferrer" className="hover:text-ink">
-                          原文 ↗
-                        </a>
-                      </>
-                    )}
-                  </p>
-                </div>
-                {!lib?.items.find((x) => x.key === unit.key)?.task && (
-                  <button onClick={() => void enqueue(unit.key)} className={btnPrimary}>
-                    做成视频
-                  </button>
-                )}
-              </div>
-              <MiniMarkdown
-                text={unit.markdown}
-                imageUrl={(src) => (src.startsWith('library://') ? api.libraryFileUrl(src.slice('library://'.length)) : null)}
-              />
-            </>
-          )}
-        </div>
-      </div>
-      {lib && lib.web.recent.length > 0 && (
-        <details className="mt-6 text-xs">
-          <summary className="cursor-pointer font-semibold text-ink-soft">网络教程收录记录（最近 {lib.web.recent.length} 篇）</summary>
-          <ul className="mt-2 space-y-1">
-            {lib.web.recent.map((w) => (
-              <li key={w.url} className="flex gap-2">
-                <span className="shrink-0 text-ink-soft">{timeLabel(w.at)}</span>
-                <a href={w.url} target="_blank" rel="noreferrer" className="truncate hover:text-accent">
-                  {w.title}
-                </a>
-                <span className={`ml-auto shrink-0 ${w.skipped ? 'text-ink-soft' : 'text-ok'}`}>{w.skipped || '已收'}</span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
-    </Page>
-  )
-}
-
-// ============================================================== 稿件台
-const STAGE_HINT: Record<string, string> = {
-  '1-稿件': '写好的稿子。标「出片」后状态机会把它送去出片。',
-  '2-出片中': '正在出片，或者出片失败等你重试。',
-  '3-待确认': '出好的片子，看过点「通过」才会去发布。',
-  '4-待发布': '已交给分发器，按节奏发到各平台。',
-  '5-已发布': '发完的归档。',
-}
-const ACTION_LABEL: Record<string, string> = {
-  done: '出片',
-  draft: '撤回出片',
-  rendering: '重试出片',
-  approved: '✓ 通过，去发布',
-  review: '撤回通过',
-}
-const STATUS_LABEL: Record<string, string> = {
-  draft: '草稿',
-  done: '待出片',
-  rendering: '出片中',
-  failed: '出片失败',
-  review: '待确认',
-  approved: '已通过',
-  publishing: '发布中',
-  published: '已发布',
-}
-
-// 稿件的「类型」→ 挑号接口认的内容类型。
-const KIND_ID: Record<string, string> = { 教程: 'tutorial', 日报: 'daily', 资讯: 'material', 素材包: 'upload', 资料: 'file' }
-
-type PubAccount = Awaited<ReturnType<typeof api.publishAccounts>>['accounts'][number]
-
-/**
- * 点「通过」时弹出来：这条片子发哪几个平台、每个平台发哪个号。
- * 打开时按设置里的上传平台勾好、按「默认号 / 内容类型」规则先填一遍；「AI 推荐」让模型按各号的定位挑。
- * 一条视频在一个平台上只发一个号（分发器按平台记发布结果）。
- */
-function ApproveDialog({
-  item, busy, onCancel, onConfirm,
-}: {
-  item: FactoryItemFull
-  busy: boolean
-  onCancel: () => void
-  onConfirm: (target: { platforms: string[]; accounts: Record<string, string> }) => void
-}) {
-  const [platforms, setPlatforms] = useState<{ id: string; label: string }[]>([])
-  const [accounts, setAccounts] = useState<PubAccount[]>([])
-  const [on, setOn] = useState<Set<string>>(new Set())
-  const [pick, setPick] = useState<Record<string, string>>({})
-  const [reasons, setReasons] = useState<Record<string, string>>({})
-  const [loading, setLoading] = useState(true)
-  const [aiBusy, setAiBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const kind = KIND_ID[item.kind] ?? ''
-
-  useEffect(() => {
-    let alive = true
-    ;(async () => {
-      try {
-        const [acc, fields] = await Promise.all([api.publishAccounts(), api.settings()])
-        if (!alive) return
-        const videoPlatforms = acc.platforms.filter((p) => p.media !== 'article')
-        setPlatforms(videoPlatforms)
-        setAccounts(acc.accounts)
-        const byKey = new Map(fields.map((f) => [f.key, f.value]))
-        const wanted = videoPlatforms.map((p) => p.id).filter((p) => byKey.get(`createhub_upload_${p}`) !== false)
-        // 教程片只发抖音和快手（2026-09-21 定的），和自动出片一致。
-        const initial = kind === 'tutorial' ? wanted.filter((p) => p === 'douyin' || p === 'kuaishou') : wanted
-        setOn(new Set(initial))
-        const r = await api.routeAccounts({ title: item.title, kind, platforms: videoPlatforms.map((p) => p.id), mode: 'default' })
-        if (!alive) return
-        setPick(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])))
-      } catch (err) {
-        if (alive) setError(errText(err))
-      } finally {
-        if (alive) setLoading(false)
-      }
-    })()
-    return () => {
-      alive = false
-    }
-  }, [item.title, kind])
-
-  const askAi = async () => {
-    setAiBusy(true)
-    setError(null)
-    try {
-      const r = await api.routeAccounts({ title: item.title, summary: item.text.slice(0, 3000), kind, platforms: [...on], mode: 'ai' })
-      setPick((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])) }))
-      setReasons(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.reason])))
-    } catch (err) {
-      setError(errText(err))
-    } finally {
-      setAiBusy(false)
-    }
-  }
-
-  const chosen = [...on]
-  return (
-    <div className="mt-3 space-y-2.5 rounded-lg border border-accent/40 bg-accent/5 p-3">
-      <p className="font-semibold">通过，发到这些地方：</p>
-      {loading ? (
-        <p className="text-ink-soft">读账号…</p>
-      ) : (
-        <div className="space-y-1.5">
-          {platforms.map((p) => {
-            const mine = accounts.filter((a) => a.platform === p.id)
-            const checked = on.has(p.id)
-            const cur = mine.find((a) => a.key === pick[p.id])
-            return (
-              <div key={p.id} className="flex flex-wrap items-center gap-2">
-                <label className="flex w-20 items-center gap-1.5">
-                  <input
-                    type="checkbox"
-                    checked={checked}
-                    onChange={() =>
-                      setOn((prev) => {
-                        const next = new Set(prev)
-                        if (next.has(p.id)) next.delete(p.id)
-                        else next.add(p.id)
-                        return next
-                      })
-                    }
-                  />
-                  {p.label}
-                </label>
-                <select
-                  disabled={!checked}
-                  value={pick[p.id] ?? 'main'}
-                  onChange={(e) => setPick((prev) => ({ ...prev, [p.id]: e.target.value }))}
-                  className="min-w-[10rem] rounded-md border border-line bg-surface px-2 py-1 disabled:opacity-40"
-                >
-                  {!mine.some((a) => a.key === (pick[p.id] ?? 'main')) && <option value={pick[p.id] ?? 'main'}>{pick[p.id] ?? 'main'}</option>}
-                  {mine.map((a) => (
-                    <option key={a.id} value={a.key}>
-                      {a.name}
-                      {a.is_default ? '（默认）' : ''}
-                      {a.logged_in === false ? ' · 掉线了' : ''}
-                    </option>
-                  ))}
-                </select>
-                {checked && cur?.logged_in === false && <span className="text-accent">这个号掉线了，先去设置里扫码</span>}
-                {checked && reasons[p.id] && <span className="text-ink-soft">🤖 {reasons[p.id]}</span>}
-              </div>
-            )
-          })}
-        </div>
-      )}
-      {error && <p className="text-accent">{error}</p>}
-      <p className="text-[11px] leading-relaxed text-ink-soft">
-        一条视频在一个平台上只发一个号。账号在「设置中心 → 出片引擎与模型 → 自媒体账号」里加、扫码登录。
-      </p>
-      <div className="flex flex-wrap gap-2">
-        <button
-          disabled={busy || loading || chosen.length === 0}
-          onClick={() => onConfirm({ platforms: chosen, accounts: Object.fromEntries(chosen.map((p) => [p, pick[p] ?? 'main'])) })}
-          className={btnPrimary}
-        >
-          {busy ? '提交中…' : `通过，发 ${chosen.length} 个平台`}
-        </button>
-        <button disabled={aiBusy || loading || chosen.length === 0} onClick={() => void askAi()} className={btn}>
-          {aiBusy ? 'AI 在挑…' : '🤖 AI 推荐账号'}
-        </button>
-        <button onClick={onCancel} className={btn}>
-          取消
-        </button>
-      </div>
-    </div>
-  )
-}
-
-function FactoryPage() {
-  // 点「通过」先弹选平台、选账号，确认了才改状态。
-  const [approving, setApproving] = useState(false)
-  const [board, setBoard] = useState<FactoryBoard | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [stage, setStage] = useState<string>('3-待确认')
-  const [open, setOpen] = useState<FactoryItem | null>(null)
-  const [full, setFull] = useState<FactoryItemFull | null>(null)
-  const [editing, setEditing] = useState<string | null>(null)
-
-  const load = useCallback(
-    () =>
-      api
-        .factory()
-        .then((b) => {
-          setBoard(b)
-          setError(null)
-        })
-        .catch((err) => setError(errText(err))),
-    [],
-  )
-  const loadFull = useCallback((it: FactoryItem | null) => {
-    setFull(null)
-    setEditing(null)
-    if (!it) return
-    api.factoryItem(it.stage, it.slug).then(setFull).catch((err) => setError(errText(err)))
-  }, [])
-  const ops = useOps(() => {
-    void load()
-    loadFull(open)
-  })
-
-  useEffect(() => {
-    void load()
-    const t = window.setInterval(() => void load(), 30_000)
-    return () => window.clearInterval(t)
-  }, [load])
-  useEffect(() => loadFull(open), [open, loadFull])
-
-  const current = board?.stages.find((s) => s.stage === stage)
-  const sm = board?.state_machine
-
-  return (
-    <Page
-      title="🗂️ 稿件台"
-      hint="内容工厂的五个阶段：写好的稿子、出片中、待确认、待发布、已发布。原来要在 Windows 上改 index.md 里的 status，现在在这里点。数据在服务器 ~/Project/Store/infohub/factory/。"
-      actions={
-        <button onClick={() => void load()} className={btn}>
-          刷新
-        </button>
-      }
-    >
-      {sm && sm.state !== 'ok' && (
-        <p className="mb-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-          内容工厂的状态机现在{sm.state === 'off' ? '停着' : '不正常'}（{sm.text}）。这里点的「出片 / 通过」会先记在稿件上，
-          状态机开着时才会真的把它搬去下一步。开关在「系统总览 → 内容工厂」。
-        </p>
-      )}
-      {error && <p className="text-xs text-accent">{error}</p>}
-      {board && !board.mounted && <p className="text-xs text-accent">服务容器里看不到内容工厂目录：检查 compose 里 factory 的只读挂载。</p>}
-      <Msg msg={ops.msg} />
-      <div className="mb-3 flex flex-wrap gap-1.5 text-xs">
-        {(board?.stages || []).map((s) => (
-          <button
-            key={s.stage}
-            onClick={() => {
-              setStage(s.stage)
-              setOpen(null)
-            }}
-            className={`rounded-md border px-2.5 py-1 ${stage === s.stage ? 'border-accent bg-accent/12 text-accent' : 'border-line hover:bg-surface-alt'}`}
-          >
-            {s.stage.slice(2)} <span className="text-ink-soft">{s.total}</span>
-          </button>
-        ))}
-      </div>
-      <p className="mb-2 text-[11px] text-ink-soft">{STAGE_HINT[stage]}</p>
-      <div className="flex gap-4">
-        <ul className="w-2/5 min-w-[16rem] space-y-1.5">
-          {(current?.items || []).map((it) => (
-            <li
-              key={it.slug}
-              onClick={() => setOpen(it)}
-              className={`cursor-pointer rounded-lg border p-2.5 text-xs ${open?.slug === it.slug ? 'border-accent bg-accent/5' : 'border-line bg-surface hover:bg-surface-alt/60'}`}
-            >
-              <div className="flex items-center gap-1.5 text-[11px] text-ink-soft">
-                <span>{it.kind || '稿件'}</span>
-                {it.engine === 'beatreel' && <span className="rounded bg-surface-alt px-1">beatreel</span>}
-                {it.video && <span>🎬</span>}
-                <span className={`ml-auto ${it.status === 'failed' ? 'text-accent' : ''}`}>
-                  {it.pending_op ? '处理中…' : STATUS_LABEL[it.status] || it.status}
-                </span>
-              </div>
-              <p className="mt-0.5 font-medium leading-snug">{it.title}</p>
-              <p className="text-[11px] text-ink-soft">
-                {it.created} · <span className="font-mono">{it.slug}</span>
-              </p>
-            </li>
-          ))}
-          {current && current.items.length === 0 && <p className="py-6 text-center text-xs text-ink-soft">这一栏是空的</p>}
-        </ul>
-        <div className="sticky top-24 max-h-[calc(100vh-8rem)] min-w-0 flex-1 overflow-y-auto rounded-lg border border-line bg-surface p-4 text-xs">
-          {!open ? (
-            <p className="text-ink-soft">点左边一条看详情。</p>
-          ) : !full ? (
-            <p className="text-ink-soft">加载中…</p>
-          ) : (
-            <>
-              <h3 className="text-sm font-semibold">{full.title}</h3>
-              <p className="mt-0.5 text-[11px] text-ink-soft">
-                {STATUS_LABEL[full.status] || full.status} · {full.kind} · 引擎 {full.engine}
-                {full.url && (
-                  <>
-                    {' · '}
-                    <a href={full.url} target="_blank" rel="noreferrer" className="hover:text-ink">
-                      原文 ↗
-                    </a>
-                  </>
-                )}
-              </p>
-              {full.video && (
-                <video controls preload="metadata" src={api.factoryVideoUrl(full.stage, full.slug)} className="mt-3 max-h-[28rem] w-full rounded-md bg-black" />
-              )}
-              <div className="mt-3 flex flex-wrap gap-2">
-                {full.actions.map((a) => (
-                  <button
-                    key={a}
-                    disabled={!!ops.busy || !!full.pending_op}
-                    onClick={() =>
-                      a === 'approved' ? setApproving(true) : void ops.run(a, () => api.factorySetStatus(full.stage, full.slug, a))
-                    }
-                    className={a === 'approved' || a === 'done' ? btnPrimary : btn}
-                  >
-                    {ACTION_LABEL[a] || a}
-                  </button>
-                ))}
-                {full.editable && editing === null && (
-                  <button onClick={() => setEditing(full.text)} className={btn}>
-                    编辑正文
-                  </button>
-                )}
-              </div>
-              {approving && full.actions.includes('approved') && (
-                <ApproveDialog
-                  item={full}
-                  busy={!!ops.busy}
-                  onCancel={() => setApproving(false)}
-                  onConfirm={(target) => {
-                    setApproving(false)
-                    void ops.run('approved', () => api.factorySetStatus(full.stage, full.slug, 'approved', target))
-                  }}
-                />
-              )}
-              {full.failed_tail && (
-                <pre className="mt-3 max-h-48 overflow-auto rounded bg-surface-alt p-2 text-[11px] whitespace-pre-wrap">{full.failed_tail}</pre>
-              )}
-              {editing !== null ? (
-                <div className="mt-3 space-y-2">
-                  <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={24} className="w-full rounded-md border border-line bg-surface px-2 py-1.5 font-mono text-[12px]" />
-                  <div className="flex gap-2">
-                    <button
-                      disabled={!!ops.busy}
-                      onClick={() => void ops.run('save', () => api.factorySetText(full.stage, full.slug, editing)).then(() => setEditing(null))}
-                      className={btnPrimary}
-                    >
-                      保存
-                    </button>
-                    <button onClick={() => setEditing(null)} className={btn}>
-                      取消
-                    </button>
-                    <span className="self-center text-ink-soft">改状态请用上面的按钮；旧版会留在稿件的 _历史/ 里。</span>
-                  </div>
-                </div>
-              ) : (
-                <div className="mt-3 max-h-[36rem] overflow-auto border-t border-line pt-2">
-                  <MiniMarkdown
-                    text={full.text.replace(/^---[\s\S]*?\n---\n?/, '')}
-                    imageUrl={(src) => (/^https?:/.test(src) ? src : api.factoryFileUrl(full.stage, full.slug, src))}
-                  />
-                </div>
-              )}
-            </>
-          )}
-        </div>
-      </div>
-    </Page>
-  )
-}
-
 // ============================================================== 出片引擎
 export function EnginePage() {
   const [info, setInfo] = useState<EngineInfo | null>(null)
@@ -984,7 +445,7 @@ export function EnginePage() {
   return (
     <Page
       title="🛠️ 出片引擎"
-      hint="CreateHub 有两个出片引擎，出来的片子都进稿件台的「待确认」，后面的确认和发布不分引擎。上传的素材包只有 beatreel 会做。"
+      hint="出片引擎是 beatreel（独立的开源引擎 TangQi001/beatreel）：AI 选模板、写分镜、配音、渲染。出来的片子进稿件台「待确认」。2026-10-09 老引擎（pi + tuoken）删了。"
       actions={
         <button disabled={!!ops.busy} onClick={() => void ops.run('st', () => api.runOps('beatreel_status'))} className={btn}>
           {ops.busy ? '检查中…' : '检查 beatreel'}
@@ -993,27 +454,6 @@ export function EnginePage() {
     >
       {error && <p className="text-xs text-accent">{error}</p>}
       <Msg msg={ops.msg} />
-      {info && (
-        <div className="grid gap-3 text-xs md:grid-cols-2">
-          {(['legacy', 'beatreel'] as const).map((e) => (
-            <button
-              key={e}
-              onClick={() => info.engine !== e && void save({ createhub_engine: e })}
-              className={`rounded-lg border p-3 text-left ${info.engine === e ? 'border-accent bg-accent/5' : 'border-line bg-surface hover:bg-surface-alt/60'}`}
-            >
-              <p className="text-sm font-semibold">
-                {info.engine === e ? '● ' : '○ '}
-                {e === 'legacy' ? '老引擎：pi 写稿 + tuoken 出片' : 'beatreel'}
-              </p>
-              <p className="mt-1 leading-relaxed text-ink-soft">
-                {e === 'legacy'
-                  ? 'pi 按口播写作规范写稿，外行复述两轮改稿，tuoken 截原网页、生讲解图、阿里云复刻音色配音。一条约 1 小时，最稳。'
-                  : '独立的开源引擎（TangQi001/beatreel）。素材正文和教程截图交给它，AI 选模板写分镜、配音、渲染。快、模板多（101 个）；没有外行复述，口播质量要多看几条再放开自动发布。'}
-              </p>
-            </button>
-          ))}
-        </div>
-      )}
       <Msg msg={msg} />
 
       <h3 className="mt-6 mb-2 text-xs font-semibold text-ink-soft">beatreel</h3>
@@ -1954,12 +1394,11 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
 }
 
 // ============================================================== 资料
-// 文件、素材库、文章存档、上传素材包都是「拿来做视频的料」，侧栏只放一个「资料」入口，
+// 文件、文章存档、上传素材包都是「拿来做视频的料」，侧栏只放一个「资料」入口，
 // 进来以后顶上横向切换（2026-10-05 用户要求：工作台不要一长串平铺）。
 
 export const DATA_TABS: { page: WorkbenchPage; label: string; hint: string }[] = [
   { page: 'files', label: '📁 文件', hint: '像网盘一样翻所有素材和稿件，分组、上传、选中做成视频' },
-  { page: 'library', label: '📚 素材库', hint: '教程素材：蓝皮书、社区案例、网络教程，可预览、可排片' },
   { page: 'archive', label: '🗄️ 文章存档', hint: '每天抓的文章和网上搜来的教程，压缩存在数据库里' },
   { page: 'uploads', label: '📥 上传素材包', hint: '自己的图文素材打成一包，写一句要求做成视频' },
 ]
@@ -2021,8 +1460,6 @@ export default function Workbench({
       <DataTabs page={page} onPage={onPage}>
         {page === 'files' ? (
           <FilesPage onQueued={onQueued} />
-        ) : page === 'library' ? (
-          <LibraryPage onQueued={onQueued} />
         ) : page === 'archive' ? (
           <ArchivePage />
         ) : (
@@ -2032,7 +1469,8 @@ export default function Workbench({
     )
   }
   if (page === 'pipelines') return <PipelinesPage onQueued={onQueued} />
-  if (page === 'factory') return <FactoryPage />
+  // 稿件台（M6，2026-10-09 起在数据库里）。页面 id 还叫 factory，老书签照样能进。
+  if (page === 'factory') return <DeskPage />
   if (page === 'articles') return <ArticlesPage />
   // 「出片引擎」2026-10-05 搬进了设置中心；老链接点进来还能看到同一页。
   return <EnginePage />

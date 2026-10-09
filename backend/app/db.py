@@ -60,6 +60,16 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("article_posts", "ai_generated", "BOOLEAN NOT NULL DEFAULT FALSE"),
     # 多用户（2026-10-09）：谁排的任务。老任务留 NULL，算管理员的。
     ("create_tasks", "owner_id", "INTEGER"),
+    # 稿件台进数据库（M6，2026-10-09）。
+    ("create_tasks", "script", "TEXT"),
+    ("create_tasks", "meta", "TEXT"),
+    ("create_tasks", "review_status", "VARCHAR(20)"),
+    ("create_tasks", "reviewed_at", "TIMESTAMP WITH TIME ZONE"),
+    ("create_tasks", "reviewed_by", "INTEGER"),
+    ("create_tasks", "publish_targets", "TEXT"),
+    ("create_tasks", "publish_status", "VARCHAR(20)"),
+    ("create_tasks", "publish_results", "TEXT"),
+    ("create_tasks", "published_at", "TIMESTAMP WITH TIME ZONE"),
 )
 
 
@@ -76,6 +86,12 @@ def _add_missing_columns(conn) -> None:
     )
     conn.execute(
         text('CREATE INDEX IF NOT EXISTS ix_create_tasks_owner_id ON create_tasks ("owner_id")')
+    )
+    conn.execute(
+        text('CREATE INDEX IF NOT EXISTS ix_create_tasks_review_status ON create_tasks ("review_status")')
+    )
+    conn.execute(
+        text('CREATE INDEX IF NOT EXISTS ix_create_tasks_publish_status ON create_tasks ("publish_status")')
     )
 
 

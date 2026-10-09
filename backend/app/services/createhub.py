@@ -27,12 +27,10 @@ import json
 import logging
 import re
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..config import settings
 from ..models import CreateTask, CreateTaskKind, CreateTaskStatus, Entry, Feed
 
 # A video legitimately runs for up to ~2h; a claim older than this means the
@@ -53,12 +51,6 @@ MAX_ATTEMPTS = 3
 
 # 上传线认识的平台。设置里每个平台一个开关（createhub_upload_<平台>）。
 UPLOAD_PLATFORMS = ("douyin", "bilibili", "kuaishou", "xiaohongshu")
-
-# 教程库索引（2026-09-16 加）。宿主机上的工作台助手（ops/ops_runner.py）和出片调度用
-# pipeline/content-factory/tutorial-library.mjs 刷新一份，写进只读挂给容器的
-# createhub/_status/——和系统总览的 system.json 同一个位置、同一个道理：容器跑不了 Node 脚本。
-TUTORIAL_LIBRARY = Path(settings.data_dir) / "createhub" / "_status" / "tutorials.json"
-
 
 def _revive(task: CreateTask) -> bool:
     """把失败任务放回队列；额度用完则拒绝，并保住现场的 error。"""
@@ -151,61 +143,6 @@ def enqueue_daily(db: Session, day: date, origin: str = "report") -> tuple[Creat
         slug=slug_for_daily(day),
         title=f"每日日报 {day.isoformat()}",
         source="InfoHub 每日日报",
-        origin=origin,
-    )
-    db.add(task)
-    db.flush()
-    return task, True
-
-
-def slug_for_tutorial(key: str) -> str:
-    """`wb-tutorial-<key>`。key 由教程库按「来源目录 + 小节标题」算出，素材库更新后不变。"""
-    return f"wb-tutorial-{key}"
-
-
-def load_tutorial_library() -> list[dict]:
-    """教程库索引里的单元，按出片顺序。索引不在或坏了就当空的：排不出教程片，不影响别的。
-
-    **但要在日志里说一声。** 2026-09-16 worker 容器漏挂了 createhub 目录，这里静默返回空，
-    教程片一条都没排，而日志里 tutorial_pass 每 5 分钟报一次「执行成功」——
-    查了半天才发现是挂载，不是逻辑。
-    """
-    try:
-        data = json.loads(TUTORIAL_LIBRARY.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        logger.warning("教程库索引读不到（%s）：%s。这一轮排不了教程片。", TUTORIAL_LIBRARY, exc)
-        return []
-    items = data.get("items") if isinstance(data, dict) else None
-    return [
-        item
-        for item in (items or [])
-        if isinstance(item, dict) and re.fullmatch(r"[a-f0-9]{6,16}", str(item.get("key") or ""))
-    ]
-
-
-def enqueue_tutorial(db: Session, item: dict, origin: str = "auto") -> tuple[CreateTask, bool]:
-    """Queue (or re-queue) one tutorial-library section as a video. Returns (task, created)."""
-    slug = slug_for_tutorial(str(item["key"]))
-    task = db.execute(select(CreateTask).where(CreateTask.slug == slug)).scalar_one_or_none()
-    if task is not None:
-        if task.status == CreateTaskStatus.failed:
-            return task, _revive(task)
-        return task, False
-
-    task = CreateTask(
-        kind=CreateTaskKind.tutorial,
-        status=CreateTaskStatus.pending,
-        slug=slug,
-        title=str(item.get("title") or "(无标题教程)")[:600],
-        source=str(item.get("source") or "WorkBuddy 教程库")[:200],
-        url=str(item["url"])[:2000] if item.get("url") else None,
-        # 内容工厂按 key 回教程库取正文和图；其余几项只是给人看的。
-        extra=json.dumps(
-            # draft / topic / topic_text / doc：视频管线「教程选题池」排的稿子或题（pipeline/content-factory/tutorial-write.mjs 认）。
-            {k: item.get(k) for k in ("key", "part", "chapter", "section", "images", "chars",
-                                      "draft", "topic", "topic_text", "doc") if item.get(k) is not None},
-            ensure_ascii=False,
-        ),
         origin=origin,
     )
     db.add(task)
@@ -311,51 +248,6 @@ def enqueue_files(
     return task, True
 
 
-def tutorial_pass(db: Session, conf: dict, tz) -> list[CreateTask]:
-    """到日报的钟点之后，把今天的教程片补够「每天几条」。返回这次新排进队列的任务。
-
-    按教程库的顺序往下取，出过的、排着的、失败过的都跳过——失败的要人看过再重试，不自动复活。
-    额度按「今天自动排的」算：人手动排的不占，一天里轮询多少次也不会超。
-    """
-    if not conf.get("createhub_tutorial_enabled"):
-        return []
-    per_day = max(int(conf.get("createhub_tutorial_per_day") or 0), 0)
-    if per_day == 0:
-        return []
-    now_local = datetime.now(tz)
-    if now_local.hour < int(conf.get("report_hour") or 8):
-        return []
-
-    midnight = now_local.replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
-    queued_today = db.scalar(
-        select(func.count(CreateTask.id)).where(
-            CreateTask.kind == CreateTaskKind.tutorial,
-            CreateTask.origin == "auto",
-            CreateTask.requested_at >= midnight,
-        )
-    ) or 0
-    room = per_day - queued_today
-    if room <= 0:
-        return []
-
-    library = load_tutorial_library()
-    if not library:
-        return []
-    taken = set(
-        db.execute(select(CreateTask.slug).where(CreateTask.kind == CreateTaskKind.tutorial)).scalars()
-    )
-    picked: list[CreateTask] = []
-    for item in library:
-        if len(picked) >= room:
-            break
-        if slug_for_tutorial(str(item["key"])) in taken:
-            continue
-        task, created = enqueue_tutorial(db, item, origin="auto")
-        if created:
-            picked.append(task)
-    return picked
-
-
 def _report_items(payload: dict) -> list[dict]:
     """日报里带 entry_id 的条目，按日报自己的顺序，同一条只留第一次出现。
 
@@ -428,23 +320,13 @@ def job_options(conf: dict, kind: CreateTaskKind | None = None) -> dict:
 
     在认领这一刻取值，不在出片结束时再问一遍：一条片子要跑几十分钟，中途改了设置，
     这一条按开跑时的算、下一条按新的算——行为可预期，也不用让宿主机脚本再去调设置接口。
-
-    教程片两处不一样：不截网页（画面就是教程自带的截图）；自动上传要总开关和教程片开关都开着
-    （素材是别人写的教程，默认出完停在待确认等人看）。
+    出片引擎只有 beatreel（2026-10-09 老引擎删了）。
     """
-    tutorial = kind is CreateTaskKind.tutorial
-    auto_upload = bool(conf.get("createhub_auto_upload", False))
-    if tutorial:
-        auto_upload = auto_upload and bool(conf.get("createhub_tutorial_auto_upload", False))
-    engine = str(conf.get("createhub_engine") or "legacy")
-    if kind in (CreateTaskKind.upload, CreateTaskKind.file):
-        # 素材包和文件只有 beatreel 会做（老引擎的写稿提示词只认新闻、日报和教程库）。
-        engine = "beatreel"
     return {
-        "screenshots": False if tutorial else bool(conf.get("createhub_screenshots", True)),
-        "auto_upload": auto_upload,
+        "screenshots": bool(conf.get("createhub_screenshots", True)),
+        "auto_upload": bool(conf.get("createhub_auto_upload", False)),
         "upload_platforms": [p for p in UPLOAD_PLATFORMS if conf.get(f"createhub_upload_{p}")],
-        "engine": engine,
+        "engine": "beatreel",
         "beatreel_template": str(conf.get("createhub_beatreel_template") or "auto").strip() or "auto",
         "beatreel_aspect": str(conf.get("createhub_beatreel_aspect") or ""),
     }
@@ -456,14 +338,14 @@ TASK_OPTION_KEYS = (
     "brief", "accounts", "pipeline_id", "models",
 )
 # options.models 里认的键（视频管线「视频生成」节点的模型，2026-10-08）：值只是模型名 / 音色名。
-TASK_MODEL_KEYS = ("write", "render", "image", "beatreel_llm", "beatreel_image", "beatreel_voice")
+TASK_MODEL_KEYS = ("beatreel_llm", "beatreel_image", "beatreel_voice")
 
 
 def options_for_task(conf: dict, task: CreateTask, *, member: bool = False) -> dict:
     """认领时交给 runner 的 options：全局 job_options，任务自己有快照（视频管线排的）就盖在上面。
 
-    快照里没写的键（管线的出片引擎选「跟设置走」、模板和画面方向留空）照旧按认领这一刻的设置。
-    素材包和文件只有 beatreel 做得了，快照里写了老引擎也改回 beatreel。
+    快照里没写的键（模板和画面方向留空）照旧按认领这一刻的设置。
+    引擎只有 beatreel：老管线快照里写着 legacy 的，一律按 beatreel 做（2026-10-09 老引擎删了）。
 
     member=True（成员排的任务，2026-10-09）：成片只给他下载，**绝不**自动发到管理员的自媒体号上——
     自动上传关掉、平台和账号清空，不管全局设置开没开。
@@ -482,8 +364,7 @@ def options_for_task(conf: dict, task: CreateTask, *, member: bool = False) -> d
                 models = {k: v.strip() for k, v in models.items() if k in TASK_MODEL_KEYS and isinstance(v, str) and v.strip()}
                 if models:
                     out["models"] = models
-    if task.kind in (CreateTaskKind.upload, CreateTaskKind.file):
-        out["engine"] = "beatreel"
+    out["engine"] = "beatreel"
     if member:
         out["auto_upload"] = False
         out["upload_platforms"] = []

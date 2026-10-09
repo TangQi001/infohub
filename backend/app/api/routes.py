@@ -33,7 +33,7 @@ from ..models import (
     User,
 )
 from ..services import auth as authsvc
-from ..services import createhub, flows, pipelines, presets, report_pdf, reports, runtime_settings
+from ..services import createhub, desk, flows, pipelines, presets, report_pdf, reports, runtime_settings
 from .auth import principal_of
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
@@ -1036,19 +1036,10 @@ def claim_create_job(
             # 认领这一刻的设置快照：截不截网页、要不要自动上传、传哪几个平台。
             # 视频管线排的任务自带一份管线快照（task.options：发哪个号、写稿要求……），盖在上面。
             "options": createhub.options_for_task(
-                runtime_settings.load(db, fresh=True), task, member=_owned_by_member(db, task)
+                runtime_settings.load(db, fresh=True), task, member=desk.owned_by_member(db, task)
             ),
         }
     }
-
-
-def _owned_by_member(db: Session, task: CreateTask) -> bool:
-    """任务是不是成员排的。是的话成片不许走管理员的发布链路（createhub.options_for_task）。
-    排它的人后来被删了也照成员算：拿不准的时候宁可不发。"""
-    if task.owner_id is None:
-        return False
-    owner = db.get(User, task.owner_id)
-    return owner is None or owner.role != "admin"
 
 
 class CreateTaskIn(BaseModel):
@@ -1056,56 +1047,15 @@ class CreateTaskIn(BaseModel):
 
     entry_id: int | None = None
     report_date: date | None = None
-    # 教程库单元的 key（GET /createhub/tutorials 列出来的）。手动排的不占「每天出几条」的额度。
-    tutorial_key: str | None = None
-
-
-@router.get("/createhub/tutorials")
-def list_tutorials(db: Session = Depends(get_db)) -> dict[str, object]:
-    """教程库里的单元（按出片顺序），带上每条在队列里的状态。
-
-    索引是宿主机的出片调度写进只读挂载的（容器看不见同步树里的素材），这里只读它、
-    再拼上队列里的状态。`remaining` 是还没进过队列的条数。
-    """
-    library = createhub.load_tutorial_library()
-    tasks = {
-        t.slug: t
-        for t in db.execute(
-            select(CreateTask).where(CreateTask.kind == CreateTaskKind.tutorial)
-        ).scalars()
-    }
-    try:
-        updated_at: str | None = datetime.fromtimestamp(
-            createhub.TUTORIAL_LIBRARY.stat().st_mtime, timezone.utc
-        ).isoformat()
-    except OSError:
-        updated_at = None
-    items = []
-    for item in library:
-        task = tasks.get(createhub.slug_for_tutorial(str(item["key"])))
-        items.append({**item, "task": {"id": task.id, "status": task.status.value} if task else None})
-    return {
-        "updated_at": updated_at,
-        "count": len(items),
-        "remaining": sum(1 for i in items if i["task"] is None),
-        "items": items,
-    }
 
 
 @router.post("/createhub/tasks", status_code=201)
 def enqueue_create_task(payload: CreateTaskIn, db: Session = Depends(get_db)) -> dict[str, object]:
-    given = [payload.entry_id is not None, payload.report_date is not None, bool(payload.tutorial_key)]
+    given = [payload.entry_id is not None, payload.report_date is not None]
     if sum(given) != 1:
-        raise HTTPException(400, "entry_id、report_date、tutorial_key 恰好给一个")
+        raise HTTPException(400, "entry_id、report_date 恰好给一个")
 
-    if payload.tutorial_key:
-        item = next(
-            (i for i in createhub.load_tutorial_library() if i.get("key") == payload.tutorial_key), None
-        )
-        if item is None:
-            raise HTTPException(404, "教程库里没有这一条（索引可能还没刷新：出片调度认领前会写一份）")
-        task, created = createhub.enqueue_tutorial(db, item, origin="manual")
-    elif payload.entry_id is not None:
+    if payload.entry_id is not None:
         entry = db.get(Entry, payload.entry_id)
         if not entry:
             raise HTTPException(404, "没有这条内容")
@@ -1155,6 +1105,9 @@ def cancel_create_task(task_id: int, request: Request, db: Session = Depends(get
 
 class CreateTaskResult(BaseModel):
     video_path: str | None = None
+    # 稿件台（M6）：出片适配器交回的口播全文和发布用的标题、简介、话题。
+    script: str | None = None
+    meta: dict | None = None
     final_phase: str | None = None
     duration_seconds: int | None = None
     model: str | None = None
@@ -1179,6 +1132,9 @@ def submit_create_task_result(
         task.duration_seconds = body.duration_seconds
         task.model = (body.model or "")[:120] or None
         task.error = None
+        task.finished_at = datetime.now(timezone.utc)
+        # 进稿件台：待确认，或者（管线选了自动确认）直接通过、排进发布队列。
+        desk.on_rendered(db, task, script=body.script, meta=body.meta)
     task.finished_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(task)

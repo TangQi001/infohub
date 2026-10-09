@@ -247,28 +247,10 @@ def report_write_pass() -> None:
             return
 
 
-def tutorial_pass() -> None:
-    """到日报的钟点之后，把今天的教程片补够（CreateHub 设置里的「每天出几条教程片」）。
-
-    和 report_pass 一样是轮询不是定点触发：钟点是运行时设置，错过了（容器重启）也能自己补上。
-    教程库索引由宿主机的出片调度写，容器里只读。
-    """
-    try:
-        with session_scope() as db:
-            conf = runtime_settings.load(db)
-            tz = reports.get_tz(str(conf.get("report_timezone") or ""))
-            picked = createhub.tutorial_pass(db, conf, tz)
-            db.commit()
-            if picked:
-                logger.info("queued %d tutorial video(s): %s", len(picked), ", ".join(t.slug for t in picked))
-    except Exception:
-        logger.exception("tutorial scheduling pass failed")
-
-
 def pipeline_pass() -> None:
     """到日报的钟点之后，把每条开着的视频管线今天的片子补够（管线页上的「每天几条」）。
 
-    和 tutorial_pass 同一个形状：轮询、按北京时间（日报时区）算「今天」、错过了自己补。
+    轮询、按北京时间（日报时区）算「今天」、错过了自己补。
     管线指向的文件夹要挂进 worker 容器（docker-compose.yml），不然这里只会报「没挂进来」。
     """
     try:
@@ -325,6 +307,19 @@ def flows_startup() -> None:
                 logger.info("flows: migrated %d pipeline(s); old auto switches turned off", len(steps))
     except Exception:
         logger.exception("flows migration failed; old auto lines keep running until it succeeds")
+
+
+def desk_startup() -> None:
+    """稿件台搬进数据库（M6，2026-10-09）：老的 factory 目录条目按 slug 抄进任务表，只迁一次。"""
+    from .services import desk
+
+    try:
+        with session_scope() as db:
+            n = desk.migrate(db)
+            if n is not None:
+                logger.info("desk: migrated %d factory item(s) into create_tasks", n)
+    except Exception:
+        logger.exception("desk migration failed; will retry on next start")
 
 
 def archive_pass() -> None:
@@ -423,8 +418,9 @@ def apply_schedule(scheduler) -> None:
 
 def main() -> None:
     init_db()
-    # 先迁移、再起定时器：迁移要在旧的 tutorial_pass / pipeline_pass 第一次跑之前关掉旧开关。
+    # 先迁移、再起定时器：迁移要在 pipeline_pass 第一次跑之前关掉旧开关。
     flows_startup()
+    desk_startup()
     scheduler = BackgroundScheduler(timezone="UTC")
 
     # 日报代理（M4）：排了队的日报两分钟内开写。一份要几分钟，max_instances=1 不会叠着跑。
@@ -506,11 +502,6 @@ def main() -> None:
         report_pass, "interval", minutes=1, id="report",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=180),
-    )
-    scheduler.add_job(
-        tutorial_pass, "interval", minutes=5, id="tutorial",
-        max_instances=1, coalesce=True,
-        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=200),
     )
     scheduler.add_job(
         pipeline_pass, "interval", minutes=5, id="pipelines",

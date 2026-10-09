@@ -40,32 +40,11 @@ class Field:
     help: str = ""
 
 
-# 实测能用的模型（2026-09-10 / 09-14 经 pi 实跑，过程记在 tools/content-pipeline/models.yaml）。
-# 只做下拉选项：真正生效的是宿主机上的 models.env，由工作台助手按下面这几个设置渲染。
-# pi 的请求全走 7890 代理，到得了境外、到不了国内 —— deepseek 官方、硅基流动这类
-# 国内直连网关在这台机器上用不了，所以不列进来。
-MODEL_CHOICES: tuple[str, ...] = (
-    "nai-chat/deepseek-v4.1-flash",
-    "nai-chat/deepseek-v4-pro",
-    "nai-chat/hy4-preview",
-    "nai-chat/kimi-k3",
-    "nai-chat/glm-5.3",
-    "nai-chat/gpt-5.6-sol",
-)
-
-# 讲解图（tuoken explain-gen.mjs）的生图模型：junli 网关上标成 image 的那些
-# （2026-10-03 经 beatreel 的 /models 列出来的）。只走 junli，前缀 junli/ 是写给人看的，
-# 也让工作台助手（ops_runner.py）的「像不像 provider/model」检查认它。
-EXPLAIN_IMAGE_CHOICES: tuple[str, ...] = (
-    "junli/gpt-image-2.5-sunburst",
-    "junli/gpt-image-2.5",
-    "junli/gpt-image-2.5-flare",
-    "junli/gpt-image-2",
-    "junli/nano-banana-pro",
-    "junli/nano-banana-2",
-    "junli/grok-image",
-    "junli/flux-klein-2",
-)
+# 「供应商名/模型名」这类设置的下拉选项不写死：describe() 按「AI 供应商」表现算（M4，2026-10-09）。
+# 这里只放一个兜底，表还空着的时候页面上至少有当前值和它。
+MODEL_CHOICES: tuple[str, ...] = ("nai-chat/deepseek-v4.1-flash",)
+# 下拉选项从 ai_providers 来的那几项。
+PROVIDER_MODEL_KEYS = ("model_infohub_report",)
 
 EDITABLE: tuple[Field, ...] = (
     # -- translation --------------------------------------------------------
@@ -115,12 +94,6 @@ EDITABLE: tuple[Field, ...] = (
           "日报一出来，就按「CreateHub 视频」里的开关自动出片。"),
     Field("report_timezone", "str", "Asia/Shanghai", "report", "日报时区", (),
           "决定「一天」从几点到几点。服务器时钟是 UTC，这里不填对会整体偏 8 小时。"),
-    Field("report_provider", "str", "nai-chat", "report", "pi 的 provider", (),
-          "宿主机 runner 调 `pi --provider` 用的名字，要在 pi 的 models.json 里存在，"
-          "而且那条 provider 的 `api` 必须是 openai-completions。"
-          "同一个网关的 openai-responses 通道拿不到 glm/deepseek 这些模型（实测 404）。"),
-    Field("report_model", "str", "glm-5.3-flash", "report", "日报模型", (),
-          "runner 调 `pi --model` 用。"),
     Field("report_retention_days", "int", 120, "report", "日报保留天数", (), "填 0 表示永久保留。"),
     # M4 AI 代理层（2026-10-09，docs/modules.md）：日报改由 worker 容器里的 PydanticAI 代理写，
     # 模型和 key 来自「AI 供应商」。pi 那条路（宿主机 report_runner + infohub-report.timer）只留作回退，
@@ -146,26 +119,9 @@ EDITABLE: tuple[Field, ...] = (
           "一条片子在服务器上要跑四五十分钟，而且同一时间只出一条，挑多了会排到第二天。"),
     Field("createhub_autoselect_exclude", "str", "", "createhub", "自动挑选时排除的关键词", (),
           "逗号分隔。标题、来源或日报点评里出现任何一个就跳过，例如：招聘,融资,抽奖。"),
-    Field("createhub_tutorial_enabled", "bool", False, "createhub", "每天自动出 WorkBuddy 教程片", (),
-          "从 WorkBuddy 实战蓝皮书和社区案例里带截图的小节，按顺序每天排几条做成教程视频"
-          "（一个小节一条，不经 pi 写稿，排过的不再排）。到上面日报的钟点之后排。"),
-    Field("createhub_tutorial_per_day", "int", 3, "createhub", "每天出几条教程片", (),
-          "和新闻片排同一个队，按先来后到出，同一时间只出一条。"),
-    Field("createhub_tutorial_auto_upload", "bool", False, "createhub", "教程片也自动上传", (),
-          "教程片用的是别人写的教程和截图（简介里会带上出处），默认出完停在「待确认」等你看。"
-          "要「出片后自动上传」也开着，这个开关才起作用。"),
-    Field("createhub_screenshots", "bool", True, "createhub", "新闻片自动截原网页", (),
-          "写稿时把原文、官方公告、讨论串截下来，关键那句标黄；片子讲到那条事实就切到截图。"),
     Field("createhub_auto_upload", "bool", False, "createhub", "出片后自动上传（跳过人工确认）", (),
           "打开后新出的片子不再停在「待确认」，直接交给上传线发出去。"
           "发出去就收不回，建议先看几条片子的质量再打开。只影响打开之后才开始出的片子。"),
-    # 出片引擎（2026-10-03 加）。legacy = 原来那条：pi 写稿 + 外行复述 + tuoken 出片；
-    # beatreel = 独立的开源引擎（TangQi001/beatreel），自己写分镜、配音、渲染，教程截图原样配进画面。
-    # 两条出来的片子都落进内容工厂 3-待确认，后面的确认、发布不分引擎。
-    Field("createhub_engine", "choice", "legacy", "createhub", "出片引擎", ("legacy", "beatreel"),
-          "legacy：pi 写稿、外行复述两轮、tuoken 出片（截原网页、讲解图），慢但稳。"
-          "beatreel：素材正文和教程截图交给 beatreel 写分镜出片，快、模板多，没有外行复述。"
-          "工作台上传的素材包不看这个开关，一律走 beatreel。只影响改完之后才认领的任务。"),
     Field("createhub_beatreel_template", "str", "auto", "createhub", "beatreel 模板", (),
           "填 auto 让 AI 按素材挑结构、画风和配乐；也可以填一个模板 id（工作台「出片引擎」页有列表）。"),
     Field("createhub_beatreel_aspect", "choice", "", "createhub", "beatreel 画面方向", ("", "9:16", "16:9"),
@@ -188,6 +144,9 @@ EDITABLE: tuple[Field, ...] = (
     # 2026-10-05：五条写死的自动线迁移成节点式视频管线（services/flows_migrate.py）。
     # worker 第一次起来时迁一次、把它置 true；之后不再迁。手动改回 false 会再迁一次——
     # 已经有同名默认管线的会跳过，不会重复建。
+    # M6（2026-10-09）：稿件台从 factory 目录搬进数据库。worker 第一次起来时把老条目抄进 create_tasks，然后置 true。
+    Field("createhub_desk_migrated", "bool", False, "createhub", "稿件台已迁进数据库", (),
+          "内部标记：老的内容工厂目录（3-待确认 / 4-待发布 / 5-已发布）已经按 slug 抄进任务表。一般不用动。"),
     Field("createhub_flows_migrated", "bool", False, "createhub", "自动出片已迁移成视频管线", (),
           "内部标记：五条自动线（日报片、日报挑选题、收藏出片、教程片、文件夹管线）已经迁成视频管线，"
           "旧开关已关掉。一般不用动。"),
@@ -202,20 +161,7 @@ EDITABLE: tuple[Field, ...] = (
     Field("model_infohub_report", "choice", "nai-chat/deepseek-v4.1-flash", "models",
           "日报写稿模型", MODEL_CHOICES,
           "每天把前一天的信息源汇总成日报。改完下一份日报生效。"
-          "「日报」页里的 pi provider 和日报模型是旧设置，以这里为准。"
-          "写成「供应商名/模型名」，供应商名要在「AI 供应商」里有。"),
-    Field("model_content_factory_daily", "choice", "nai-chat/deepseek-v4.1-flash", "models",
-          "视频写稿 · 外行复述 · 每日图文模型", MODEL_CHOICES,
-          "CreateHub 新闻片的写稿、写完之后的外行复述，以及内容工厂每天 07:00 的图文稿，"
-          "用的都是它。只影响改完之后才认领的任务。"),
-    Field("model_tuoken_pi", "choice", "nai-chat/deepseek-v4.1-flash", "models",
-          "教程写稿 · 成稿分镜模型", MODEL_CHOICES,
-          "tuoken 调 pi 的两处：每天 06:00 写教程草稿，和出片前把稿子拆成分镜 plan.mjs。"
-          "这两处读的是同一对环境变量，只能一起换。"),
-    Field("model_explain_image", "choice", "junli/gpt-image-2.5-sunburst", "models",
-          "讲解图生图模型", EXPLAIN_IMAGE_CHOICES,
-          "老引擎（tuoken）出片前画讲解图用的模型，走 junli 网关。一条片子约 8 张、6–10 分钟。"
-          "beatreel 引擎的生图模型在「beatreel 引擎」那一页单独设。"),
+          "写成「供应商名/模型名」，下拉里是「AI 供应商」里登记的模型。"),
 
     # -- collection ---------------------------------------------------------
     Field("rss_interval_minutes", "int", env.rss_interval_minutes, "collection",
@@ -336,6 +282,25 @@ def save(db: Session, updates: dict[str, Any]) -> dict[str, Any]:
     return load(db, fresh=True)
 
 
+def _provider_choices(db: Session, current: Any) -> list[str]:
+    """「AI 供应商」里启用的每个模型一项（供应商名/模型名）；当前值不在里面也放进去，免得页面上显示成空。"""
+    import json
+
+    from ..models import AIProvider
+
+    out: list[str] = []
+    for p in db.execute(select(AIProvider).where(AIProvider.enabled.is_(True)).order_by(AIProvider.id)).scalars():
+        try:
+            models = json.loads(p.models or "[]")
+        except ValueError:
+            models = []
+        out.extend(f"{p.name}/{m}" for m in models if isinstance(m, str) and m)
+    cur = str(current or "").strip()
+    if cur and cur not in out:
+        out.insert(0, cur)
+    return out or list(MODEL_CHOICES)
+
+
 def describe(db: Session) -> list[dict[str, Any]]:
     """Field metadata plus current values, for rendering the settings page."""
     current = load(db, fresh=True)
@@ -348,7 +313,7 @@ def describe(db: Session) -> list[dict[str, Any]]:
                 "kind": f.kind,
                 "group": f.group,
                 "label": f.label,
-                "choices": list(f.choices),
+                "choices": _provider_choices(db, value) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
                 "help": f.help,
                 # Never send a stored secret back to the browser; just say whether one is set.
                 "value": "" if f.kind == "secret" else value,

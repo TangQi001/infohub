@@ -357,6 +357,22 @@ class CreateTask(Base):
     # 普通成员只看得到、动得了自己的任务。
     owner_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
 
+    # 稿件台进数据库（M6，2026-10-09，docs/modules.md「M6 规格」）：一条内容从出片到发布都记在这一行。
+    script: Mapped[str | None] = mapped_column(Text, default=None)
+    # JSON：{title, title_short, desc, tags[], engine_job, unsourced[]}——发布用的标题、简介、话题。
+    meta: Mapped[str | None] = mapped_column(Text, default=None)
+    # review 待确认 / approved 通过 / rejected 退回 / archived 迁移来的老片子；没出片时是 NULL。
+    review_status: Mapped[str | None] = mapped_column(String(20), default=None, index=True)
+    reviewed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    reviewed_by: Mapped[int | None] = mapped_column(Integer, default=None)
+    # JSON：{平台: 账号key}。
+    publish_targets: Mapped[str | None] = mapped_column(Text, default=None)
+    # NULL 没排 / queued / publishing / done / partial / failed（M7 发布队列读写）。
+    publish_status: Mapped[str | None] = mapped_column(String(20), default=None, index=True)
+    # JSON：{平台: {status, url, at, error}}。
+    publish_results: Mapped[str | None] = mapped_column(Text, default=None)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

@@ -93,17 +93,11 @@ const MODULES: ModuleDef[] = [
         // 整页就是原来工作台的「出片引擎」页（选引擎、选模板、beatreel 状态、助手记录），
         // keys 只是认领这三个键，免得它们掉进「其他」。
         render: 'engine',
-        keys: ['createhub_engine', 'createhub_beatreel_template', 'createhub_beatreel_aspect'],
-        hint: '新闻片、日报片、教程片用哪个引擎出；工作台上传的素材包不看这个，一律走 beatreel。选好引擎再到它那一页配模型。',
+        keys: ['createhub_beatreel_template', 'createhub_beatreel_aspect'],
+        hint: '出片引擎是 beatreel：这里选默认模板和画面方向，模型在「beatreel 引擎」那一页配。',
       },
       // 自媒体账号（2026-10-05）：每个平台几个号、扫码登录、自动发布怎么挑号。挑号方式的设置在页面里改。
       { id: 'accounts', label: '自媒体账号', render: 'accounts', keys: ['createhub_account_route'] },
-      {
-        id: 'legacy',
-        label: '老引擎（pi + tuoken）',
-        keys: ['model_content_factory_daily', 'model_tuoken_pi', 'model_explain_image'],
-        hint: '服务器上的工作台助手每分钟比一次，和这里不一样就改 models.yaml、重新渲染 models.env；之后才开始的任务用新模型。配音是阿里云复刻音色，不在这里换。',
-      },
       { id: 'beatreel', label: 'beatreel 引擎', render: 'beatreel' },
       // M4（2026-10-09）：模型网关和 key 在 InfoHub 里管，不再靠服务器上 pi 的 models.json。
       { id: 'aiproviders', label: 'AI 供应商', render: 'aiproviders' },
@@ -140,12 +134,6 @@ const MODULES: ModuleDef[] = [
         ],
       },
       {
-        id: 'tutorial',
-        label: '教程片',
-        keys: ['createhub_tutorial_enabled', 'createhub_tutorial_per_day', 'createhub_tutorial_auto_upload'],
-        hint: '素材是 WorkBuddy 实战蓝皮书和社区案例里带截图的小节，一个小节一条，排过的不再排。到日报的钟点之后排。',
-      },
-      {
         id: 'articles',
         label: '图文发布',
         group: 'articles',
@@ -154,7 +142,7 @@ const MODULES: ModuleDef[] = [
       {
         id: 'upload',
         label: '画面与上传',
-        keys: ['createhub_screenshots', 'createhub_auto_upload', ...UPLOAD_PLATFORMS],
+        keys: ['createhub_auto_upload', ...UPLOAD_PLATFORMS],
         hint: '上传线每 30 分钟发一轮，只在 09:00–23:00 之间发，每天最多 8 条（和教程片共用这个额度）。',
       },
     ],
@@ -277,12 +265,6 @@ export default function SettingsCenter({
     if (
       turningOn('createhub_auto_upload') &&
       !window.confirm('打开自动上传后，新出的片子不经你确认就会直接发布，发出去就收不回。确定打开？')
-    ) {
-      return
-    }
-    if (
-      turningOn('createhub_tutorial_auto_upload') &&
-      !window.confirm('打开后教程片出完不经你确认就发出去。教程片用的是别人写的教程和截图，确定打开？')
     ) {
       return
     }

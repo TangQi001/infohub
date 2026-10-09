@@ -36,10 +36,6 @@ export const UPLOADS = process.env.CF_UPLOADS || path.join(STORE, 'uploads');
 export const TRANSFER = process.env.TRANSFER_HOME || path.join(HOME, 'Backups/Transfer_home');
 export const WB_DOCS = path.join(TRANSFER, 'WorkBuddy教程');
 
-/** 老出片引擎 tuoken：发布产物在 current/，内容（选题池、分发清单、成片）在 content/。 */
-export const TUOKEN_HOME = process.env.TUOKEN_ROOT || path.join(HOME, 'tuoken');
-export const TUOKEN_CODE = path.join(TUOKEN_HOME, 'current');
-export const TUOKEN_CONTENT = process.env.TUOKEN_CONTENT || path.join(TUOKEN_HOME, 'content');
 
 /**
  * 工作台「文件」页的根目录 → 宿主机上的真实路径。和 backend/app/api/workbench.py 的 FILE_ROOTS
@@ -50,7 +46,6 @@ export const FILE_ROOTS = {
   library: LIBRARY,
   factory: FACTORY,
   wb: WB_DOCS,
-  tuoken: TUOKEN_CONTENT,
 };
 
 /** 日志里给人看的短路径：在资产目录里就相对资产目录，否则原样。 */

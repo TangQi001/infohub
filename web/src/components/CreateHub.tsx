@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { api, type CreateTask, type CreateTaskKind, type CreateTaskStatus, type TutorialLibrary } from '../lib/api'
+import { api, type CreateTask, type CreateTaskKind, type CreateTaskStatus } from '../lib/api'
 import type { WorkbenchPage } from './Workbench'
 
 /**
@@ -21,11 +21,6 @@ const TABS: { id: VideoTab; label: string; hint: string }[] = [
     id: 'daily',
     label: '📰 日报视频',
     hint: '每天日报生成完自动排一部「今天发生了什么」；也可以在下面给指定日期补一部。',
-  },
-  {
-    id: 'tutorial',
-    label: '📘 教程视频',
-    hint: '教程素材库（WorkBuddy 实战蓝皮书、社区案例、每天搜来的网络教程）里带截图的小节，一节一条，每天按顺序自动排几条。',
   },
   { id: 'upload', label: '📥 上传素材包', hint: '自己上传的文字和截图做成视频，一律走 beatreel 引擎。' },
   {
@@ -175,8 +170,6 @@ export default function CreateHub({ tab, onTab, tasks: allTasks, onOpenPage, loa
       <div className="px-5 py-3">
         {tab === 'daily' ? (
           <EnqueueDaily onChanged={onChanged} />
-        ) : tab === 'tutorial' ? (
-          <EnqueueTutorial onChanged={onChanged} />
         ) : tab === 'material' ? (
           <EnqueueMaterial onChanged={onChanged} />
         ) : tab === 'upload' ? (
@@ -293,90 +286,6 @@ export default function CreateHub({ tab, onTab, tasks: allTasks, onOpenPage, loa
   )
 }
 
-/** 教程库：一共几条、还剩几条没排，也可以不等明天先手动排一条（不占每天的额度）。 */
-function EnqueueTutorial({ onChanged }: { onChanged: () => void }) {
-  const [lib, setLib] = useState<TutorialLibrary | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  const [picked, setPicked] = useState('')
-  const [busy, setBusy] = useState(false)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
-
-  const load = () =>
-    api
-      .tutorials()
-      .then((l) => {
-        setLib(l)
-        setError(null)
-        const next = l.items.find((i) => !i.task)
-        setPicked((p) => (p && l.items.some((i) => i.key === p && !i.task) ? p : next?.key ?? ''))
-      })
-      .catch((err) => setError(err instanceof Error ? err.message : String(err)))
-
-  useEffect(() => {
-    void load()
-  }, [])
-
-  const unused = useMemo(() => (lib?.items ?? []).filter((i) => !i.task), [lib])
-
-  const submit = async () => {
-    if (!picked) return
-    setBusy(true)
-    setMsg(null)
-    try {
-      const res = await api.enqueueCreate({ tutorial_key: picked })
-      setMsg({ ok: true, text: res.created ? '已加入视频队列' : '这一条已经在队列里了' })
-      onChanged()
-      void load()
-    } catch (err) {
-      setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <div className="space-y-2 rounded-lg border border-line bg-surface-alt/40 p-3 text-xs">
-      {error ? (
-        <p className="text-accent">{error}</p>
-      ) : !lib ? (
-        <p className="text-ink-soft">加载教程库…</p>
-      ) : lib.count === 0 ? (
-        <p className="text-ink-soft">教程库还是空的：出片调度下一轮（2 分钟内）会写一份索引。</p>
-      ) : (
-        <>
-          <p className="font-medium text-ink-soft">
-            教程库共 {lib.count} 条，还剩 {lib.remaining} 条没排{lib.remaining > 0 ? '，按下拉框里的顺序每天自动排' : ''}
-          </p>
-          {unused.length > 0 && (
-            <div className="flex flex-wrap items-center gap-2">
-              <select
-                value={picked}
-                onChange={(e) => setPicked(e.target.value)}
-                className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-1.5"
-              >
-                {unused.map((i) => (
-                  <option key={i.key} value={i.key}>
-                    {i.title}（{i.images} 张图）
-                  </option>
-                ))}
-              </select>
-              <button
-                disabled={busy || !picked}
-                onClick={() => void submit()}
-                className="rounded-md bg-accent px-2.5 py-1.5 font-medium text-white disabled:opacity-40"
-              >
-                {busy ? '排队中…' : '现在先排这一条'}
-              </button>
-            </div>
-          )}
-        </>
-      )}
-      {msg && <p className={msg.ok ? 'text-ok' : 'text-accent'}>{msg.text}</p>}
-    </div>
-  )
-}
-
-/** Manual daily enqueue: quick buttons for yesterday/today plus a date picker. */
 function EnqueueDaily({ onChanged }: { onChanged: () => void }) {
   const [day, setDay] = useState(localDate(0))
   const [busy, setBusy] = useState(false)

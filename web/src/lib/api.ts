@@ -145,10 +145,10 @@ export interface Preset {
 }
 
 // ---------------------------------------------------------------- CreateHub --
-// The video queue. Tasks are created by starring an entry (material), by a
-// daily report finishing (daily), or by the daily tutorial pass picking sections
-// from the illustrated tutorial library (tutorial), and produced on the host by
-// the CreateHub runner -- the UI only lists, manually enqueues and reads status.
+// The video queue. Tasks are created by starring an entry (material), by a daily
+// report finishing (daily), by uploads and files, or by video pipelines, and
+// produced on the host by the CreateHub runner (beatreel). 'tutorial' only
+// remains for tasks made before the WorkBuddy line was removed (2026-10-09).
 
 export type CreateTaskKind = 'material' | 'daily' | 'tutorial' | 'upload' | 'file'
 
@@ -179,92 +179,66 @@ export interface CreateTask {
   finished_at: string | null
 }
 
-/** 教程库里的一个单元：现成带图教程的一个小节，做成一条教程片。 */
-export interface TutorialItem {
-  key: string
-  order: number
-  title: string
-  lib: string
-  source: string
-  part: string | null
-  chapter: string
-  section: string
-  images: number
-  chars: number
-  url: string | null
-  task: { id: number; status: CreateTaskStatus } | null
-}
-
-export interface TutorialLibrary {
-  updated_at: string | null
-  count: number
-  remaining: number
-  items: TutorialItem[]
-}
-
-// ---- CreateHub 工作台 ------------------------------------------------------
-
-export interface WorkbenchLibrary {
-  updated_at: string | null
-  count: number
-  remaining: number
-  items: (TutorialItem & { has_preview: boolean })[]
-  web: {
-    collected: number
-    skipped: number
-    recent: { url: string; title: string; at: string | null; skipped: string | null; dir: string | null }[]
-  }
-}
-
-export interface LibraryUnit {
-  key: string
-  title: string
-  source: string
-  url: string | null
-  /** 图片写成 library://<相对素材库的路径>。 */
-  markdown: string
-  images: string[]
-}
-
 export interface UploadPack {
   id: string
   title: string
   note: string
   created_at: string | null
+  /** 谁传的（users.id）；没有 = 管理员的老素材包。 */
+  owner_id?: number | null
   files: { name: string; size: number }[]
   task: { id: number; status: CreateTaskStatus; error: string | null } | null
 }
 
-export type FactoryStage = '1-稿件' | '2-出片中' | '3-待确认' | '4-待发布' | '5-已发布'
+// ---------------------------------------------------------------- 稿件台 --
+// M6（2026-10-09）：一条内容 = create_tasks 的一行，从出片到审核到发布都在这里（api/desk.py）。
 
-export interface FactoryItem {
-  stage: FactoryStage
-  slug: string
+export type ReviewStatus = 'review' | 'approved' | 'rejected' | 'archived'
+export type PublishStatus = 'queued' | 'publishing' | 'done' | 'partial' | 'failed'
+export type DeskView = 'making' | 'review' | 'approved' | 'published' | 'rejected' | 'all'
+
+export interface DeskItem {
+  id: number
+  kind: CreateTaskKind
+  status: CreateTaskStatus
+  /** 发布用的标题（引擎给的，人可以改）；没有就是素材标题。 */
   title: string
-  status: string
-  kind: string
-  engine: string
-  source: string
-  url: string
-  created: string
-  video: string | null
-  failed_log: boolean
-  mtime: string
-  actions: string[]
-  editable: boolean
-  pending_op?: string | null
+  source_title: string
+  source: string | null
+  url: string | null
+  origin: string | null
+  owner_id: number | null
+  owner: string | null
+  review_status: ReviewStatus | null
+  publish_status: PublishStatus | null
+  /** {平台: 账号key} */
+  publish_targets: Record<string, string>
+  publish_results: Record<string, { status?: string; url?: string; at?: string; error?: string }>
+  has_video: boolean
+  duration_seconds: number | null
+  error: string | null
+  requested_at: string
+  finished_at: string | null
+  reviewed_at: string | null
+  published_at: string | null
+  tags: string[]
+  desc: string
+  /** 第几句说了素材里没有的事实（引擎自查的结果），发布前要核对。 */
+  unsourced: number[]
+  model?: string | null
 }
 
-export interface FactoryItemFull extends FactoryItem {
-  text: string
-  files: string[]
-  failed_tail?: string
+export interface DeskItemFull extends DeskItem {
+  script: string
+  title_short: string
+  brief: string
+  pipeline_id: number | null
 }
 
-export interface FactoryBoard {
-  mounted: boolean
-  stages: { stage: FactoryStage; total: number; items: FactoryItem[] }[]
-  state_machine: { state: ModuleState | null; text: string | null } | null
+export interface DeskList {
+  view: DeskView
+  views: { id: DeskView; label: string; count: number }[]
+  items: DeskItem[]
 }
 
 export interface OpsRequest {
@@ -280,7 +254,7 @@ export interface OpsRequest {
 }
 
 export interface EngineInfo {
-  engine: 'legacy' | 'beatreel'
+  engine: 'beatreel'
   template: string
   aspect: '' | '9:16' | '16:9'
   beatreel: {
@@ -555,7 +529,7 @@ export const api = {
   createTasks: (kind?: CreateTaskKind) =>
     request<CreateTask[]>(`/createhub/tasks${kind ? `?kind=${kind}` : ''}`),
 
-  enqueueCreate: (body: { entry_id?: number; report_date?: string; tutorial_key?: string }) =>
+  enqueueCreate: (body: { entry_id?: number; report_date?: string }) =>
     request<{ task: CreateTask; created: boolean }>('/createhub/tasks', {
       method: 'POST',
       body: JSON.stringify(body),
@@ -572,7 +546,6 @@ export const api = {
   createVideoUrl: (id: number) => `${BASE}/createhub/tasks/${id}/video`,
 
   /** 教程库：带图教程的小节，按出片顺序，带每条在队列里的状态。 */
-  tutorials: () => request<TutorialLibrary>('/createhub/tutorials'),
 
   /** 按一份日报（默认最新）现在就自动挑一次选题。额度和日报生成后自动触发的是同一份。 */
   autoselect: (reportDate?: string) =>
@@ -582,10 +555,6 @@ export const api = {
     }),
 
   // ---- CreateHub 工作台 ------------------------------------------------------
-  library: () => request<WorkbenchLibrary>('/workbench/library'),
-  libraryUnit: (key: string) => request<LibraryUnit>(`/workbench/library/unit/${key}`),
-  /** 预览里的图片写成 library://相对路径，换成 API 上的地址。 */
-  libraryFileUrl: (rel: string) => `${BASE}/workbench/library/file?path=${encodeURIComponent(rel)}`,
 
   uploads: () => request<UploadPack[]>('/workbench/uploads'),
   createUpload: (body: { title: string; note: string }) =>
@@ -618,24 +587,6 @@ export const api = {
       method: 'POST',
     }),
 
-  factory: () => request<FactoryBoard>('/workbench/factory'),
-  factoryItem: (stage: string, slug: string) =>
-    request<FactoryItemFull>(`/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}`),
-  factoryVideoUrl: (stage: string, slug: string) =>
-    `${BASE}/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/video`,
-  factoryFileUrl: (stage: string, slug: string, rel: string) =>
-    `${BASE}/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/file?path=${encodeURIComponent(rel)}`,
-  /** 改稿件状态。「通过」时可以一起定发哪几个平台、每个平台发哪个号。 */
-  factorySetStatus: (
-    stage: string,
-    slug: string,
-    status: string,
-    target?: { platforms: string[]; accounts: Record<string, string> },
-  ) =>
-    request<OpsRequest>(`/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/status`, {
-      method: 'POST',
-      body: JSON.stringify({ status, ...(target ?? {}) }),
-    }),
   /** 自媒体账号（只取稿件台选号要用的那点）。完整的管理在设置里。 */
   publishAccounts: () =>
     request<{
@@ -647,14 +598,20 @@ export const api = {
       '/accounts/route',
       { method: 'POST', body: JSON.stringify(body) },
     ),
-  factorySetText: (stage: string, slug: string, text: string) =>
-    request<OpsRequest>(`/workbench/factory/${encodeURIComponent(stage)}/${encodeURIComponent(slug)}/text`, {
-      method: 'PUT',
-      body: JSON.stringify({ text }),
-    }),
+  // ---- 稿件台（M6） ----------------------------------------------------------
+  desk: (view: DeskView = 'review') => request<DeskList>(`/desk?view=${view}`),
+  deskItem: (id: number) => request<DeskItemFull>(`/desk/${id}`),
+  deskApprove: (id: number, body: { targets?: Record<string, string>; publish?: boolean }) =>
+    request<DeskItemFull>(`/desk/${id}/approve`, { method: 'POST', body: JSON.stringify(body) }),
+  deskReject: (id: number) => request<DeskItemFull>(`/desk/${id}/reject`, { method: 'POST' }),
+  deskUnapprove: (id: number) => request<DeskItemFull>(`/desk/${id}/unapprove`, { method: 'POST' }),
+  deskRedo: (id: number, note: string) =>
+    request<DeskItemFull>(`/desk/${id}/redo`, { method: 'POST', body: JSON.stringify({ note }) }),
+  deskUpdate: (id: number, body: { title?: string; title_short?: string; desc?: string; tags?: string[] }) =>
+    request<DeskItemFull>(`/desk/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
   ops: () => request<OpsRequest[]>('/workbench/ops'),
-  runOps: (action: 'library_refresh' | 'web_tutorials' | 'beatreel_status') =>
+  runOps: (action: 'beatreel_status') =>
     request<OpsRequest>('/workbench/ops', { method: 'POST', body: JSON.stringify({ action }) }),
   engine: () => request<EngineInfo>('/workbench/engine'),
 

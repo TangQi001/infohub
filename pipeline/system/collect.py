@@ -37,12 +37,9 @@ OUT = Path(
         str(HOME / "Project/Store/infohub/createhub/_status/system.json"),
     )
 )
-TUOKEN = HOME / "tuoken"
-MANIFEST = TUOKEN / "content" / "distribute-manifest.json"
-HEAVY_LOCK = TUOKEN / "logs" / ".heavy.lock"
-# 2026-10-03 起内容工厂在资产目录里，不在同步树里了。
-FACTORY = Path(os.environ.get("CF_FACTORY", str(HOME / "Project/Store/infohub/factory")))
-FACTORY_STAGES = ("1-稿件", "2-出片中", "3-待确认", "4-待发布", "5-已发布")
+# 稿件台在 InfoHub 数据库里（M6，2026-10-09）：经接口读，用 runner 的机器口令。
+INFOHUB_API = os.environ.get("INFOHUB_API", "http://127.0.0.1:8100/api").rstrip("/")
+INFOHUB_TOKEN = os.environ.get("INFOHUB_AUTH_TOKEN", "").strip()
 LOCAL_TZ = ZoneInfo("Asia/Shanghai")
 
 # 一个模块挂多个探测时，取最坏的那个当整体状态。
@@ -249,129 +246,23 @@ def probe_passive(p: dict) -> dict:
 
 
 # ------------------------------------------------------------ 流水线状态 --
-def probe_lock(_p: dict) -> dict:
-    try:
-        info = json.loads(HEAVY_LOCK.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {"state": "ok", "text": "机器锁空闲"}
-    pid = int(info.get("pid") or 0)
-    if pid <= 0 or not Path(f"/proc/{pid}").exists():
-        return {"state": "ok", "text": "机器锁空闲"}
-    return {"state": "ok", "text": f"机器锁：{info.get('who') or '?'} 占着（{span(parse_time(info.get('at')))}）"}
-
-
-def probe_tuoken(_p: dict) -> dict:
-    try:
-        version = os.path.basename(os.readlink(TUOKEN / "current"))
-    except OSError:
-        return {"state": "error", "text": "~/tuoken/current 不是一个有效的软链"}
-    return {"state": "ok", "text": f"线上版本 {version}"}
-
-
-def _manifest() -> dict | None:
-    try:
-        return json.loads(MANIFEST.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-
-
-def _in(container, key: str) -> bool:
-    if isinstance(container, dict):
-        return bool(container.get(key))
-    if isinstance(container, (list, tuple, set)):
-        return key in container
-    return False
-
-
-def _published(item: dict, platform: str) -> dict | None:
-    rec = (item.get("publish") or {}).get(platform)
-    return rec if isinstance(rec, dict) else None
-
-
-def probe_dispatch(_p: dict) -> dict:
-    m = _manifest()
-    if m is None:
-        return {"state": "warn", "text": "读不到分发清单"}
-    platforms = m.get("platforms") or []
-    today = now().astimezone(LOCAL_TZ).date()
-    waiting = 0
-    sent_today = 0
-    for item in m.get("items") or []:
-        targets = item.get("platforms") or platforms
-        if item.get("_待发") and any(not (_published(item, pl) or {}).get("ok") for pl in targets):
-            waiting += 1
-        for pl in targets:
-            rec = _published(item, pl) or {}
-            at = parse_time(rec.get("at"))
-            if rec.get("ok") and at and at.astimezone(LOCAL_TZ).date() == today:
-                sent_today += 1
-    names = "、".join(PLATFORM_NAME.get(p, p) for p in platforms)
-    return {"state": "ok", "text": f"排队 {waiting} 条 · 今天发出 {sent_today} 次", "detail": f"分发平台：{names}"}
-
-
-def probe_platform(p: dict) -> dict:
-    m = _manifest()
-    if m is None:
-        return {"state": "unknown", "text": "读不到分发清单"}
-    pl = p["platform"]
-    last_ok = None
-    last_fail = None
-    for item in m.get("items") or []:
-        rec = _published(item, pl)
-        if not rec:
-            continue
-        at = parse_time(rec.get("at"))
-        if rec.get("ok"):
-            if at and (last_ok is None or at > last_ok):
-                last_ok = at
-        elif rec.get("err") and at and (last_fail is None or at > last_fail[0]):
-            last_fail = (at, str(rec.get("err"))[:160])
-    base = {"last_run": iso(last_ok)}
-    if _in(m.get("_停发"), pl):
-        return {**base, "state": "off", "text": "停发中（分发清单里标了 _停发）"}
-    if pl not in (m.get("platforms") or []):
-        return {**base, "state": "off", "text": "不在分发平台清单里"}
-    cool = m.get("_平台冷却")
-    until = parse_time(cool.get(pl)) if isinstance(cool, dict) else None
-    if until and until > now():
-        return {**base, "state": "warn", "text": f"限流冷却中，到 {until.astimezone(LOCAL_TZ):%m-%d %H:%M}"}
-    if last_fail and (last_ok is None or last_fail[0] > last_ok):
-        return {**base, "state": "warn", "text": f"最近一次失败：{last_fail[1]}"}
-    return {**base, "state": "ok", "text": f"上次发布成功：{since(last_ok)}" if last_ok else "还没发过"}
-
-
-def _status_of(item_dir: Path) -> str:
-    try:
-        head = (item_dir / "index.md").read_text(encoding="utf-8")[:2000]
-    except OSError:
-        return ""
-    m = re.search(r"^status:\s*(\S+)", head, re.M)
-    return m.group(1) if m else ""
-
-
-def _stage_dirs(stage: str) -> list[Path]:
-    try:
-        # Syncthing 的临时目录以点开头，不算条目。
-        return [d for d in (FACTORY / stage).iterdir() if d.is_dir() and not d.name.startswith(".")]
-    except OSError:
-        return []
-
-
-def probe_factory(_p: dict) -> dict:
-    counts = [(stage.split("-", 1)[1], len(_stage_dirs(stage))) for stage in FACTORY_STAGES]
-    return {"state": "ok", "text": " · ".join(f"{name} {n}" for name, n in counts)}
+def probe_platform(_p: dict) -> dict:
+    # tuoken 分发器 2026-10-09 删了；InfoHub 自己的发布模块（M7）上线前不往任何平台发。
+    return {"state": "off", "text": "发布模块（M7）上线前不发布"}
 
 
 def probe_review(_p: dict) -> dict:
-    statuses = [_status_of(d) for d in _stage_dirs("3-待确认")]
-    waiting = sum(1 for s in statuses if s == "review")
-    approved = sum(1 for s in statuses if s == "approved")
-    publish_queue = len(_stage_dirs("4-待发布"))
-    text = f"等你确认 {waiting} 条"
-    if approved:
-        text += f" · 已确认待搬走 {approved} 条"
-    if publish_queue:
-        text += f" · 待发布 {publish_queue} 条"
+    req = urllib.request.Request(f"{INFOHUB_API}/desk?view=review&limit=1")
+    if INFOHUB_TOKEN:
+        req.add_header("Authorization", f"Bearer {INFOHUB_TOKEN}")
+    try:
+        with urllib.request.urlopen(req, timeout=10) as res:
+            views = {v["id"]: v["count"] for v in json.loads(res.read().decode()).get("views") or []}
+    except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+        return {"state": "unknown", "text": f"读不到稿件台：{exc}"}
+    text = f"等你确认 {views.get('review', 0)} 条 · 已通过 {views.get('approved', 0)} 条"
+    if views.get("making"):
+        text += f" · 出片中/失败 {views['making']} 条"
     return {"state": "ok", "text": text}
 
 
@@ -382,11 +273,7 @@ PROBES = {
     "tcp": probe_tcp,
     "http": probe_http,
     "passive": probe_passive,
-    "lock": probe_lock,
-    "tuoken": probe_tuoken,
-    "dispatch": probe_dispatch,
     "platform": probe_platform,
-    "factory": probe_factory,
     "review": probe_review,
 }
 

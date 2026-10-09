@@ -253,8 +253,8 @@ def pipeline_items(pipe_id: int, db: Session = Depends(get_db)) -> dict:
 # 让 AI 配一条管线：用户说一句想做什么样的视频线，模型从已有的文件夹里挑一个、写好要求。
 
 DRAFT_TREE_LINES = 300
-# 这些目录不给模型看：tuoken 的成片是几十 G 的视频，跟「拿什么当素材」无关，还占行数。
-DRAFT_SKIP = {("tuoken", "成片")}
+# 这些目录不给模型看（跟「拿什么当素材」无关，还占行数）。2026-10-09 tuoken 删了，暂时没有。
+DRAFT_SKIP: set[tuple[str, str]] = set()
 
 DRAFT_SYSTEM = """你帮用户用节点拼一条「视频管线」：触发 → 素材 → 筛选 → 视频生成 → 确认 → 发布。
 你会拿到：用户的描述、所有节点类型（type、收什么流、出什么流、字段）、可选的文件夹（括号里是能做成几条视频）、各平台的账号。

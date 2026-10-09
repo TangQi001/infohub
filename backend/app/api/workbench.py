@@ -1,14 +1,15 @@
-"""CreateHub 工作台：素材库、上传、稿件台、出片引擎、宿主机助手。
+"""CreateHub 工作台：上传素材、文件、出片引擎、宿主机助手。
 
 2026-10-03 起产线的代码和数据都收进了 InfoHub（代码在仓库 pipeline/，数据在 INFOHUB_STORE 下），
 这里是它们在网页上的入口。容器和宿主机的分工和日报、出片一样：
 
-* **读**：容器只读挂载 factory/（内容工厂五个阶段）、library/（教程素材），直接读给网页看。
+* **读**：「文件」页的几个根目录（services/file_roots.py）只读挂载，直接读给网页看。
 * **写**：只有 uploads/ 是可写挂载——网页上传的素材包落在这里。
-* **要宿主机动手的**（改内容工厂里的状态、刷新素材库索引、搜一次网络教程、拉 beatreel 模板、
-  改 beatreel 用的模型）：
+* **要宿主机动手的**（拉 beatreel 模板、改 beatreel 用的模型、平台账号扫码登录、发图文、开关定时器）：
   记一行 ops_requests，宿主机上的工作台助手（ops/ops_runner.py）认领、做完、回写结果。
   动作只有 OPS_ACTIONS 里这几种，请求是数据，不是命令行。
+
+2026-10-09：稿件台搬进数据库（api/desk.py，M6），老的 factory 目录状态机和 WorkBuddy 教程素材库的入口删了。
 
 任何来自请求的路径片段都过一遍 _safe_name / _inside，不让 ../ 之类的东西碰到文件系统。
 """
@@ -29,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest, User
+from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
 from ..services import createhub, llm, runtime_settings
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 from .auth import principal_of
@@ -38,25 +39,19 @@ from .routes import check_video_quota
 router = APIRouter(prefix="/workbench")
 
 DATA = Path(settings.data_dir)
-FACTORY = DATA / "factory"
-LIBRARY = DATA / "library"
 UPLOADS = DATA / "uploads"
 STATUS = DATA / "createhub" / "_status"
 
 # 「文件」页的根目录在 services/file_roots.py（worker 的管线也要读同一张表）。
 TEXT_EXTS = {".md", ".markdown", ".txt", ".json", ".yaml", ".yml", ".csv", ".log", ".html"}
 
-STAGES = ("1-稿件", "2-出片中", "3-待确认", "4-待发布", "5-已发布")
 # 一个上传文件的上限。素材包是文字和截图，偶尔一段录屏；再大的东西不该经网页传。
 MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 UPLOAD_EXTS = {".md", ".markdown", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".mp4", ".mov"}
 
 # 网页能请宿主机做的事。值是给人看的名字。
 OPS_ACTIONS = {
-    "library_refresh": "刷新素材库索引",
-    "web_tutorials": "搜一次网络教程",
     "beatreel_status": "刷新出片引擎状态和模板",
-    "tutorial_topics_refill": "给教程选题池补一批题",
     "beatreel_config": "改 beatreel 用的模型",
     "beatreel_models": "列 beatreel 可选的模型",
     "unit_set": "开关定时器",
@@ -65,21 +60,7 @@ OPS_ACTIONS = {
     "account_login": "扫码登录账号",
     "account_login_cancel": "取消扫码登录",
     "account_login_input": "操作登录画面",
-    "factory_status": "改稿件状态",
-    "factory_write": "保存稿件正文",
 }
-# 稿件台上人能点的状态变化：(所在阶段, 现在的状态) → 允许改成的状态。
-# 和 pipeline/content-factory/watch.mjs 的状态机对得上：只有 done 和 approved 是人写的，
-# 其余由状态机自己改；failed 改回 done 就是重试。
-FACTORY_TRANSITIONS: dict[tuple[str, str], set[str]] = {
-    ("1-稿件", "draft"): {"done"},
-    ("1-稿件", "done"): {"draft"},
-    ("2-出片中", "failed"): {"rendering"},
-    ("3-待确认", "review"): {"approved", "done"},
-    ("3-待确认", "approved"): {"review"},
-}
-
-
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 
@@ -102,21 +83,6 @@ def _inside(root: Path, rel: str) -> Path:
     if p != root.resolve() and root.resolve() not in p.parents:
         raise HTTPException(400, "路径不合法")
     return p
-
-
-def _frontmatter(text: str) -> dict[str, str]:
-    """index.md 顶部 --- 之间的「键: 值」。和 watch.mjs 的 readItem 同一个读法。"""
-    if not text.startswith("---"):
-        return {}
-    end = text.find("\n---", 3)
-    if end == -1:
-        return {}
-    out: dict[str, str] = {}
-    for line in text[4:end].split("\n"):
-        m = re.match(r"^([^\s:#][^:]*):\s*(.*)$", line)
-        if m:
-            out[m.group(1).strip()] = re.sub(r"\s+#.*$", "", m.group(2)).strip()
-    return out
 
 
 def _read_json(path: Path) -> dict | list | None:
@@ -169,7 +135,7 @@ def _queue_ops(db: Session, action: str, payload: dict) -> OpsRequest:
 @router.post("/ops", status_code=201)
 def request_ops(body: OpsIn, db: Session = Depends(get_db)) -> dict:
     """网页上的「刷新素材库」「搜一次网络教程」「刷新引擎状态」。改稿件走下面专门的接口。"""
-    if body.action not in ("library_refresh", "web_tutorials", "beatreel_status"):
+    if body.action not in ("beatreel_status",):
         raise HTTPException(400, "这个动作不能直接点")
     r = _queue_ops(db, body.action, {})
     db.commit()
@@ -218,67 +184,6 @@ def ops_result(ops_id: int, body: OpsResult, db: Session = Depends(get_db)) -> d
     r.finished_at = _now()
     db.commit()
     return _ops_out(r)
-
-
-# ------------------------------------------------------------------ 素材库
-@router.get("/library")
-def library(db: Session = Depends(get_db)) -> dict:
-    """教程库（蓝皮书、社区案例、网络教程）每一条，带队列状态；再加上网络教程的收录账本摘要。"""
-    items = createhub.load_tutorial_library()
-    tasks = {
-        t.slug: t
-        for t in db.execute(select(CreateTask).where(CreateTask.kind == CreateTaskKind.tutorial)).scalars()
-    }
-    out = []
-    for item in items:
-        task = tasks.get(createhub.slug_for_tutorial(str(item["key"])))
-        out.append({**item, "task": {"id": task.id, "status": task.status.value} if task else None,
-                    "has_preview": (STATUS / "tutorial-units" / f"{item['key']}.json").is_file()})
-    ledger = _read_json(LIBRARY / "网络教程" / "_已收.json") or {}
-    collected = ledger.get("collected") if isinstance(ledger, dict) else None
-    web = []
-    for url, rec in (collected or {}).items():
-        if not isinstance(rec, dict):
-            continue
-        web.append({
-            "url": url,
-            "title": rec.get("title") or url,
-            "at": rec.get("at"),
-            "skipped": rec.get("skipped"),
-            "dir": rec.get("dir"),
-        })
-    web.sort(key=lambda w: str(w.get("at") or ""), reverse=True)
-    index = _read_json(STATUS / "tutorials.json")
-    return {
-        "updated_at": index.get("updated_at") if isinstance(index, dict) else None,
-        "count": len(out),
-        "remaining": sum(1 for i in out if i["task"] is None),
-        "items": out,
-        "web": {
-            "collected": sum(1 for w in web if not w["skipped"]),
-            "skipped": sum(1 for w in web if w["skipped"]),
-            "recent": web[:60],
-        },
-    }
-
-
-@router.get("/library/unit/{key}")
-def library_unit(key: str) -> dict:
-    """一条教程的正文和截图（宿主机刷新素材库时备好的预览）。图片地址是 library://相对路径。"""
-    if not re.fullmatch(r"[a-f0-9]{6,16}", key):
-        raise HTTPException(400, "key 不合法")
-    data = _read_json(STATUS / "tutorial-units" / f"{key}.json")
-    if not isinstance(data, dict):
-        raise HTTPException(404, "这一条还没有预览：在素材库里点「刷新素材库」")
-    return data
-
-
-@router.get("/library/file")
-def library_file(path: str = Query(min_length=1, max_length=1000)) -> FileResponse:
-    p = _inside(LIBRARY, path)
-    if not p.is_file():
-        raise HTTPException(404, "没有这个文件")
-    return FileResponse(p)
 
 
 # ------------------------------------------------------------------ 上传
@@ -444,163 +349,6 @@ def upload_to_video(upload_id: str, request: Request, db: Session = Depends(get_
     return {"task_id": task.id, "status": task.status.value, "created": created}
 
 
-# ------------------------------------------------------------------ 稿件台（内容工厂）
-def _item_dir(stage: str, slug: str) -> Path:
-    if stage not in STAGES:
-        raise HTTPException(400, "没有这个阶段")
-    d = FACTORY / stage / _safe_name(slug)
-    if not d.is_dir():
-        raise HTTPException(404, "没有这条稿件（可能已经被状态机搬去下一个阶段了）")
-    return d
-
-
-def _item_out(stage: str, d: Path, *, full: bool = False) -> dict:
-    idx = d / "index.md"
-    try:
-        text = idx.read_text(encoding="utf-8")
-    except OSError:
-        text = ""
-    fm = _frontmatter(text)
-    vdir = d / "video"
-    videos = sorted(f.name for f in vdir.iterdir() if f.suffix == ".mp4") if vdir.is_dir() else []
-    out = {
-        "stage": stage,
-        "slug": d.name,
-        "title": fm.get("title") or d.name,
-        "status": fm.get("status") or "",
-        "kind": fm.get("类型") or "",
-        "engine": fm.get("引擎") or "legacy",
-        "source": fm.get("来源") or "",
-        "url": fm.get("原文") or "",
-        "created": fm.get("创建") or "",
-        "video": next((v for v in videos if v.endswith("-bgm.mp4")), videos[0] if videos else None),
-        "failed_log": (d / "出片失败.log").is_file(),
-        "mtime": datetime.fromtimestamp(idx.stat().st_mtime if idx.exists() else d.stat().st_mtime, timezone.utc),
-        "actions": sorted(FACTORY_TRANSITIONS.get((stage, fm.get("status") or ""), set())),
-        "editable": stage in ("1-稿件", "3-待确认") and (fm.get("status") or "") in ("draft", "review", "done"),
-    }
-    if full:
-        out["text"] = text
-        out["files"] = sorted(
-            str(p.relative_to(d)) for p in d.rglob("*") if p.is_file() and len(p.relative_to(d).parts) <= 2
-        )[:300]
-        if out["failed_log"]:
-            try:
-                out["failed_tail"] = (d / "出片失败.log").read_text(encoding="utf-8")[-3000:]
-            except OSError:
-                pass
-    return out
-
-
-@router.get("/factory")
-def factory(db: Session = Depends(get_db), limit: int = Query(default=60, ge=1, le=500)) -> dict:
-    """五个阶段各有哪些稿件。已发布只给最近的几条，其余阶段全给。"""
-    pending = {
-        (json.loads(r.payload or "{}").get("stage"), json.loads(r.payload or "{}").get("slug")): r.status
-        for r in db.execute(
-            select(OpsRequest).where(
-                OpsRequest.action.in_(["factory_status", "factory_write"]),
-                OpsRequest.status.in_(["pending", "running"]),
-            )
-        ).scalars()
-    }
-    stages = []
-    for stage in STAGES:
-        sdir = FACTORY / stage
-        dirs = [d for d in sdir.iterdir() if d.is_dir() and not d.name.startswith(".")] if sdir.is_dir() else []
-        items = [_item_out(stage, d) for d in dirs]
-        items.sort(key=lambda i: i["mtime"], reverse=True)
-        total = len(items)
-        if stage == "5-已发布":
-            items = items[:limit]
-        for i in items:
-            i["pending_op"] = pending.get((stage, i["slug"]))
-        stages.append({"stage": stage, "total": total, "items": items})
-    system = _read_json(STATUS / "system.json") or {}
-    timer = None
-    for m in (system.get("modules") or []) if isinstance(system, dict) else []:
-        if m.get("id") == "content-factory":
-            st = m.get("status") or {}
-            timer = {"state": st.get("state"), "text": st.get("text")}
-    return {"mounted": FACTORY.is_dir(), "stages": stages, "state_machine": timer}
-
-
-@router.get("/factory/{stage}/{slug}")
-def factory_item(stage: str, slug: str) -> dict:
-    return _item_out(stage, _item_dir(stage, slug), full=True)
-
-
-@router.get("/factory/{stage}/{slug}/video")
-def factory_video(stage: str, slug: str) -> FileResponse:
-    d = _item_dir(stage, slug)
-    item = _item_out(stage, d)
-    if not item["video"]:
-        raise HTTPException(404, "这条还没有成片")
-    return FileResponse(d / "video" / item["video"], media_type="video/mp4")
-
-
-@router.get("/factory/{stage}/{slug}/file")
-def factory_file(stage: str, slug: str, path: str = Query(min_length=1, max_length=400)) -> FileResponse:
-    p = _inside(_item_dir(stage, slug), path)
-    if not p.is_file():
-        raise HTTPException(404, "没有这个文件")
-    return FileResponse(p)
-
-
-class StatusIn(BaseModel):
-    status: str
-    # 点「通过」时一起定：发哪几个平台、每个平台发哪个号（2026-10-05 多账号）。不给就和以前一样。
-    platforms: list[str] | None = None
-    accounts: dict[str, str] | None = None
-
-
-@router.post("/factory/{stage}/{slug}/status", status_code=202)
-def factory_set_status(stage: str, slug: str, body: StatusIn, db: Session = Depends(get_db)) -> dict:
-    d = _item_dir(stage, slug)
-    current = _item_out(stage, d)["status"]
-    allowed = FACTORY_TRANSITIONS.get((stage, current), set())
-    if body.status not in allowed:
-        raise HTTPException(409, f"{stage} 里状态是 {current or '空'} 的稿件不能改成 {body.status}")
-    if body.status == "approved":
-        # 成员排的片子（多用户，2026-10-09）也会出现在稿件台上，但「通过」= 交给分发器发到管理员的号上
-        # （watch.mjs 没写平台就发全部平台）。成员的成片只给他自己下载，这里挡死。目录名就是任务 slug。
-        task = db.execute(select(CreateTask).where(CreateTask.slug == slug)).scalar_one_or_none()
-        if task is not None and task.owner_id is not None:
-            owner = db.get(User, task.owner_id)
-            if owner is None or owner.role != "admin":
-                raise HTTPException(409, "这是成员排的片子，只给他自己下载，不能通过发布到你的账号")
-    fm: dict[str, str] = {}
-    if body.status == "approved" and body.platforms is not None:
-        plats = [p for p in body.platforms if p in ("douyin", "xiaohongshu", "kuaishou", "bilibili")]
-        if not plats:
-            raise HTTPException(400, "至少选一个平台")
-        fm["上传平台"] = f"[{', '.join(plats)}]"
-        pairs = [f"{p}={k}" for p, k in (body.accounts or {}).items()
-                 if p in plats and re.fullmatch(r"[a-z0-9_-]{1,32}", k or "")]
-        if pairs:
-            fm["上传账号"] = ";".join(pairs)
-    r = _queue_ops(db, "factory_status", {"stage": stage, "slug": slug, "from": current, "status": body.status, "fm": fm})
-    db.commit()
-    return _ops_out(r)
-
-
-class TextIn(BaseModel):
-    text: str = Field(min_length=10, max_length=200_000)
-
-
-@router.put("/factory/{stage}/{slug}/text", status_code=202)
-def factory_set_text(stage: str, slug: str, body: TextIn, db: Session = Depends(get_db)) -> dict:
-    d = _item_dir(stage, slug)
-    item = _item_out(stage, d)
-    if not item["editable"]:
-        raise HTTPException(409, "这个阶段、这个状态的稿件不能在网页上改")
-    if not body.text.startswith("---"):
-        raise HTTPException(400, "开头的 --- 属性块不能删（状态机靠它认稿件）")
-    r = _queue_ops(db, "factory_write", {"stage": stage, "slug": slug, "text": body.text})
-    db.commit()
-    return _ops_out(r)
-
-
 # ------------------------------------------------------------------ 出片引擎
 @router.get("/engine")
 def engine(db: Session = Depends(get_db)) -> dict:
@@ -608,7 +356,7 @@ def engine(db: Session = Depends(get_db)) -> dict:
     conf = runtime_settings.load(db, fresh=True)
     status = _read_json(STATUS / "beatreel.json")
     return {
-        "engine": conf.get("createhub_engine") or "legacy",
+        "engine": "beatreel",  # 老引擎 2026-10-09 删了，只剩这一个
         "template": conf.get("createhub_beatreel_template") or "auto",
         "aspect": conf.get("createhub_beatreel_aspect") or "",
         "beatreel": status if isinstance(status, dict) else None,

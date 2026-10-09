@@ -14,6 +14,7 @@ from .api.accounts import router as accounts_router
 from .api.articles import router as articles_router
 from .api.auth import require_access, router as auth_router
 from .api.ai import router as ai_router
+from .api.desk import router as desk_router
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
 from .services.auth import bootstrap_admin
@@ -50,7 +51,9 @@ app.add_middleware(
 app.include_router(auth_router, prefix="/api")
 # Everything else: logged-in admin or runner token; members only reach the
 # routes listed in services/auth.MEMBER_ROUTES (default deny).
-for _router in (router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router):
+for _router in (
+    router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router, desk_router,
+):
     app.include_router(_router, prefix="/api", dependencies=[Depends(require_access)])
 
 

@@ -70,21 +70,9 @@ def _f(key: str, kind: str, label: str, default: Any, help: str = "", choices: l
     return out
 
 
-# 视频生成节点的「这条管线用哪个模型」（2026-10-08）。下拉选项直接借设置页那几项的，不另抄一份：
-# 设置里加了新模型，这里跟着有。"" = 跟设置走（认领那一刻 models.env 里是什么就用什么）。
-def _model_choices(setting: str) -> list[str]:
-    return [""] + list(runtime_settings.BY_KEY[setting].choices)
-
-
-# 老引擎的三项只在引擎是 legacy / follow 时显示，beatreel 的三项只在 beatreel / follow 时显示：
-# follow 认领时才知道走哪个引擎，两边都可能用上。
-WHEN_LEGACY = {"field": "engine", "in": ["follow", "legacy"]}
-WHEN_BEATREEL = {"field": "engine", "in": ["follow", "beatreel"]}
 # 快照 models 里的键 ← 节点字段（docs/flows.md「一次运行」3）。
-MODEL_FIELDS = {
-    "write": "write_model", "render": "render_model", "image": "image_model",
-    "beatreel_llm": "beatreel_llm", "beatreel_image": "beatreel_image", "beatreel_voice": "beatreel_voice",
-}
+# 2026-10-09 老引擎删了，只剩 beatreel 的三项；老图里存着的 engine / write_model 之类的键没人读，留着无害。
+MODEL_FIELDS = {"beatreel_llm": "beatreel_llm", "beatreel_image": "beatreel_image", "beatreel_voice": "beatreel_voice"}
 MODEL_NAME_MAX = 200
 
 
@@ -128,21 +116,6 @@ NODE_TYPES: list[dict] = [
         "fields": [_f("lookback_days", "int", "往回看几天", 3, "没有触发带来的那篇时，取发布时间在这几天内、收藏着的文章。")],
     },
     {
-        "type": "source.tutorial_library", "category": "source", "label": "教程库", "icon": "📚",
-        "desc": "教程库（WorkBuddy 蓝皮书、社区案例、网络教程）里还没做过的小节，按顺序。",
-        "accepts": ["run"], "emits": "items", "fields": [],
-    },
-    {
-        "type": "source.tutorial_topics", "category": "source", "label": "教程选题池", "icon": "✏️",
-        "desc": "WorkBuddy 教程写作：先出已经写好、还没做成视频的教程稿，再出选题池里没写的题"
-                "（出片时才写，模型用「模型设置」里的 tuoken-pi）。池子不够 9 个题时自动补一批。",
-        "accepts": ["run"], "emits": "items",
-        "fields": [
-            _f("use_drafts", "bool", "先用已经写好的稿", True,
-               "tuoken 写稿定时器以前写好、停在看板「待编辑」的那些。关掉就只从选题池取新题。"),
-        ],
-    },
-    {
         "type": "source.folder", "category": "source", "label": "文件夹", "icon": "📁",
         "desc": "「文件」里一个文件夹的子项（子文件夹或 md/txt），按名字顺序，做过的跳过。",
         "accepts": ["run"], "emits": "items",
@@ -180,36 +153,22 @@ NODE_TYPES: list[dict] = [
         "type": "generate.video", "category": "generate", "label": "视频生成", "icon": "🎬",
         "desc": "排进视频队列出片。", "accepts": ["items"], "emits": "videos",
         "fields": [
-            _f("engine", "choice", "出片引擎", "follow", "follow：跟设置里的出片引擎走（认领那一刻的值）。",
-               ["follow", "legacy", "beatreel"]),
             _f("template", "template", "beatreel 模板", "", "留空跟设置走；auto 让 AI 挑。"),
             _f("aspect", "choice", "画面方向", "", "留空跟设置走。", ["", "9:16", "16:9"]),
             _f("brief", "text", "要求", "", "交给每条视频的写稿要求：受众、口吻、时长、重点。"),
-            _f("screenshots", "bool", "截原网页", True, "新闻片写稿时截原文网页（老引擎）。"),
-            # 这条管线自己的模型（2026-10-08）。留空 = 跟「模型设置」/「出片引擎」页走。只写名字，不写密钥。
-            _f("write_model", "choice", "写稿模型（老引擎）", "",
-               "pi 写口播稿和外行复述用的。留空跟设置「视频写稿 · 外行复述」走。",
-               _model_choices("model_content_factory_daily"), WHEN_LEGACY),
-            _f("render_model", "choice", "成稿模型（老引擎）", "",
-               "tuoken 把稿子拆成分镜（plan.mjs）用的；教程选题池里还没写的题，初稿也用它写。留空跟设置「教程写稿 · 成稿分镜」走。",
-               _model_choices("model_tuoken_pi"), WHEN_LEGACY),
-            _f("image_model", "choice", "讲解图模型（老引擎）", "",
-               "tuoken 画讲解图用的，走 junli。留空跟设置「讲解图生图模型」走。",
-               _model_choices("model_explain_image"), WHEN_LEGACY),
+            # 这条管线自己的模型（2026-10-08）。留空 = 跟「出片引擎」页走。只写名字，不写密钥。
             _f("beatreel_llm", "str", "写分镜模型（beatreel）", "",
-               "beatreel 写分镜、挑模板用的模型名（它自己 llm 网关上的名字）。留空跟「出片引擎」页的设置走。",
-               when=WHEN_BEATREEL),
+               "beatreel 写分镜、挑模板用的模型名（它自己 llm 网关上的名字）。留空跟「出片引擎」页的设置走。"),
             _f("beatreel_image", "str", "生图模型（beatreel）", "",
-               "beatreel 生图的模型名。留空跟「出片引擎」页的设置走。", when=WHEN_BEATREEL),
+               "beatreel 生图的模型名。留空跟「出片引擎」页的设置走。"),
             _f("beatreel_voice", "str", "配音音色（beatreel）", "",
-               "beatreel 配音的音色 id（要是它当前配音服务认的音色）。留空跟「出片引擎」页的设置走。",
-               when=WHEN_BEATREEL),
+               "beatreel 配音的音色 id（要是它当前配音服务认的音色）。留空跟「出片引擎」页的设置走。"),
         ],
     },
     # -- 确认 ---------------------------------------------------------------
     {
         "type": "review.gate", "category": "review", "label": "确认", "icon": "👀",
-        "desc": "auto：出完直接发；manual：停在稿件台「待确认」。", "accepts": ["videos"], "emits": "videos",
+        "desc": "auto：出完直接通过、排进发布队列；manual：停在稿件台「待确认」等人看。", "accepts": ["videos"], "emits": "videos",
         "fields": [_f("mode", "choice", "方式", "auto", "", ["auto", "manual"])],
     },
     # -- 发布 ---------------------------------------------------------------
@@ -490,9 +449,8 @@ def options_snapshot(pipe_id: int, graph: dict, gen_id: str) -> dict:
     * 发布目标：能走到的所有 publish 节点的并集（同一个平台两个节点给了不同的号，后读到的为准）；
     * 能走到的 review 里有一个是 manual 就不自动上传（平台和号照样记着，稿件台「通过」时预选）；
     * 没有 publish：auto_upload=false、upload_platforms=[]。
-    * engine=follow、模板和画面方向留空时**不写进快照**：认领那一刻按设置里的值走（job_options）。
-    * models：节点里填了的模型（留空的不写；一个都没填就整个不写）。不按引擎筛：
-      follow 认领时才定引擎，两边的都带上，引擎只认自己那几个键。
+    * 模板和画面方向留空时**不写进快照**：认领那一刻按设置里的值走（job_options）。
+    * models：节点里填了的模型（留空的不写；一个都没填就整个不写）。
     """
     by_id, down, _up = _adjacency(graph)
     gen = by_id[gen_id]
@@ -511,14 +469,11 @@ def options_snapshot(pipe_id: int, graph: dict, gen_id: str) -> dict:
     platforms = [p for p in createhub.UPLOAD_PLATFORMS if p in accounts]
     out: dict[str, Any] = {
         "pipeline_id": pipe_id,
-        "screenshots": bool(cfg.get("screenshots", True)),
         "brief": str(cfg.get("brief") or "").strip(),
         "auto_upload": bool(platforms) and not manual,
         "upload_platforms": platforms,
         "accounts": {p: accounts[p] for p in platforms},
     }
-    if cfg.get("engine") in ("legacy", "beatreel"):
-        out["engine"] = cfg["engine"]
     if str(cfg.get("template") or "").strip():
         out["beatreel_template"] = str(cfg["template"]).strip()
     if cfg.get("aspect") in ("9:16", "16:9"):
@@ -639,148 +594,10 @@ def _src_starred(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
     return [_entry_item(ctx.db, e) for e in rows]
 
 
-def _src_tutorial_library(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
-    library = createhub.load_tutorial_library()
-    if not library:
-        msgs.append("教程库索引是空的或读不到")
-        return []
-    taken = set(
-        ctx.db.execute(select(CreateTask.slug).where(CreateTask.kind == CreateTaskKind.tutorial)).scalars()
-    )
-    out = []
-    for item in library:
-        slug = createhub.slug_for_tutorial(str(item["key"]))
-        if slug in taken:
-            continue
-        out.append({
-            "kind": "tutorial", "key": slug, "slug": slug, "item": item,
-            "title": str(item.get("title") or ""), "source": str(item.get("source") or ""),
-            "note": " ".join(str(item.get(k) or "") for k in ("part", "chapter", "section")),
-        })
-    return out
-
-
-# tuoken 的内容目录（只读挂载）：教程/<日期>/<编号-标题>/ 是写好的教程稿，topics.md 是选题池。
-TUOKEN_DATA = FILE_ROOTS["tuoken"][1]
-TOPIC_LINE_RE = re.compile(r"^\s*-\s*\[( |x|X)\]\s*(.+?)\s*$")
-TOPIC_DOC_RE = re.compile(r"^(.*?)[（(]([^）)]*)[）)]\s*$")
-TOPICS_LOW = 9
-
-
-def _short_hash(s: str) -> str:
-    return hashlib.sha1(s.encode("utf-8")).hexdigest()[:10]
-
-
-def _tutorial_drafts() -> list[dict]:
-    """写好、还停在 drafted、没交给过视频管线的教程稿，老的在前。"""
-    out = []
-    for st_path in sorted((TUOKEN_DATA / "教程").glob("*/*/status.json")):
-        try:
-            st = json.loads(st_path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            continue
-        d = st_path.parent
-        if (
-            not isinstance(st, dict) or st.get("state") != "drafted" or st.get("交给")
-            or st.get("类型") not in (None, "", "教程") or not (d / "tutorial.md").is_file()
-        ):
-            continue
-        out.append({"rel": f"{d.parent.name}/{d.name}", "title": str(st.get("title") or d.name),
-                    "topic": str(st.get("topic") or "")})
-    return out
-
-
-def _tutorial_topics() -> tuple[list[dict], int]:
-    """选题池里没打勾的题（按池子里的顺序），和没打勾的总数。"""
-    try:
-        lines = (TUOKEN_DATA / "topics.md").read_text(encoding="utf-8").splitlines()
-    except OSError:
-        return [], 0
-    out = []
-    for line in lines:
-        m = TOPIC_LINE_RE.match(line)
-        if not m or m.group(1).lower() == "x":
-            continue
-        text = m.group(2)
-        g = TOPIC_DOC_RE.match(text)
-        out.append({"text": text, "title": (g.group(1) if g else text).strip(), "doc": g.group(2).strip() if g else None})
-    return out, len(out)
-
-
-def _ask_topics_refill(ctx: _Ctx, msgs: list[str]) -> None:
-    """池子快空了：让宿主机的工作台助手补一批题（tuoken topics.mjs，要调 pi）。一天最多请一次。"""
-    today = ctx.midnight_utc()
-    asked = ctx.db.execute(
-        select(OpsRequest.id).where(OpsRequest.action == "tutorial_topics_refill", OpsRequest.created_at >= today)
-    ).first()
-    if asked is None:
-        ctx.db.add(OpsRequest(action="tutorial_topics_refill", payload="{}", status="pending"))
-        msgs.append(f"选题池不到 {TOPICS_LOW} 个题，已让工作台助手补一批")
-
-
-def _src_tutorial_topics(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
-    if not (TUOKEN_DATA / "topics.md").exists():
-        raise RuntimeError(f"读不到选题池（{TUOKEN_DATA}/topics.md）：api/worker 没挂 tuoken 内容目录？")
-    taken = set(
-        ctx.db.execute(select(CreateTask.slug).where(CreateTask.kind == CreateTaskKind.tutorial)).scalars()
-    )
-    out: list[dict] = []
-    drafts = _tutorial_drafts()
-    written = {d["topic"] for d in drafts if d["topic"]}
-    if cfg.get("use_drafts", True):
-        for d in drafts:
-            key = f"d{_short_hash(d['rel'])}"
-            slug = createhub.slug_for_tutorial(key)
-            if slug in taken:
-                continue
-            item = {"key": key, "title": d["title"], "source": "WorkBuddy 教程写作（写好的稿）", "draft": d["rel"]}
-            out.append({"kind": "tutorial", "key": slug, "slug": slug, "item": item,
-                        "title": d["title"], "source": item["source"], "note": d["rel"]})
-    topics, free = _tutorial_topics()
-    for t in topics:
-        if t["title"] in written:  # 写过、稿子还在看板上：上面那段会出它，别再写一遍
-            continue
-        key = f"t{_short_hash(t['title'])}"
-        slug = createhub.slug_for_tutorial(key)
-        if slug in taken:
-            continue
-        item = {"key": key, "title": t["title"], "source": "WorkBuddy 教程写作（选题池）",
-                "topic": t["title"], "topic_text": t["text"], "doc": t["doc"]}
-        out.append({"kind": "tutorial", "key": slug, "slug": slug, "item": item,
-                    "title": t["title"], "source": item["source"], "note": t["doc"] or ""})
-    if free < TOPICS_LOW:
-        _ask_topics_refill(ctx, msgs)
-    return out
-
-
-def _src_folder(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
-    fo = cfg.get("folder") or {}
-    root, path = str(fo.get("root") or ""), _norm_path(str(fo.get("path") or ""))
-    d, problem = pipelines.folder_of(root, path)
-    if not root:
-        raise RuntimeError("还没选文件夹：在这个节点里选一个")
-    if d is None:
-        raise RuntimeError(problem or "文件夹不在了")
-    items = pipelines.items_in(d, path)
-    slugs = [createhub.slug_for_file(root, i["path"]) for i in items]
-    taken = set(
-        ctx.db.execute(select(CreateTask.slug).where(CreateTask.slug.in_(slugs))).scalars()
-    ) if slugs else set()
-    out = []
-    for i, slug in zip(items, slugs):
-        if slug in taken:
-            continue
-        out.append({"kind": "file", "key": slug, "slug": slug, "root": root, "path": i["path"],
-                    "title": i["title"], "source": "", "note": i["name"]})
-    return out
-
-
 SOURCES: dict[str, Callable[[_Ctx, dict, list[str]], list[dict]]] = {
     "source.report_daily": _src_report_daily,
     "source.report_items": _src_report_items,
     "source.starred": _src_starred,
-    "source.tutorial_library": _src_tutorial_library,
-    "source.tutorial_topics": _src_tutorial_topics,
     "source.folder": _src_folder,
 }
 
@@ -896,8 +713,6 @@ def _enqueue(ctx: _Ctx, item: dict, origin: str, brief: str) -> tuple[CreateTask
         return createhub.enqueue_material(db, entry, origin=origin)
     if kind == "daily":
         return createhub.enqueue_daily(db, date.fromisoformat(item["day"]), origin=origin)
-    if kind == "tutorial":
-        return createhub.enqueue_tutorial(db, item["item"], origin=origin)
     if kind == "file":
         return createhub.enqueue_file(
             db, item["root"], item["path"], title=item["title"], brief=brief, origin=origin,
@@ -1276,7 +1091,7 @@ def _node_desc(n: dict) -> str:
         meta = FILE_ROOTS.get(fo.get("root") or "")
         return f"「{meta[0] if meta else fo.get('root')} / {fo.get('path') or '（根目录）'}」里的子项"
     if ntype == "review.gate":
-        return "出完直接发" if cfg.get("mode", "auto") == "auto" else "停在稿件台「待确认」等人看"
+        return "出完直接通过、排进发布队列" if cfg.get("mode", "auto") == "auto" else "停在稿件台「待确认」等人看"
     if ntype == "publish.accounts":
         targets = cfg.get("targets") or {}
         if not targets:
@@ -1290,11 +1105,9 @@ def _node_desc(n: dict) -> str:
         mode = {"draft": "存草稿", "publish": "直接发布"}.get(cfg.get("mode"), "跟设置走")
         return f"{how} → {where}；{mode}"
     if ntype == "generate.video":
-        eng = {"follow": "跟设置走", "legacy": "老引擎", "beatreel": "beatreel"}.get(cfg.get("engine"), cfg.get("engine"))
-        names = {"write_model": "写稿", "render_model": "成稿", "image_model": "讲解图",
-                 "beatreel_llm": "分镜", "beatreel_image": "生图", "beatreel_voice": "音色"}
+        names = {"beatreel_llm": "分镜", "beatreel_image": "生图", "beatreel_voice": "音色"}
         picked = [f"{n} {str(cfg[k]).split('/')[-1]}" for k, n in names.items() if str(cfg.get(k) or "").strip()]
-        return (f"排进视频队列（引擎：{eng}）" + (f"；模型：{'、'.join(picked)}" if picked else "")
+        return ("排进视频队列（beatreel）" + (f"；模型：{'、'.join(picked)}" if picked else "")
                 + (f"；要求：{str(cfg.get('brief'))[:60]}" if cfg.get("brief") else ""))
     return t.get("desc", "")
 
@@ -1303,8 +1116,6 @@ SYSTEM_LINKS = {
     # 总览上已有的模块 → 管线里的节点，只是画面上的连线（谁喂给谁）。
     "trigger.report": ("daily-report", "日报生成完"),
     "trigger.star": ("infohub-web", "收藏一篇"),
-    "source.tutorial_library": ("tutorial-library", "教程库"),
-    "source.tutorial_topics": ("tuoken-write", "选题池"),
     "source.folder": ("file-pick", "文件夹"),
 }
 

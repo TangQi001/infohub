@@ -1,0 +1,502 @@
+import { useCallback, useEffect, useState } from 'react'
+import { api, type DeskItem, type DeskItemFull, type DeskList, type DeskView } from '../lib/api'
+import { useAuth } from './Auth'
+
+/**
+ * 稿件台（M6，2026-10-09）：一条内容从出片、成稿、审核到发布都在这一页。
+ * 数据在 InfoHub 数据库里（create_tasks 的审核和发布字段），网页直接改，不再经宿主机改 index.md。
+ * 成员也用这一页，只看得到自己的；成员通过时不选发布账号（按用户的平台账号上线之前，账号都是管理员的）。
+ */
+
+const btn = 'rounded-md border border-line px-2.5 py-1.5 text-xs hover:bg-surface-alt disabled:opacity-40'
+const btnPrimary = 'rounded-md bg-accent px-2.5 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40'
+const input = 'w-full rounded-md border border-line bg-surface px-2 py-1.5 text-xs'
+
+const VIEW_HINT: Record<DeskView, string> = {
+  making: '排队中、出片中和出片失败的。失败的可以重试；排队中的可以移除。',
+  review: '出好的片子等你看：满意就通过（选好发到哪），不满意就退回或重做。',
+  approved: '通过了、等着发布的。发布模块（M7）上线前，排进发布队列的片子会先停在这里。',
+  published: '已经发出去的。',
+  rejected: '退回的。可以重做，或者改成通过。',
+  all: '全部稿件，按时间倒序。',
+}
+
+const KIND: Record<string, string> = { material: '资讯', daily: '日报', tutorial: '教程', upload: '素材包', file: '资料' }
+const PLATFORM: Record<string, string> = { douyin: '抖音', bilibili: 'B站', kuaishou: '快手', xiaohongshu: '小红书' }
+
+function errText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
+
+function when(iso: string | null | undefined): string {
+  if (!iso) return ''
+  const d = new Date(iso)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
+}
+
+function stateLabel(it: DeskItem): { text: string; tone: 'ok' | 'bad' | 'soft' } {
+  if (it.status === 'pending') return { text: '排队中', tone: 'soft' }
+  if (it.status === 'running') return { text: '出片中', tone: 'soft' }
+  if (it.status === 'failed') return { text: '出片失败', tone: 'bad' }
+  if (it.publish_status === 'done') return { text: '已发布', tone: 'ok' }
+  if (it.publish_status === 'publishing') return { text: '发布中', tone: 'soft' }
+  if (it.publish_status === 'queued') return { text: '已通过 · 排队发布', tone: 'ok' }
+  if (it.publish_status === 'failed' || it.publish_status === 'partial') return { text: '发布失败', tone: 'bad' }
+  if (it.review_status === 'approved') return { text: '已通过', tone: 'ok' }
+  if (it.review_status === 'rejected') return { text: '已退回', tone: 'bad' }
+  if (it.review_status === 'archived') return { text: '老片子', tone: 'soft' }
+  return { text: '待确认', tone: 'soft' }
+}
+
+export default function DeskPage() {
+  const { me } = useAuth()
+  const admin = me.role === 'admin'
+  const [view, setView] = useState<DeskView>('review')
+  const [list, setList] = useState<DeskList | null>(null)
+  const [openId, setOpenId] = useState<number | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const load = useCallback(
+    () =>
+      api
+        .desk(view)
+        .then((l) => {
+          setList(l)
+          setError(null)
+        })
+        .catch((err) => setError(errText(err))),
+    [view],
+  )
+  useEffect(() => {
+    void load()
+    const t = window.setInterval(() => void load(), 30_000)
+    return () => window.clearInterval(t)
+  }, [load])
+
+  return (
+    <section className="flex min-w-[24rem] flex-1 flex-col overflow-y-auto">
+      <header className="sticky top-0 z-10 border-b border-line bg-surface/95 px-5 py-3">
+        <div className="flex items-center gap-3">
+          <h2 className="text-sm font-semibold">🗂️ 稿件台</h2>
+          <button onClick={() => void load()} className={`${btn} ml-auto`}>
+            刷新
+          </button>
+        </div>
+        <p className="mt-0.5 text-xs text-ink-soft">
+          出好的片子在这里看、改标题话题、通过或退回。{admin ? '' : '你只看得到自己的稿件。'}
+        </p>
+        <nav className="mt-2 flex flex-wrap gap-1.5 text-xs">
+          {(list?.views || []).map((v) => (
+            <button
+              key={v.id}
+              onClick={() => {
+                setView(v.id)
+                setOpenId(null)
+              }}
+              className={`rounded-md border px-2.5 py-1 ${view === v.id ? 'border-accent bg-accent/12 text-accent' : 'border-line hover:bg-surface-alt'}`}
+            >
+              {v.label} <span className="text-ink-soft">{v.count}</span>
+            </button>
+          ))}
+        </nav>
+      </header>
+      <div className="px-5 py-3">
+        <p className="mb-2 text-[11px] text-ink-soft">{VIEW_HINT[view]}</p>
+        {error && <p className="mb-2 text-xs text-accent">{error}</p>}
+        <div className="flex gap-4">
+          <ul className="w-2/5 min-w-[16rem] space-y-1.5">
+            {(list?.items || []).map((it) => {
+              const st = stateLabel(it)
+              return (
+                <li
+                  key={it.id}
+                  onClick={() => setOpenId(it.id)}
+                  className={`cursor-pointer rounded-lg border p-2.5 text-xs ${openId === it.id ? 'border-accent bg-accent/5' : 'border-line bg-surface hover:bg-surface-alt/60'}`}
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] text-ink-soft">
+                    <span>{KIND[it.kind] ?? it.kind}</span>
+                    {it.has_video && <span>🎬</span>}
+                    {admin && it.owner && <span className="rounded bg-surface-alt px-1">{it.owner}</span>}
+                    <span className={`ml-auto ${st.tone === 'bad' ? 'text-accent' : st.tone === 'ok' ? 'text-ok' : ''}`}>{st.text}</span>
+                  </div>
+                  <p className="mt-0.5 font-medium leading-snug">{it.title}</p>
+                  <p className="text-[11px] text-ink-soft">{when(it.finished_at || it.requested_at)}</p>
+                </li>
+              )
+            })}
+            {list && list.items.length === 0 && <p className="py-6 text-center text-xs text-ink-soft">这一栏是空的</p>}
+          </ul>
+          <div className="sticky top-32 max-h-[calc(100vh-10rem)] min-w-0 flex-1 overflow-y-auto rounded-lg border border-line bg-surface p-4 text-xs">
+            {openId === null ? (
+              <p className="text-ink-soft">点左边一条看详情。</p>
+            ) : (
+              <DeskDetail key={openId} id={openId} admin={admin} onChanged={() => void load()} />
+            )}
+          </div>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onChanged: () => void }) {
+  const [it, setIt] = useState<DeskItemFull | null>(null)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const [approving, setApproving] = useState(false)
+  const [editing, setEditing] = useState(false)
+  const [redoNote, setRedoNote] = useState<string | null>(null)
+
+  useEffect(() => {
+    api.deskItem(id).then(setIt).catch((err) => setMsg({ ok: false, text: errText(err) }))
+  }, [id])
+
+  const act = async (fn: () => Promise<DeskItemFull | void>, ok: string) => {
+    setBusy(true)
+    setMsg(null)
+    try {
+      const next = await fn()
+      if (next) setIt(next)
+      setMsg({ ok: true, text: ok })
+      onChanged()
+      return true
+    } catch (err) {
+      setMsg({ ok: false, text: errText(err) })
+      return false
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!it) return <p className="text-ink-soft">{msg ? msg.text : '加载中…'}</p>
+  const st = stateLabel(it)
+  const published = it.publish_status === 'done' || it.publish_status === 'publishing' || it.publish_status === 'partial'
+  const ready = it.status === 'ready'
+  const targets = Object.entries(it.publish_targets)
+
+  return (
+    <>
+      <h3 className="text-sm font-semibold">{it.title}</h3>
+      <p className="mt-0.5 text-[11px] text-ink-soft">
+        {st.text} · {KIND[it.kind] ?? it.kind}
+        {admin && it.owner ? ` · ${it.owner}排的` : ''}
+        {it.duration_seconds ? ` · ${it.duration_seconds} 秒` : ''}
+        {it.url && (
+          <>
+            {' · '}
+            <a href={it.url} target="_blank" rel="noreferrer" className="hover:text-ink">
+              原文 ↗
+            </a>
+          </>
+        )}
+      </p>
+      {it.source_title && it.source_title !== it.title && <p className="mt-1 text-[11px] text-ink-soft">素材：{it.source_title}</p>}
+
+      {it.has_video && <video controls preload="metadata" src={api.createVideoUrl(it.id)} className="mt-3 max-h-[28rem] w-full rounded-md bg-black" />}
+      {it.status === 'failed' && it.error && <p className="mt-3 rounded bg-surface-alt p-2 text-accent">{it.error}</p>}
+      {it.unsourced.length > 0 && (
+        <p className="mt-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2">
+          发布前核对：第 {it.unsourced.join('、')} 句说了素材里没有的事实。
+        </p>
+      )}
+
+      {targets.length > 0 && (
+        <p className="mt-3">
+          发布到：{targets.map(([p, a]) => `${PLATFORM[p] ?? p}（${a === 'default' ? '默认号' : a === 'ai' ? 'AI 挑号' : a}）`).join('、')}
+          {it.publish_status === 'queued' && <span className="text-ink-soft"> · 排在发布队列里（发布模块 M7 上线后才真正发出）</span>}
+        </p>
+      )}
+
+      <div className="mt-3 flex flex-wrap gap-2">
+        {ready && !published && it.review_status !== 'approved' && (
+          <button
+            disabled={busy}
+            onClick={() => (admin ? setApproving(true) : void act(() => api.deskApprove(it.id, { publish: false }), '已通过'))}
+            className={btnPrimary}
+          >
+            通过
+          </button>
+        )}
+        {ready && !published && it.review_status === 'approved' && (
+          <button disabled={busy} onClick={() => void act(() => api.deskUnapprove(it.id), '已撤回到待确认')} className={btn}>
+            撤回到待确认
+          </button>
+        )}
+        {ready && !published && it.review_status !== 'rejected' && (
+          <button disabled={busy} onClick={() => void act(() => api.deskReject(it.id), '已退回')} className={btn}>
+            退回
+          </button>
+        )}
+        {(ready || it.status === 'failed') && !published && redoNote === null && (
+          <button disabled={busy} onClick={() => setRedoNote('')} className={btn}>
+            重做
+          </button>
+        )}
+        {it.status === 'failed' && (
+          <button disabled={busy} onClick={() => void act(() => api.retryCreate(it.id).then(() => api.deskItem(it.id)), '已放回队列')} className={btn}>
+            原样重试
+          </button>
+        )}
+        {it.status === 'pending' && (
+          <button disabled={busy} onClick={() => void act(() => api.cancelCreate(it.id), '已从队列移除').then((ok) => ok && setIt(null))} className={btn}>
+            移出队列
+          </button>
+        )}
+        {ready && !published && !editing && (
+          <button disabled={busy} onClick={() => setEditing(true)} className={btn}>
+            改标题和话题
+          </button>
+        )}
+      </div>
+      {msg && <p className={`mt-2 ${msg.ok ? 'text-ok' : 'text-accent'}`}>{msg.text}</p>}
+
+      {redoNote !== null && (
+        <div className="mt-3 space-y-2 rounded-lg border border-line p-3">
+          <p className="font-semibold">重新出这一条</p>
+          <textarea
+            value={redoNote}
+            onChange={(e) => setRedoNote(e.target.value)}
+            rows={3}
+            placeholder="这次要改什么（可选）：比如「开头更直接」「别提价格」「换个竖屏模板」"
+            className={input}
+          />
+          <p className="text-[11px] text-ink-soft">重做是再出一次片，要再花一次钱{admin ? '' : '，占你今天的出片额度'}。</p>
+          <div className="flex gap-2">
+            <button disabled={busy} onClick={() => void act(() => api.deskRedo(it.id, redoNote), '已重新排队').then((ok) => ok && setRedoNote(null))} className={btnPrimary}>
+              重新出片
+            </button>
+            <button onClick={() => setRedoNote(null)} className={btn}>
+              取消
+            </button>
+          </div>
+        </div>
+      )}
+
+      {approving && (
+        <ApproveDialog
+          item={it}
+          busy={busy}
+          onCancel={() => setApproving(false)}
+          onConfirm={(targets, publish) => {
+            void act(() => api.deskApprove(it.id, { targets, publish }), publish && Object.keys(targets).length ? '已通过，排进发布队列' : '已通过').then(
+              (ok) => ok && setApproving(false),
+            )
+          }}
+        />
+      )}
+
+      {editing ? (
+        <MetaEditor
+          item={it}
+          busy={busy}
+          onCancel={() => setEditing(false)}
+          onSave={(patch) => void act(() => api.deskUpdate(it.id, patch), '已保存').then((ok) => ok && setEditing(false))}
+        />
+      ) : (
+        <div className="mt-3 space-y-1 border-t border-line pt-2">
+          {it.desc && it.desc !== it.title && <p>简介：{it.desc}</p>}
+          {it.tags.length > 0 && <p className="text-ink-soft">话题：{it.tags.map((t) => `#${t}`).join(' ')}</p>}
+        </div>
+      )}
+
+      {it.script && (
+        <div className="mt-3 border-t border-line pt-2">
+          <p className="mb-1 font-semibold text-ink-soft">口播文案</p>
+          <ol className="list-decimal space-y-0.5 pl-5">
+            {it.script.split('\n').filter(Boolean).map((line, i) => (
+              <li key={i} className={it.unsourced.includes(i + 1) ? 'text-accent' : ''}>
+                {line}
+              </li>
+            ))}
+          </ol>
+        </div>
+      )}
+      {it.brief && <p className="mt-3 whitespace-pre-wrap text-ink-soft">出片要求：{it.brief}</p>}
+    </>
+  )
+}
+
+function MetaEditor({
+  item, busy, onCancel, onSave,
+}: {
+  item: DeskItemFull
+  busy: boolean
+  onCancel: () => void
+  onSave: (patch: { title: string; title_short: string; desc: string; tags: string[] }) => void
+}) {
+  const [title, setTitle] = useState(item.title)
+  const [short, setShort] = useState(item.title_short)
+  const [desc, setDesc] = useState(item.desc)
+  const [tags, setTags] = useState(item.tags.join(' '))
+  return (
+    <div className="mt-3 space-y-2 rounded-lg border border-line p-3">
+      <input className={input} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="发布标题" />
+      <input className={input} value={short} onChange={(e) => setShort(e.target.value)} placeholder="短标题（封面上的字，可选）" />
+      <textarea className={input} rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="简介" />
+      <input className={input} value={tags} onChange={(e) => setTags(e.target.value)} placeholder="话题，空格隔开（不用写 #）" />
+      <p className="text-[11px] text-ink-soft">只改发布时用的文字，不重新出片。</p>
+      <div className="flex gap-2">
+        <button
+          disabled={busy || !title.trim()}
+          onClick={() => onSave({ title: title.trim(), title_short: short.trim(), desc: desc.trim(), tags: tags.split(/[\s,，#]+/).filter(Boolean) })}
+          className={btnPrimary}
+        >
+          保存
+        </button>
+        <button onClick={onCancel} className={btn}>
+          取消
+        </button>
+      </div>
+    </div>
+  )
+}
+
+type PubAccount = Awaited<ReturnType<typeof api.publishAccounts>>['accounts'][number]
+
+/**
+ * 管理员点「通过」时弹出来：这条片子发哪几个平台、每个平台发哪个号，要不要现在就排进发布队列。
+ * 打开时按稿件上已有的发布目标（管线带来的）勾好；没有就按设置里的上传平台、「默认号 / 内容类型」规则先填一遍。
+ */
+function ApproveDialog({
+  item, busy, onCancel, onConfirm,
+}: {
+  item: DeskItemFull
+  busy: boolean
+  onCancel: () => void
+  onConfirm: (targets: Record<string, string>, publish: boolean) => void
+}) {
+  const [platforms, setPlatforms] = useState<{ id: string; label: string }[]>([])
+  const [accounts, setAccounts] = useState<PubAccount[]>([])
+  const [on, setOn] = useState<Set<string>>(new Set())
+  const [pick, setPick] = useState<Record<string, string>>({})
+  const [reasons, setReasons] = useState<Record<string, string>>({})
+  const [publish, setPublish] = useState(true)
+  const [loading, setLoading] = useState(true)
+  const [aiBusy, setAiBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    let alive = true
+    ;(async () => {
+      try {
+        const [acc, fields] = await Promise.all([api.publishAccounts(), api.settings()])
+        if (!alive) return
+        const videoPlatforms = acc.platforms.filter((p) => p.media !== 'article')
+        setPlatforms(videoPlatforms)
+        setAccounts(acc.accounts)
+        const preset = Object.entries(item.publish_targets)
+        if (preset.length) {
+          setOn(new Set(preset.map(([p]) => p)))
+          setPick(Object.fromEntries(preset))
+        } else {
+          const byKey = new Map(fields.map((f) => [f.key, f.value]))
+          setOn(new Set(videoPlatforms.map((p) => p.id).filter((p) => byKey.get(`createhub_upload_${p}`) !== false)))
+          const r = await api.routeAccounts({ title: item.title, kind: item.kind, platforms: videoPlatforms.map((p) => p.id), mode: 'default' })
+          if (!alive) return
+          setPick(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])))
+        }
+      } catch (err) {
+        if (alive) setError(errText(err))
+      } finally {
+        if (alive) setLoading(false)
+      }
+    })()
+    return () => {
+      alive = false
+    }
+  }, [item.title, item.kind, item.publish_targets])
+
+  const askAi = async () => {
+    setAiBusy(true)
+    setError(null)
+    try {
+      const r = await api.routeAccounts({ title: item.title, summary: item.script.slice(0, 3000), kind: item.kind, platforms: [...on], mode: 'ai' })
+      setPick((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])) }))
+      setReasons(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.reason])))
+    } catch (err) {
+      setError(errText(err))
+    } finally {
+      setAiBusy(false)
+    }
+  }
+
+  const chosen = [...on]
+  const targets = Object.fromEntries(chosen.map((p) => [p, pick[p] ?? 'default']))
+  return (
+    <div className="mt-3 space-y-2.5 rounded-lg border border-accent/40 bg-accent/5 p-3">
+      <p className="font-semibold">通过，发到这些地方：</p>
+      {item.owner && (
+        <p className="text-[11px] text-ink-soft">这是 {item.owner} 排的片子。成员的片子暂时不能发到账号上（服务端会拦），只能标通过。</p>
+      )}
+      {loading ? (
+        <p className="text-ink-soft">读账号…</p>
+      ) : (
+        <div className="space-y-1.5">
+          {platforms.map((p) => {
+            const mine = accounts.filter((a) => a.platform === p.id)
+            const checked = on.has(p.id)
+            const cur = mine.find((a) => a.key === pick[p.id])
+            return (
+              <div key={p.id} className="flex flex-wrap items-center gap-2">
+                <label className="flex w-20 items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={checked}
+                    onChange={() =>
+                      setOn((prev) => {
+                        const next = new Set(prev)
+                        if (next.has(p.id)) next.delete(p.id)
+                        else next.add(p.id)
+                        return next
+                      })
+                    }
+                  />
+                  {p.label}
+                </label>
+                <select
+                  disabled={!checked}
+                  value={pick[p.id] ?? 'default'}
+                  onChange={(e) => setPick((prev) => ({ ...prev, [p.id]: e.target.value }))}
+                  className="min-w-[10rem] rounded-md border border-line bg-surface px-2 py-1 disabled:opacity-40"
+                >
+                  {!mine.some((a) => a.key === (pick[p.id] ?? 'default')) && (
+                    <option value={pick[p.id] ?? 'default'}>{pick[p.id] === 'ai' ? 'AI 挑号' : pick[p.id] ?? 'default'}</option>
+                  )}
+                  {mine.map((a) => (
+                    <option key={a.id} value={a.key}>
+                      {a.name}
+                      {a.is_default ? '（默认）' : ''}
+                      {a.logged_in === false ? ' · 掉线了' : ''}
+                    </option>
+                  ))}
+                </select>
+                {checked && cur?.logged_in === false && <span className="text-accent">这个号掉线了，先去设置里扫码</span>}
+                {checked && reasons[p.id] && <span className="text-ink-soft">🤖 {reasons[p.id]}</span>}
+              </div>
+            )
+          })}
+        </div>
+      )}
+      <label className="flex items-center gap-1.5">
+        <input type="checkbox" checked={publish} onChange={(e) => setPublish(e.target.checked)} />
+        现在就排进发布队列（不勾 = 只标通过，过后再发）
+      </label>
+      {error && <p className="text-accent">{error}</p>}
+      <p className="text-[11px] leading-relaxed text-ink-soft">
+        一条视频在一个平台上只发一个号。发布模块（M7）上线前，排进队列的片子会先停在「已通过」里。
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <button disabled={busy || loading} onClick={() => onConfirm(targets, publish)} className={btnPrimary}>
+          {busy ? '提交中…' : chosen.length ? `通过（${chosen.length} 个平台）` : '只标通过'}
+        </button>
+        <button disabled={aiBusy || loading || chosen.length === 0} onClick={() => void askAi()} className={btn}>
+          {aiBusy ? 'AI 在挑…' : '🤖 AI 推荐账号'}
+        </button>
+        <button onClick={onCancel} className={btn}>
+          取消
+        </button>
+      </div>
+    </div>
+  )
+}

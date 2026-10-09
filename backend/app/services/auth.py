@@ -52,6 +52,14 @@ MEMBER_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("GET", "/api/workbench/uploads/{upload_id}/files/{name}"),
     ("DELETE", "/api/workbench/uploads/{upload_id}/files/{name}"),
     ("POST", "/api/workbench/uploads/{upload_id}/video"),
+    # 稿件台（M6）：只动得了自己的（api/desk.py 按 owner_id 过滤）。
+    ("GET", "/api/desk"),
+    ("GET", "/api/desk/{task_id}"),
+    ("PATCH", "/api/desk/{task_id}"),
+    ("POST", "/api/desk/{task_id}/approve"),
+    ("POST", "/api/desk/{task_id}/reject"),
+    ("POST", "/api/desk/{task_id}/unapprove"),
+    ("POST", "/api/desk/{task_id}/redo"),
 })
 
 # 不看登录、由接口自己验口令的：外部推送内容（X-Push-Token，见 routes.py 的 push_entries）。
