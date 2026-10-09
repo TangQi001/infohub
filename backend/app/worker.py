@@ -56,9 +56,13 @@ COLLECTORS = {
 def _collector_for(kind: FeedKind, conf: dict) -> Collector:
     """Build the collector for a kind, including the ones configured at runtime."""
     if kind is FeedKind.twitter:
-        # The X bridge is user-configured, so this collector is built per pass
-        # rather than once at import.
-        return TwitterCollector(str(conf.get("twitter_bridge") or ""))
+        # 2026-10-10：有 X 账号的 auth_token 就直连 X 网页版接口（和 X 搜索共用），
+        # 没有才走老的桥接地址（自建 RSSHub / Nitter）。每轮按设置现建。
+        return TwitterCollector(
+            str(conf.get("twitter_bridge") or ""),
+            auth_token=str(conf.get("x_search_auth_token") or ""),
+            data_dir=str(settings.data_dir),
+        )
     if kind is FeedKind.mediacrawler:
         return MediaCrawlerCollector(str(conf.get("mediacrawler_url") or ""))
     # 需求雷达里要账号或边车的几类：每轮按设置现建，改了设置下一轮就生效；

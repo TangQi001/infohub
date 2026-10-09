@@ -200,9 +200,10 @@ EDITABLE: tuple[Field, ...] = (
           "小红书热榜（第三方 60s 接口）抓取间隔（分钟）", (),
           "经第三方公开接口 60s.viki.moe 获取，随时可能失效；不想用就在侧栏停用这个源。"),
     Field("twitter_bridge", "str", "", "collection",
-          "X (Twitter) 桥接地址", (),
-          "X 没有免费 RSS，需自备桥接。填含 {handle} 占位符的地址，"
-          "例如自建 RSSHub 的 https://your-rsshub/twitter/user/{handle}。留空则 X 源不抓取。"),
+          "X (Twitter) 桥接地址（备用）", (),
+          "X 账号的时间线默认直连 X 网页版接口，用「需求雷达 → X 账号 auth_token」那个号，不用填这里。"
+          "只有没填 auth_token 时才用这个桥接地址：含 {handle} 占位符，例如自建 RSSHub 的 "
+          "https://your-rsshub/twitter/user/{handle}。两样都没有，X 源不抓取。"),
     Field("retention_days", "int", env.retention_days, "collection",
           "内容保留天数", (), "填 0 表示永久保留。加星的内容永远不会被清理。"),
 
@@ -210,7 +211,7 @@ EDITABLE: tuple[Field, ...] = (
     # 按关键词找「有人在求工具 / 愿意付钱」的帖子。搜索词本身是侧栏里的源（加删源就是改方向），
     # 这里只放账号、边车地址和频率。这几类源默认开痛点扫描，打分见上面的「痛点雷达」。
     Field("x_search_auth_token", "secret", "", "radar", "X 账号 auth_token", (),
-          "X 搜索要一个登录的 X 账号：浏览器登录 x.com 后，在开发者工具 → Application → Cookies 里"
+          "X 搜索和 X 账号时间线都用这个号（2026-10-10 起不再经 RSSHub）。要一个登录的 X 账号：浏览器登录 x.com 后，在开发者工具 → Application → Cookies 里"
           "复制 auth_token 的值。务必用小号——自动搜索有被限制的风险。留空则 X 搜索源不抓取。"),
     Field("x_search_interval_minutes", "int", 1440, "radar", "X 搜索间隔（分钟）", (),
           "默认一天一轮。每个搜索词一轮请求一次；调太密容易被 X 限流。"),

@@ -31,6 +31,7 @@ PUBLISH_EVERY = int(os.environ.get("INFOHUB_PUBLISH_EVERY", "60"))
 LEGACY_COOKIES = Path(os.environ.get("INFOHUB_LEGACY_COOKIES", "/import/sau-cookies"))
 
 _logins: dict[int, LoginSession] = {}
+_checking: set[int] = set()  # 正在检查登录的号（同一个号不并发查）
 _publishing: asyncio.Task | None = None
 _background: set[asyncio.Task] = set()
 
@@ -114,7 +115,17 @@ async def handle(op) -> tuple[bool, str] | None:
         return False, "没有这个账号"
     name = f"{acc.platform}_{acc.key}"
     if action == "account_check":
-        _spawn(_run_check(op.id, acc))
+        if acc.id in _checking:
+            return True, "这个号正在检查，等那一次的结果"
+        _checking.add(acc.id)
+
+        async def check() -> None:
+            try:
+                await _run_check(op.id, acc)
+            finally:
+                _checking.discard(acc.id)
+
+        _spawn(check())
         return None
     if action == "account_login":
         if acc.id in _logins:
@@ -187,6 +198,9 @@ async def main() -> None:
             with session_scope() as db:
                 op = ops_queue.claim(db, only=ops_queue.BROWSER_ACTIONS)
                 if op is not None:
+                    # 先把 running 写进去再脱离会话：脱离后的改动不会再被提交，那样这条一直是 pending，
+                    # 下一圈又被领一次（2026-10-10 测试栈里一条请求 10 毫秒领一次、开了上万个检查）。
+                    db.flush()
                     db.expunge(op)
             if op is not None:
                 try:
