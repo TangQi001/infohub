@@ -207,7 +207,19 @@ def startup() -> None:
 
 async def main() -> None:
     global _publishing, _collecting
-    startup()
+    # 和 api / worker 同时起来时，它们在加列（ALTER TABLE 要排它锁），这里读 feeds 会死锁
+    # （2026-10-10 上线时碰到一次）。等几秒再试，别靠容器重启兜底。
+    from sqlalchemy.exc import OperationalError
+
+    for attempt in range(6):
+        try:
+            startup()
+            break
+        except OperationalError as exc:
+            if attempt == 5:
+                raise
+            log.warning("startup hit a database lock (%s), retrying", str(exc).splitlines()[0][:120])
+            await asyncio.sleep(5)
     log.info("browser worker started (DISPLAY=%s, publish every %ss)", os.environ.get("DISPLAY"), PUBLISH_EVERY)
     last_publish = 0.0
     loop = asyncio.get_running_loop()

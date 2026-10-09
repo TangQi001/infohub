@@ -131,3 +131,60 @@ services:
       - api
     ports:
       - "${INFOHUB_PORT:-8099}:80"
+
+  # ---------------------------------------------------------------------
+  # 出片引擎（可选，profile "engine"，2026-10-10）：beatreel + 出片助手，一键部署时用。
+  #     bash scripts/install.sh --engine          （拉 beatreel 源码、生成口令、构建、启动）
+  # owner 服务器上 beatreel 和两个助手是宿主机上的 systemd 单元（ops/systemd/），不起这两个服务。
+  #
+  # 两个服务把资产目录挂在同一个路径（/store）：出片助手交给 beatreel 的素材是文件路径，beatreel 交回来的
+  # 成片也是路径，两边看到的必须是同一棵树。
+  # ---------------------------------------------------------------------
+  engine:
+    profiles: ["engine"]
+    build:
+      context: .
+      dockerfile: ops/engine/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: .env
+        required: false
+      # beatreel 用的模型 key（NAI_API_KEY、DASHSCOPE_API_KEY ……），一行一个 KEY=值。
+      - path: ${BEATREEL_KEYS_FILE:-./store/extra/beatreel-keys.env}
+        required: false
+    environment:
+      BEATREEL_HOME: /store/beatreel
+      # 听 0.0.0.0 时 beatreel 要口令；maker 带同一个口令来。scripts/install.sh 会生成。
+      BEATREEL_API_TOKEN: ${BEATREEL_API_TOKEN:-}
+      HTTPS_PROXY: ${INFOHUB_HTTP_PROXY:-}
+      NO_PROXY: localhost,127.0.0.1,api,engine,maker,aliyuncs.com,.aliyuncs.com
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    shm_size: 1gb
+    volumes:
+      - ${INFOHUB_STORE:-./store}:/store
+    command: ["node", "/opt/beatreel/bin/beatreel.mjs", "serve", "--host", "0.0.0.0", "--port", "7788"]
+
+  maker:
+    profiles: ["engine"]
+    build:
+      context: .
+      dockerfile: ops/engine/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - api
+      - engine
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      INFOHUB_API: http://api:8000/api
+      BEATREEL_API: http://engine:7788/api/v1
+      BEATREEL_API_TOKEN: ${BEATREEL_API_TOKEN:-}
+      BEATREEL_KEYS: /run/beatreel-keys.env
+      INFOHUB_STORE: /store
+      INFOHUB_CREATE_LOCK: /tmp/createhub.lock
+      INFOHUB_RUNNER_MODE: container
+    volumes:
+      - ${INFOHUB_STORE:-./store}:/store
+      - ${BEATREEL_KEYS_FILE:-./store/extra/beatreel-keys.env}:/run/beatreel-keys.env:ro

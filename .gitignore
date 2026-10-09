@@ -34,3 +34,6 @@ dist/
 *.bak-*
 *.bak[0-9]*
 *.tsbuildinfo
+
+# beatreel source pulled in for the engine image (ops/engine/fetch-beatreel.sh)
+/engine-src/

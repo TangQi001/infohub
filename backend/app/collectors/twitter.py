@@ -76,6 +76,10 @@ class TwitterCollector(RssCollector):
                 "userId": uid, "count": 20, "includePromotedContent": False,
                 "withQuickPromoteEligibilityTweetFields": False, "withVoice": True,
             })
+        res = ((data.get("data") or {}).get("user") or {}).get("result") or {}
+        if res.get("__typename") == "UserUnavailable":
+            # 不是接口改版：X 不给看这个号的时间线（被封、设了保护或注销）。按普通失败算，连错多了自动停用。
+            raise ValueError(f"X 不给看 @{handle} 的时间线（账号被封、设了保护或已注销）")
         try:
             tl = data["data"]["user"]["result"]["timeline"]
             instructions = (tl.get("timeline") or tl.get("timeline_v2") or {})["instructions"]

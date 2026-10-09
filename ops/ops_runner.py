@@ -41,6 +41,10 @@ from pathlib import Path
 API = os.environ.get("INFOHUB_API", "http://127.0.0.1:8100/api").rstrip("/")
 TOKEN = os.environ.get("INFOHUB_AUTH_TOKEN", "").strip()
 BEATREEL = os.environ.get("BEATREEL_API", "http://127.0.0.1:7788/api/v1").rstrip("/")
+# 容器部署时 beatreel 听 0.0.0.0，要口令（compose 的 engine 服务）；宿主机上只听 127.0.0.1，不用。
+BEATREEL_TOKEN = os.environ.get("BEATREEL_API_TOKEN", "").strip()
+# container = 跑在 compose 的 maker 服务里：没有 systemd，「出片总开关」是一个标记文件（ops/engine/maker.py 认它）。
+RUNNER_MODE = os.environ.get("INFOHUB_RUNNER_MODE", "host")
 BEATREEL_KEYS = Path(os.environ.get("BEATREEL_KEYS", str(Path.home() / ".config/beatreel/keys.env")))
 # 网页能改的 beatreel 配置：只有选模型用得到的这几项。和 api/workbench.py 的
 # BEATREEL_EDITABLE 是同一张表 —— API 收请求时验过一次，这里交给 beatreel 前再验一次。
@@ -69,6 +73,8 @@ def api(path: str, *, method: str = "GET", body: dict | None = None, base: str =
     )
     if TOKEN and base == API:
         req.add_header("Authorization", f"Bearer {TOKEN}")
+    if BEATREEL_TOKEN and base == BEATREEL:
+        req.add_header("Authorization", f"Bearer {BEATREEL_TOKEN}")
     # 本机接口，不走系统代理。
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     with opener.open(req, timeout=timeout) as res:
@@ -223,9 +229,20 @@ def unit_set(p: dict) -> tuple[bool, str]:
     停着，但一直是 enabled。改完立刻跑一次采集器，流程图上的状态马上对得上。
     """
     name = str(p.get("unit") or "")
+    on = bool(p.get("on"))
+    if RUNNER_MODE == "container":
+        # 容器部署没有 systemd：只有出片这一个开关，落成 maker 认的标记文件。
+        if name != "infohub-create.timer":
+            return False, f"容器部署里没有 {name} 这个定时器"
+        flag = STORE / "createhub" / "_status" / "create.paused"
+        flag.parent.mkdir(parents=True, exist_ok=True)
+        if on:
+            flag.unlink(missing_ok=True)
+        else:
+            flag.write_text("paused from the web UI\n", encoding="utf-8")
+        return True, f"出片{'打开' if on else '暂停'}了（容器部署：{flag}）"
     if name not in _registered_timers():
         return False, f"{name} 不在 modules.json 登记的定时器里，不能从网页开关"
-    on = bool(p.get("on"))
     ok, out = run(["systemctl", "--user", "enable" if on else "disable", "--now", name], timeout=30)
     if not ok:
         return False, f"systemctl 失败：{out[-300:]}"

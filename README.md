@@ -11,7 +11,18 @@ adding a new kind of source means writing one collector.
 > The reader UI is in Simplified Chinese. Strings are inline in the components
 > rather than behind an i18n layer; there is no language switch yet.
 
-## Quick start
+## 一键部署（CreateHub：采集 → 处理 → 出片 → 发布）
+
+```bash
+bash scripts/install.sh            # 采集、处理、稿件台、发布
+bash scripts/install.sh --engine   # 再加上出片引擎 beatreel
+```
+
+它会生成 `.env`（数据库密码、接口口令、登录态加密钥匙、管理员密码都随机生成），建资产目录，构建并启动，
+最后打印网页地址。再跑一次是安全的：只补没填的。模块清单在网页「设置 → 平台 → 模块」，
+各模块的边界见 `docs/modules.md`。
+
+## Quick start（只要阅读器）
 
 ```bash
 cp .env.example .env      # edit POSTGRES_PASSWORD at minimum
@@ -202,8 +213,11 @@ Measured from a proxied host: every surviving Nitter instance returns 403/429/50
 `twiiit.com` 403s, and `rsshub.app`'s twitter route is gone — Nitter itself was
 served a cease-and-desist in August 2026 and its repository is archived.
 
-So this project ships **no built-in X endpoint**. Set `twitter_bridge` in the
-settings page to whatever bridge you have, using `{handle}` as the placeholder:
+Since 2026-10-10 the `twitter` and `x_search` kinds talk to x.com's own web API
+directly (`backend/app/collectors/xweb.py`), logged in as one account through its
+`auth_token` cookie (Settings → 需求雷达). Use a throwaway account. Without a
+token, `twitter` feeds fall back to a bridge you configure in `twitter_bridge`,
+using `{handle}` as the placeholder:
 
 ```
 self-hosted RSSHub   https://your-rsshub/twitter/user/{handle}
