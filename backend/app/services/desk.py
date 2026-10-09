@@ -123,9 +123,8 @@ def approve(db: Session, task: CreateTask, *, by: int | None, targets: dict | No
     if task.publish_status in ("publishing", "done", "partial"):
         raise DeskError("已经在发或发过了，不能再改")
     clean = clean_targets(targets) if targets is not None else clean_targets(loads(task.publish_targets, {}))
-    if owned_by_member(db, task) and clean:
-        # M7 之前账号都是管理员的；成员的片子不能发到管理员的号上。
-        raise DeskError("成员的片子暂时不能发布到账号（等按用户的平台账号上线）")
+    # 成员的片子只会发到成员自己的号：发布队列按内容的主人选号（modules/publish/queue._owner_accounts），
+    # 填了别人的号 key 也选不到，结果里写「没有能用的账号」。
     task.review_status = "approved"
     task.reviewed_at = _now()
     task.reviewed_by = by

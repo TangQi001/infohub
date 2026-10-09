@@ -60,6 +60,18 @@ MEMBER_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/desk/{task_id}/reject"),
     ("POST", "/api/desk/{task_id}/unapprove"),
     ("POST", "/api/desk/{task_id}/redo"),
+    # 自己的平台账号（M2，2026-10-10）：建号、扫码登录、查登录（api/accounts.py 按 owner_id 过滤）。
+    ("GET", "/api/accounts"),
+    ("POST", "/api/accounts"),
+    ("PATCH", "/api/accounts/{aid}"),
+    ("DELETE", "/api/accounts/{aid}"),
+    ("POST", "/api/accounts/{aid}/check"),
+    ("POST", "/api/accounts/{aid}/login"),
+    ("GET", "/api/accounts/{aid}/login"),
+    ("POST", "/api/accounts/{aid}/login/input"),
+    ("POST", "/api/accounts/{aid}/login/cancel"),
+    ("GET", "/api/accounts/{aid}/login.png"),
+    ("GET", "/api/workbench/ops/{ops_id}"),
 })
 
 # 不看登录、由接口自己验口令的：外部推送内容（X-Push-Token，见 routes.py 的 push_entries）。

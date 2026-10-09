@@ -1,14 +1,11 @@
-"""图文发布的公共部分（2026-10-09）：登录态、HTTP 会话、Markdown 转换、图片搬运。
+"""图文发布的公共部分（2026-10-09 写，10-10 搬进 InfoHub 的发布模块）：HTTP 会话、Markdown 转换、图片搬运。
 
-和 social-auto-upload 的分工：登录态（Playwright storage_state）还是存在
-`<sau>/cookies/<平台>_<账号>.json`，网页扫码登录（ops/remote_login.py）存的就是它；
-但**发文章不走 sau**——sau 只有视频/图文笔记的上传器。这里每个平台一个文件，
-用 Playwright 的 APIRequestContext 带着 cookie 直接调平台自己编辑器用的接口
-（不开浏览器，几秒钟一篇）。接口形状参考了开源项目 Wechatsync（wechatsync/Wechatsync，GPL-3.0）
+登录态（Playwright storage_state）在 InfoHub 的会话保险箱里（social_accounts.session_enc，浏览器会话模块管），
+这里拿到的是解密后的 dict。每个平台一个文件，用 Playwright 的 APIRequestContext 带着 cookie 直接调平台自己
+编辑器用的接口（不开浏览器，几秒钟一篇）。接口形状参考了开源项目 Wechatsync（wechatsync/Wechatsync，GPL-3.0）
 和 zhihu_obsidian 的公开源码——只借「调哪个接口、带什么字段」这些事实，代码是重写的，不是复制。
 
-跑在 sau 的 venv 里（它装了 playwright）：`<sau>/.venv/bin/python article_cli.py …`。
-`markdown` 包是额外装进去的：`uv pip install --python <sau>/.venv/bin/python markdown`。
+跑在 browser 容器里（装了 patchright 和 markdown）。
 """
 from __future__ import annotations
 
@@ -19,8 +16,6 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Awaitable, Callable
 
-SAU = Path(os.environ.get("TUOKEN_SAU", str(Path.home() / "tools/social-auto-upload")))
-COOKIES = SAU / "cookies"
 UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -32,12 +27,6 @@ IMG_RE = re.compile(r"!\[([^\]]*)\]\(\s*<?([^)\s>]+)>?(?:\s+\"[^\"]*\")?\s*\)")
 
 class PublishError(Exception):
     """可以直接念给人听的失败原因。"""
-
-
-def cookie_file(platform: str, key: str) -> Path:
-    if not KEY_RE.fullmatch(key):
-        raise PublishError(f"账号标识不合法：{key}")
-    return COOKIES / f"{platform}_{key}.json"
 
 
 @dataclass
@@ -69,22 +58,20 @@ class Resp:
 class Session:
     """带登录态的 HTTP 会话。不开浏览器，只加载 storage_state 里的 cookie。"""
 
-    def __init__(self, platform: str, key: str):
+    def __init__(self, platform: str, key: str, state: dict | None):
         self.platform, self.key = platform, key
-        self.file = cookie_file(platform, key)
         self._pw = None
         self.req = None
-        self.state: dict = {}
+        self.state: dict = state or {}
 
     async def __aenter__(self) -> "Session":
-        from playwright.async_api import async_playwright
+        from patchright.async_api import async_playwright
 
-        if not self.file.is_file():
-            raise PublishError(f"还没有登录文件 {self.file.name}：先在账号页扫码登录")
-        self.state = json.loads(self.file.read_text(encoding="utf-8"))
+        if not self.state.get("cookies"):
+            raise PublishError(f"{self.platform}/{self.key} 还没有登录态：先在账号页扫码登录")
         self._pw = await async_playwright().start()
         self.req = await self._pw.request.new_context(
-            storage_state=str(self.file), user_agent=UA,
+            storage_state=self.state, user_agent=UA,
             extra_http_headers={"Accept-Language": "zh-CN,zh;q=0.9"},
         )
         return self
@@ -124,7 +111,7 @@ class Session:
 
     async def fetch_bytes(self, url: str) -> tuple[bytes, str]:
         """下载一张远程图（不带登录态，免得把 cookie 发给图床）。"""
-        from playwright.async_api import async_playwright
+        from patchright.async_api import async_playwright
 
         async with async_playwright() as pw:
             anon = await pw.request.new_context(user_agent=UA)
@@ -155,9 +142,7 @@ def md_to_html(md: str) -> str:
     try:
         import markdown
     except ImportError:
-        raise PublishError(
-            "服务器的 sau 环境里缺 markdown 包：uv pip install --python ~/tools/social-auto-upload/.venv/bin/python markdown"
-        ) from None
+        raise PublishError("browser 容器里缺 markdown 包（requirements-browser.txt）") from None
     return markdown.markdown(md, extensions=["fenced_code", "tables", "sane_lists"], output_format="html")
 
 

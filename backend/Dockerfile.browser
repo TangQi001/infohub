@@ -1,0 +1,38 @@
+# browser 容器：浏览器会话模块（扫码登录、登录态保险箱）+ 发布模块（抖音、快手、小红书、B站、知乎、CSDN）。
+# 和 api / worker 是同一份代码（app/），多装了 patchright、Xvfb、Chromium 的系统库和 biliup。
+# Chromium 本身：默认在构建时下载到 /ms-playwright；部署方也可以把宿主机已有的 ms-playwright 目录只读挂到 /ms-playwright。
+FROM python:3.12-slim
+
+ENV PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+ARG APT_MIRROR=mirrors.aliyun.com
+RUN if [ -n "$APT_MIRROR" ]; then \
+        sed -i "s|deb.debian.org|$APT_MIRROR|g" \
+            /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true; \
+    fi
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 libffi8 shared-mime-info \
+        fonts-noto-cjk tzdata xvfb ffmpeg curl ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+WORKDIR /srv
+ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+COPY requirements.txt requirements-browser.txt ./
+RUN pip install --no-cache-dir -r requirements.txt -r requirements-browser.txt \
+    && python -m patchright install-deps chromium \
+    && (python -m patchright install chromium || echo "chromium 没下载成功：运行时请把宿主机的 ms-playwright 目录挂到 /ms-playwright")
+
+# biliup（B 站投稿用，biliup-rs，MIT）。拿不到也能起：B 站上传会报「容器里没有 biliup」。
+ARG BILIUP_URL=https://github.com/biliup/biliup/releases/download/v1.2.4/biliupR-v1.2.4-x86_64-linux.tar.xz
+RUN (curl -fsSL "$BILIUP_URL" -o /tmp/biliup.tar.xz \
+      && mkdir -p /tmp/biliup && tar -xJf /tmp/biliup.tar.xz -C /tmp/biliup \
+      && find /tmp/biliup -type f -name biliup -exec install -m 0755 {} /usr/local/bin/biliup \; ) \
+    || echo "biliup 没装上（网络？）：B 站上传会不可用" ; rm -rf /tmp/biliup /tmp/biliup.tar.xz
+
+COPY app ./app
+RUN mkdir -p /data
+CMD ["python", "-m", "app.modules.browser.worker"]

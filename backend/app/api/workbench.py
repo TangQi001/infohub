@@ -32,6 +32,7 @@ from ..config import settings
 from ..db import get_db
 from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
 from ..services import createhub, llm, runtime_settings
+from ..services import ops as ops_queue
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 from .auth import principal_of
 from .routes import check_video_quota
@@ -150,23 +151,28 @@ def list_ops(db: Session = Depends(get_db), limit: int = Query(default=30, ge=1,
 
 @router.get("/ops/next")
 def claim_ops(db: Session = Depends(get_db)) -> dict:
-    """宿主机助手来领活。跑了 30 分钟还没回话的当它死了，放回队列。"""
-    stale = _now() - timedelta(minutes=30)
-    for r in db.execute(
-        select(OpsRequest).where(OpsRequest.status == "running", OpsRequest.started_at < stale)
-    ).scalars():
-        r.status = "pending"
-        r.started_at = None
-    r = db.execute(
-        select(OpsRequest).where(OpsRequest.status == "pending").order_by(OpsRequest.id).limit(1)
-    ).scalar_one_or_none()
-    if r is None:
-        db.commit()
-        return {"job": None}
-    r.status = "running"
-    r.started_at = _now()
+    """宿主机助手来领活。平台登录、发图文这些归 browser 容器（services/ops.BROWSER_ACTIONS），这里不发给它。"""
+    r = ops_queue.claim(db, skip=ops_queue.BROWSER_ACTIONS)
     db.commit()
-    return {"job": _ops_out(r)}
+    return {"job": _ops_out(r) if r is not None else None}
+
+
+# 声明在 /ops/next 之后：FastAPI 按声明顺序匹配，放前面 "next" 会被当成 id。
+@router.get("/ops/{ops_id}")
+def get_ops(ops_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
+    """一条请求的进度（网页轮询用）。成员只看得到自己账号的那些（登录、查登录）。"""
+    r = db.get(OpsRequest, ops_id)
+    p = principal_of(request)
+    if r is None:
+        raise HTTPException(404, "没有这个请求")
+    if not p.is_admin:
+        from ..models import SocialAccount
+
+        aid = ops_queue.payload(r).get("id")
+        acc = db.get(SocialAccount, aid) if isinstance(aid, int) and r.action.startswith("account_") else None
+        if acc is None or acc.owner_id != p.user_id:
+            raise HTTPException(404, "没有这个请求")
+    return _ops_out(r)
 
 
 class OpsResult(BaseModel):

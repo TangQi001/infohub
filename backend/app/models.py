@@ -600,8 +600,9 @@ class ArchiveBlob(Base):
 
 
 class SocialAccount(Base):
-    """一个自媒体账号（2026-10-05）。登录态在宿主机 social-auto-upload 的 cookies/<platform>_<key>.json，
-    这里记名字、定位（给 AI 挑号用）、属性和最近一次检查的结果。见 services/accounts.py。"""
+    """一个自媒体账号（2026-10-05）。名字、定位（给 AI 挑号用）、属性、最近一次检查的结果，
+    和**加密后的登录态**（2026-10-10 起，M2：浏览器会话模块管，不再放宿主机 social-auto-upload 的 cookie 文件）。
+    每个号属于一个用户（owner_id；NULL = 管理员的老号），成员只能用自己的号发自己的片子。见 services/accounts.py。"""
 
     __tablename__ = "social_accounts"
     __table_args__ = (UniqueConstraint("platform", "key", name="uq_social_account"),)
@@ -624,6 +625,11 @@ class SocialAccount(Base):
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    # 多用户（2026-10-10）：谁的号。NULL = 管理员的（加这一列之前建的号）。
+    owner_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    # 浏览器会话模块（M2）：Playwright storage_state，services/vault.py 加密。B 站另存 biliup 的 cookie 格式。
+    session_enc: Mapped[str | None] = mapped_column(Text, default=None)
+    session_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
 class ArticlePost(Base):
@@ -740,3 +746,22 @@ class AIUsage(Base):
     seconds: Mapped[int] = mapped_column(Integer, default=0)
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class PublishLog(Base):
+    """一次发布尝试（M7，2026-10-10）：哪条内容、发到哪个号、成没成、平台上的地址。
+
+    发布队列靠它控节奏（同一个号两次至少隔多久、每天最多几条），也是事后查账的底单。
+    """
+
+    __tablename__ = "publish_log"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    task_id: Mapped[int] = mapped_column(Integer, index=True)
+    account_id: Mapped[int] = mapped_column(Integer, index=True)
+    platform: Mapped[str] = mapped_column(String(20))
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    url: Mapped[str] = mapped_column(String(1000), default="")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    seconds: Mapped[int] = mapped_column(Integer, default=0)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

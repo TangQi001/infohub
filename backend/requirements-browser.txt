@@ -1,0 +1,7 @@
+# browser 容器（浏览器会话模块 + 发布模块，app/modules/browser、app/modules/publish）在 requirements.txt 之外要的：
+# patchright：带反检测补丁的 Playwright（1.58.2 认 chromium-1208，和 ms-playwright 目录里的版本对得上）。
+patchright==1.58.2
+# 登录态加密（services/vault.py）。
+cryptography==44.0.0
+# 图文发布：Markdown → 知乎 / CSDN 编辑器要的 HTML。
+markdown==3.7

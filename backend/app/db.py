@@ -70,6 +70,10 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("create_tasks", "publish_status", "VARCHAR(20)"),
     ("create_tasks", "publish_results", "TEXT"),
     ("create_tasks", "published_at", "TIMESTAMP WITH TIME ZONE"),
+    # 浏览器会话 + 按用户的平台账号（M2，2026-10-10）。
+    ("social_accounts", "owner_id", "INTEGER"),
+    ("social_accounts", "session_enc", "TEXT"),
+    ("social_accounts", "session_at", "TIMESTAMP WITH TIME ZONE"),
 )
 
 

@@ -1,10 +1,11 @@
 """自媒体账号的接口（2026-10-05）。
 
 - 增删改查：名字、定位、内容类型、属性、参与自动发布、默认号。
-- 登录：扫码登录和检查登录都要在宿主机上开浏览器（social-auto-upload），这里只记一条 ops_request，
-  工作台助手去跑；扫码时它把虚拟屏的截图和进度写到 createhub/_status/logins/<平台>_<key>.{png,json}，
-  网页每几秒来取一次。检查的结果助手再回写到 /accounts/{id}/login-status。
-- 挑号：/accounts/route——稿件台「AI 推荐」和自动发布（watch.mjs 交给分发器之前）都走它。
+- 登录：扫码登录和检查登录都要开浏览器，这里只记一条 ops_request，browser 容器（浏览器会话模块，
+  app/modules/browser）去跑；扫码时它把浏览器画面和进度写到 createhub/_status/logins/<平台>_<key>.{jpg,json}，
+  网页每几秒来取一次。登录态加密存进这个号的 session_enc（2026-10-10 起，不再放 social-auto-upload 的 cookie 目录）。
+- 每个号属于一个用户（owner_id）：成员只看得到、动得了自己的号，发布时也只用自己的号。
+- 挑号：/accounts/route——稿件台「AI 推荐」用它；发布队列按内容的主人先筛过再挑。
 """
 from __future__ import annotations
 
@@ -12,7 +13,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -23,6 +24,7 @@ from ..db import get_db
 from ..models import SocialAccount
 from ..services import accounts as svc
 from ..services import runtime_settings
+from .auth import principal_of
 from .workbench import _ops_out, _queue_ops
 
 router = APIRouter(prefix="/accounts")
@@ -30,18 +32,29 @@ router = APIRouter(prefix="/accounts")
 LOGINS = Path(settings.data_dir) / "createhub" / "_status" / "logins"
 
 
-def _account(db: Session, aid: int) -> SocialAccount:
+def _account(db: Session, aid: int, request: Request | None = None) -> SocialAccount:
     a = db.get(SocialAccount, aid)
+    if a is not None and request is not None:
+        p = principal_of(request)
+        if not p.is_admin and a.owner_id != p.user_id:
+            a = None  # 别人的号对成员来说就是不存在
     if a is None:
         raise HTTPException(404, "没有这个账号")
     return a
 
 
+def _mine(request: Request):
+    """这个人能看到的号：管理员全部，成员只有自己的。"""
+    p = principal_of(request)
+    stmt = select(SocialAccount).order_by(SocialAccount.platform, SocialAccount.id)
+    return stmt if p.is_admin else stmt.where(SocialAccount.owner_id == p.user_id)
+
+
 @router.get("")
-def list_accounts(db: Session = Depends(get_db)) -> dict:
+def list_accounts(request: Request, db: Session = Depends(get_db)) -> dict:
     svc.ensure_seeded(db)
     db.commit()
-    rows = db.execute(select(SocialAccount).order_by(SocialAccount.platform, SocialAccount.id)).scalars()
+    rows = db.execute(_mine(request)).scalars()
     conf = runtime_settings.load(db)
     return {
         "platforms": [{"id": k, "label": v, "media": "video" if k in svc.PLATFORMS else "article"} for k, v in svc.ALL_PLATFORMS.items()],
@@ -75,15 +88,16 @@ def _apply(db: Session, a: SocialAccount, body: AccountIn) -> None:
     if body.auto is not None:
         a.auto = body.auto
     if body.is_default:
-        # 一个平台只有一个默认号。
+        # 一个人在一个平台只有一个默认号。
         for other in db.execute(select(SocialAccount).where(SocialAccount.platform == a.platform)).scalars():
-            other.is_default = other.id == a.id
+            if other.owner_id == a.owner_id:
+                other.is_default = other.id == a.id
     elif body.is_default is False:
         a.is_default = False
 
 
 @router.post("", status_code=201)
-def create_account(body: AccountIn, db: Session = Depends(get_db)) -> dict:
+def create_account(body: AccountIn, request: Request, db: Session = Depends(get_db)) -> dict:
     if body.platform not in svc.ALL_PLATFORMS:
         raise HTTPException(400, f"平台只能是：{'、'.join(svc.ALL_PLATFORMS)}")
     key = (body.key or "").strip().lower()
@@ -94,8 +108,10 @@ def create_account(body: AccountIn, db: Session = Depends(get_db)) -> dict:
     if not svc.KEY_RE.fullmatch(key):
         raise HTTPException(400, "账号标识只能用小写字母、数字、- 和 _（它会成为登录文件名的一部分）")
     if db.execute(select(SocialAccount).where(SocialAccount.platform == body.platform, SocialAccount.key == key)).first():
-        raise HTTPException(409, "这个平台已经有同标识的账号了")
-    a = SocialAccount(platform=body.platform, key=key, name=(body.name or "").strip() or key)
+        raise HTTPException(409, "这个平台已经有同标识的账号了（标识全站唯一，换一个）")
+    p = principal_of(request)
+    a = SocialAccount(platform=body.platform, key=key, name=(body.name or "").strip() or key,
+                      owner_id=None if p.is_admin else p.user_id)
     db.add(a)
     db.flush()
     _apply(db, a, body)
@@ -104,17 +120,17 @@ def create_account(body: AccountIn, db: Session = Depends(get_db)) -> dict:
 
 
 @router.patch("/{aid}")
-def update_account(aid: int, body: AccountIn, db: Session = Depends(get_db)) -> dict:
-    a = _account(db, aid)
+def update_account(aid: int, body: AccountIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    a = _account(db, aid, request)
     _apply(db, a, body)
     db.commit()
     return svc.account_out(a)
 
 
 @router.delete("/{aid}", status_code=204)
-def delete_account(aid: int, db: Session = Depends(get_db)) -> Response:
-    """只删这里的记录。服务器上的登录文件（cookie）留着，再建同标识的号就还是登录状态。"""
-    db.delete(_account(db, aid))
+def delete_account(aid: int, request: Request, db: Session = Depends(get_db)) -> Response:
+    """删号，连同加密存着的登录态一起删（要再用得重新扫码）。"""
+    db.delete(_account(db, aid, request))
     db.commit()
     return Response(status_code=204)
 
@@ -124,16 +140,16 @@ def _ref(a: SocialAccount) -> dict:
 
 
 @router.post("/{aid}/check", status_code=202)
-def check_account(aid: int, db: Session = Depends(get_db)) -> dict:
-    r = _queue_ops(db, "account_check", _ref(_account(db, aid)))
+def check_account(aid: int, request: Request, db: Session = Depends(get_db)) -> dict:
+    r = _queue_ops(db, "account_check", _ref(_account(db, aid, request)))
     db.commit()
     return _ops_out(r)
 
 
 @router.post("/{aid}/login", status_code=202)
-def start_login(aid: int, db: Session = Depends(get_db)) -> dict:
+def start_login(aid: int, request: Request, db: Session = Depends(get_db)) -> dict:
     """开始扫码登录。助手在后台起浏览器，马上回话；进度看 GET /{aid}/login。"""
-    r = _queue_ops(db, "account_login", _ref(_account(db, aid)))
+    r = _queue_ops(db, "account_login", _ref(_account(db, aid, request)))
     db.commit()
     return _ops_out(r)
 
@@ -151,9 +167,9 @@ class InputIn(BaseModel):
 
 
 @router.post("/{aid}/login/input", status_code=202)
-def login_input(aid: int, body: InputIn, db: Session = Depends(get_db)) -> dict:
+def login_input(aid: int, body: InputIn, request: Request, db: Session = Depends(get_db)) -> dict:
     """点一下、输验证码、按回车……照着做到服务器上那个登录页上。"""
-    a = _account(db, aid)
+    a = _account(db, aid, request)
     cmd = {k: v for k, v in body.model_dump().items() if v is not None}
     # 带个时间戳：连点两下同一个位置是常事，不能被「同样的请求已经在排队」去重吞掉。
     payload = {**_ref(a), "input": cmd, "t": datetime.now(timezone.utc).timestamp()}
@@ -163,8 +179,8 @@ def login_input(aid: int, body: InputIn, db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/{aid}/login/cancel", status_code=202)
-def cancel_login(aid: int, db: Session = Depends(get_db)) -> dict:
-    r = _queue_ops(db, "account_login_cancel", _ref(_account(db, aid)))
+def cancel_login(aid: int, request: Request, db: Session = Depends(get_db)) -> dict:
+    r = _queue_ops(db, "account_login_cancel", _ref(_account(db, aid, request)))
     db.commit()
     return _ops_out(r)
 
@@ -174,8 +190,8 @@ def _login_file(a: SocialAccount, ext: str) -> Path:
 
 
 @router.get("/{aid}/login")
-def login_state(aid: int, db: Session = Depends(get_db)) -> dict:
-    a = _account(db, aid)
+def login_state(aid: int, request: Request, db: Session = Depends(get_db)) -> dict:
+    a = _account(db, aid, request)
     try:
         state = json.loads(_login_file(a, "json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -201,8 +217,8 @@ def _login_image(a: SocialAccount) -> Path | None:
 
 
 @router.get("/{aid}/login.png")
-def login_image(aid: int, db: Session = Depends(get_db)) -> FileResponse:
-    img = _login_image(_account(db, aid))
+def login_image(aid: int, request: Request, db: Session = Depends(get_db)) -> FileResponse:
+    img = _login_image(_account(db, aid, request))
     if img is None:
         raise HTTPException(404, "还没有画面")
     media = "image/jpeg" if img.suffix == ".jpg" else "image/png"

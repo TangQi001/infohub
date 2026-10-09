@@ -919,11 +919,11 @@ export async function waitOps(req: OpsRequest, timeoutMs = 120_000): Promise<Ops
   for (let n = 0; Date.now() < deadline; n++) {
     await new Promise((r) => window.setTimeout(r, n < 8 ? 1500 : 3000))
     try {
-      const r = (await api.ops()).find((x) => x.id === req.id)
+      const r = await request<OpsRequest>(`/workbench/ops/${req.id}`)
       if (r && (r.status === 'done' || r.status === 'failed')) return r
     } catch {
       /* 下一轮再看 */
     }
   }
-  throw new Error('服务器上的工作台助手一直没回话：看「设置中心 → 出片引擎与模型」最下面的助手记录，或者服务器上的 logs/ops.log')
+  throw new Error('一直没等到结果：平台登录、发图文由 browser 容器做，beatreel 和定时器由服务器上的工作台助手做；看「设置中心 → 模块」里它们的状态')
 }

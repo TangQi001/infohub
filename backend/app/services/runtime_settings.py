@@ -127,6 +127,23 @@ EDITABLE: tuple[Field, ...] = (
     Field("article_default_tags", "str", "", "articles", "默认标签", (),
           "文章没自带标签时用这几个，逗号分隔（最多 5 个）。知乎发布需要话题、CSDN 发布需要标签，"
           "没有标签的文章在「直接发布」时会停在草稿。"),
+    # -- publish（M7 发布模块，2026-10-10；browser 容器里的发布队列读这些）----------
+    Field("publish_enabled", "bool", False, "publish", "发布队列开关", (),
+          "打开后，稿件台里「通过并排进发布队列」的片子会按下面的节奏真的发到平台上。发出去就收不回："
+          "第一次建议先打开「测试模式：仅自己可见」，看一条没问题再关掉测试模式。"),
+    Field("publish_private", "bool", True, "publish", "测试模式：仅自己可见", (),
+          "打开时所有视频都按「仅自己可见」发（抖音、B站支持；快手、小红书没有这个选项，测试模式下不往这两家发）。"),
+    Field("publish_window", "str", "07:00-23:00", "publish", "发布时间窗（北京时间）", (),
+          "只在这个时间段里发，例如 07:00-23:00。"),
+    Field("publish_min_gap_minutes", "int", 30, "publish", "同一个号两次发布至少间隔（分钟）"),
+    Field("publish_daily_cap", "int", 3, "publish", "每个号每天最多发几条", (),
+          "按尝试次数算（失败的也算），防止一直重试把号打出问题。"),
+    Field("publish_stale_days", "int", 3, "publish", "排队超过几天就不再自动发", (),
+          "通过后排队太久还没发出去的（比如发布队列一直关着），过期退回「已通过」，要发再点一次。0 = 不过期。"),
+    Field("publish_headless", "bool", False, "publish", "无头上传", (),
+          "默认用有界面的浏览器（在容器里的虚拟屏上）上传，平台更认；内存紧时可以试试无头。"),
+    Field("publish_bilibili_tid", "int", 231, "publish", "B 站投稿分区（tid）", (),
+          "231 = 科技 · 计算机技术，230 = 软件应用，201 = 知识 · 科学科普。"),
     Field("createhub_upload_douyin", "bool", True, "createhub", "上传到抖音"),
     Field("createhub_upload_bilibili", "bool", True, "createhub", "上传到 B 站"),
     Field("createhub_upload_kuaishou", "bool", True, "createhub", "上传到快手"),

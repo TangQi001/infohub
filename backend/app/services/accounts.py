@@ -72,6 +72,10 @@ def account_out(a: SocialAccount) -> dict:
         "checked_at": a.checked_at.isoformat() if a.checked_at else None,
         "detail": a.detail or "",
         "created_at": a.created_at.isoformat() if a.created_at else None,
+        "owner_id": a.owner_id,
+        # 保险箱里有没有这个号的登录态（不回传登录态本身）。
+        "has_session": bool(a.session_enc),
+        "session_at": a.session_at.isoformat() if a.session_at else None,
     }
 
 
@@ -88,7 +92,8 @@ def ensure_seeded(db: Session) -> None:
 
 
 def route(
-    db: Session, conf: dict, *, title: str, summary: str = "", kind: str = "", platforms: list[str], mode: str | None = None
+    db: Session, conf: dict, *, title: str, summary: str = "", kind: str = "", platforms: list[str], mode: str | None = None,
+    accounts: list[SocialAccount] | None = None,
 ) -> dict:
     """一条视频在每个平台上发哪个号。
 
@@ -98,7 +103,9 @@ def route(
     返回 {平台: {id, key, name, reason}}。
     """
     mode = mode or str(conf.get("createhub_account_route") or "default")
-    accounts = list(db.execute(select(SocialAccount).order_by(SocialAccount.id)).scalars())
+    # accounts：只在这些号里挑（发布队列按内容的主人先筛过，2026-10-10）；不给就是全部。
+    if accounts is None:
+        accounts = list(db.execute(select(SocialAccount).order_by(SocialAccount.id)).scalars())
     out: dict[str, dict] = {}
     ask: dict[str, list[SocialAccount]] = {}
     for plat in platforms:
