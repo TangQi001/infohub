@@ -20,6 +20,7 @@ from sqlalchemy import select
 
 from ...db import init_db, session_scope
 from ...models import CreateTask, OpsRequest, SocialAccount
+from ...services import heartbeat
 from ...services import ops as ops_queue
 from . import platforms, runtime, sessions
 from .login import LoginSession, set_state
@@ -203,6 +204,7 @@ async def main() -> None:
         except Exception:  # noqa: BLE001 - 数据库断一下不该把整个服务弄死
             log.exception("ops claim failed")
             await asyncio.sleep(5)
+        heartbeat.beat("browser", display=os.environ.get("DISPLAY") or "", logins=len(_logins))
         if (_publishing is None or _publishing.done()) and loop.time() - last_publish >= PUBLISH_EVERY:
             last_publish = loop.time()
             _publishing = _spawn(publish_tick())

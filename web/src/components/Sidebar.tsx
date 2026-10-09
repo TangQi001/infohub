@@ -321,7 +321,7 @@ export default function Sidebar({
           <CreateRow
             sel={selection}
             target={{ type: 'create-settings', module: 'models' }}
-            active={selection.type === 'create-settings' && selection.module === 'models' && selection.tab !== 'accounts'}
+            active={selection.type === 'create-settings' && selection.module === 'models'}
             icon="🛠️" label="出片引擎与模型" hint="beatreel 的模板、写分镜 / 生图 / 配音模型、AI 供应商" onSelect={onSelect}
           />
 
@@ -330,17 +330,29 @@ export default function Sidebar({
           <CreateRow sel={selection} target={{ type: 'workbench', page: 'articles' }} icon="📝" label="图文发布" hint="把文章发到知乎、CSDN" onSelect={onSelect} />
           <CreateRow
             sel={selection}
-            target={{ type: 'create-settings', module: 'models', tab: 'accounts' }}
-            active={selection.type === 'create-settings' && selection.tab === 'accounts'}
+            target={{ type: 'create-settings', module: 'publish', tab: 'accounts' }}
+            active={selection.type === 'create-settings' && selection.module === 'publish' && selection.tab === 'accounts'}
             icon="👥" label="自媒体账号" hint="各平台的账号、扫码登录、发布时怎么挑号" onSelect={onSelect}
+          />
+          <CreateRow
+            sel={selection}
+            target={{ type: 'create-settings', module: 'publish', tab: 'queue' }}
+            active={selection.type === 'create-settings' && selection.module === 'publish' && selection.tab !== 'accounts'}
+            icon="🚀" label="发布队列与记录" hint="发不发、几点发、多久一条；每次发布成没成" onSelect={onSelect}
           />
 
           <StageTitle text="设置与总览" />
           <CreateRow
             sel={selection}
             target={{ type: 'create-settings', module: 'video' }}
-            active={selection.type === 'create-settings' && selection.module !== 'models'}
+            active={selection.type === 'create-settings' && !['models', 'publish', 'platform'].includes(selection.module ?? '')}
             icon="⚙️" label="设置中心" hint="渠道与分组、信息采集、内容处理、日报与出片、界面模块" onSelect={onSelect}
+          />
+          <CreateRow
+            sel={selection}
+            target={{ type: 'create-settings', module: 'platform', tab: 'modules' }}
+            active={selection.type === 'create-settings' && selection.module === 'platform'}
+            icon="🧱" label="模块" hint="CreateHub 由哪些模块拼成、各自跑在哪、现在好不好" onSelect={onSelect}
           />
           <CreateRow sel={selection} target={{ type: 'system' }} icon="🗺️" label="系统总览" hint="服务器上各个服务的状态和连接关系" onSelect={onSelect} />
         </nav>

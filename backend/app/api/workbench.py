@@ -32,6 +32,7 @@ from ..config import settings
 from ..db import get_db
 from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
 from ..services import createhub, llm, runtime_settings
+from ..services import heartbeat
 from ..services import ops as ops_queue
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 from .auth import principal_of
@@ -152,6 +153,7 @@ def list_ops(db: Session = Depends(get_db), limit: int = Query(default=30, ge=1,
 @router.get("/ops/next")
 def claim_ops(db: Session = Depends(get_db)) -> dict:
     """宿主机助手来领活。平台登录、发图文这些归 browser 容器（services/ops.BROWSER_ACTIONS），这里不发给它。"""
+    heartbeat.beat("ops_runner", every=5)
     r = ops_queue.claim(db, skip=ops_queue.BROWSER_ACTIONS)
     db.commit()
     return {"job": _ops_out(r) if r is not None else None}

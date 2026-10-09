@@ -1,11 +1,11 @@
 """自媒体账号（2026-10-05）：每个平台可以有好几个号，出片后按规则或让 AI 挑发到哪个号。
 
-账号本身（登录态 cookie）在宿主机的 social-auto-upload 里：cookies/<平台>_<key>.json，
-上传时 `sau <平台> upload-video --account <key>`。这里只记账号的名字、定位、属性和最近一次检查的登录状态；
-扫码登录、检查登录由宿主机的工作台助手（ops/ops_runner.py）去跑。
+2026-10-10 起登录态加密存在这一行的 session_enc 里（services/vault.py），扫码登录、检查登录、发布
+都由 browser 容器（app/modules/browser、app/modules/publish）去跑，不再经过 social-auto-upload。
+每个号属于一个用户（owner_id）：成员的内容只发成员自己的号，管理员的内容发管理员的号（owner_id 为空的
+老号算管理员的）——这条规则只在 owner_accounts() 里写一次，接口和发布队列都用它。
 
-**一条视频在一个平台上只发一个号**：分发器按平台记发布结果（it.publish[平台]），
-同一个平台发两个号要改分发器的整套记录，先不做。
+**一条视频在一个平台上只发一个号**：发布结果按平台记（create_tasks.publish_results[平台]）。
 """
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import SocialAccount
+from ..models import SocialAccount, User
 from . import llm
 
 logger = logging.getLogger(__name__)
@@ -77,6 +77,17 @@ def account_out(a: SocialAccount) -> dict:
         "has_session": bool(a.session_enc),
         "session_at": a.session_at.isoformat() if a.session_at else None,
     }
+
+
+def owner_accounts(db: Session, owner_id: int | None) -> list[SocialAccount]:
+    """某个人的内容能用的号：成员 → 成员自己的；管理员 / 没主人 → 管理员的（owner_id 为空或属于某个管理员）。"""
+    rows = list(db.execute(select(SocialAccount).order_by(SocialAccount.id)).scalars())
+    if owner_id is not None:
+        owner = db.get(User, owner_id)
+        if owner is None or owner.role != "admin":
+            return [a for a in rows if a.owner_id == owner_id]
+    admins = {u.id for u in db.execute(select(User).where(User.role == "admin")).scalars()}
+    return [a for a in rows if a.owner_id is None or a.owner_id in admins]
 
 
 def ensure_seeded(db: Session) -> None:

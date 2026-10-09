@@ -51,16 +51,23 @@ def _mine(request: Request):
 
 
 @router.get("")
-def list_accounts(request: Request, db: Session = Depends(get_db)) -> dict:
+def list_accounts(request: Request, for_task: int | None = None, db: Session = Depends(get_db)) -> dict:
+    """for_task：只列这条稿件能发的号（内容的主人的号，规则同发布队列）——管理员给成员的稿件点「通过」时用。"""
     svc.ensure_seeded(db)
     db.commit()
     rows = db.execute(_mine(request)).scalars()
+    if for_task is not None and principal_of(request).is_admin:
+        from ..models import CreateTask
+
+        t = db.get(CreateTask, for_task)
+        rows = svc.owner_accounts(db, t.owner_id) if t is not None else []
     conf = runtime_settings.load(db)
+    mine = {a.id for a in svc.owner_accounts(db, principal_of(request).user_id)}
     return {
         "platforms": [{"id": k, "label": v, "media": "video" if k in svc.PLATFORMS else "article"} for k, v in svc.ALL_PLATFORMS.items()],
         "kinds": [{"id": k, "label": v} for k, v in svc.KINDS.items()],
         "route_mode": str(conf.get("createhub_account_route") or "default"),
-        "accounts": [svc.account_out(a) for a in rows],
+        "accounts": [{**svc.account_out(a), "is_mine": a.id in mine} for a in rows],
     }
 
 
@@ -247,16 +254,28 @@ class RouteIn(BaseModel):
     kind: str = Field(default="", max_length=20)
     platforms: list[str] = Field(min_length=1, max_length=10)
     mode: str | None = Field(default=None, pattern="^(default|ai)$")
+    # 给哪条稿件挑：管理员给成员的稿件挑号时，在成员自己的号里挑。
+    task_id: int | None = None
 
 
 @router.post("/route")
-def route_accounts(body: RouteIn, db: Session = Depends(get_db)) -> dict:
-    """这条视频在每个平台发哪个号。稿件台「AI 推荐」传 mode=ai；自动发布不传，按设置走。"""
+def route_accounts(body: RouteIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """这条视频在每个平台发哪个号。稿件台「AI 推荐」传 mode=ai；自动发布不传，按设置走。
+    只在调用的人自己能用的号里挑（和发布队列同一条规则：services/accounts.owner_accounts）。"""
     svc.ensure_seeded(db)
     db.commit()
     plats = [p for p in body.platforms if p in svc.ALL_PLATFORMS]
     conf = runtime_settings.load(db)
+    p = principal_of(request)
+    owner = p.user_id
+    if body.task_id is not None and p.is_admin:
+        from ..models import CreateTask
+
+        t = db.get(CreateTask, body.task_id)
+        owner = t.owner_id if t is not None else owner
+    mine = svc.owner_accounts(db, owner)
     return {
         "mode": body.mode or str(conf.get("createhub_account_route") or "default"),
-        "accounts": svc.route(db, conf, title=body.title, summary=body.summary, kind=body.kind, platforms=plats, mode=body.mode),
+        "accounts": svc.route(db, conf, title=body.title, summary=body.summary, kind=body.kind, platforms=plats,
+                              mode=body.mode, accounts=mine),
     }

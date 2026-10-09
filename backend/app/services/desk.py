@@ -130,6 +130,24 @@ def approve(db: Session, task: CreateTask, *, by: int | None, targets: dict | No
     task.reviewed_by = by
     task.publish_targets = json.dumps(clean, ensure_ascii=False) if clean else None
     task.publish_status = "queued" if (publish and clean) else None
+    res = loads(task.publish_results, {})
+    if res.pop("_note", None) is not None:  # 上次排队过期的说明，重新通过就作废
+        task.publish_results = json.dumps(res, ensure_ascii=False) if res else None
+
+
+def republish(task: CreateTask) -> None:
+    """发布失败（或只发出去一部分）的，把没发出去的平台清零重试次数、重新排进队列。发出去的不动。"""
+    if task.publish_status not in ("failed", "partial"):
+        raise DeskError("只有发布失败的才能重新发")
+    res = loads(task.publish_results, {})
+    res.pop("_note", None)
+    for plat, r in list(res.items()):
+        if isinstance(r, dict) and r.get("status") != "ok":
+            res[plat] = {**r, "tries": 0, "status": "queued", "error": ""}
+    task.publish_results = json.dumps(res, ensure_ascii=False)
+    task.publish_status = "queued"
+    # 排队过期按 reviewed_at 算（modules/publish/queue.expire_stale）：重新发布从现在重新计时。
+    task.reviewed_at = _now()
 
 
 def reject(db: Session, task: CreateTask, *, by: int | None) -> None:

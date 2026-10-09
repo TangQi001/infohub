@@ -110,9 +110,6 @@ EDITABLE: tuple[Field, ...] = (
           "一条片子在服务器上要跑四五十分钟，而且同一时间只出一条，挑多了会排到第二天。"),
     Field("createhub_autoselect_exclude", "str", "", "createhub", "自动挑选时排除的关键词", (),
           "逗号分隔。标题、来源或日报点评里出现任何一个就跳过，例如：招聘,融资,抽奖。"),
-    Field("createhub_auto_upload", "bool", False, "createhub", "出片后自动上传（跳过人工确认）", (),
-          "打开后新出的片子不再停在「待确认」，直接交给上传线发出去。"
-          "发出去就收不回，建议先看几条片子的质量再打开。只影响打开之后才开始出的片子。"),
     Field("createhub_beatreel_template", "str", "auto", "createhub", "beatreel 模板", (),
           "填 auto 让 AI 按素材挑结构、画风和配乐；也可以填一个模板 id（工作台「出片引擎」页有列表）。"),
     Field("createhub_beatreel_aspect", "choice", "", "createhub", "beatreel 画面方向", ("", "9:16", "16:9"),
@@ -144,11 +141,13 @@ EDITABLE: tuple[Field, ...] = (
           "默认用有界面的浏览器（在容器里的虚拟屏上）上传，平台更认；内存紧时可以试试无头。"),
     Field("publish_bilibili_tid", "int", 231, "publish", "B 站投稿分区（tid）", (),
           "231 = 科技 · 计算机技术，230 = 软件应用，201 = 知识 · 科学科普。"),
-    Field("createhub_upload_douyin", "bool", True, "createhub", "上传到抖音"),
-    Field("createhub_upload_bilibili", "bool", True, "createhub", "上传到 B 站"),
-    Field("createhub_upload_kuaishou", "bool", True, "createhub", "上传到快手"),
-    Field("createhub_upload_xiaohongshu", "bool", False, "createhub", "上传到小红书", (),
-          "小红书每次发布都要扫码验证，自动上传基本发不出去，默认关。"),
+    # 稿件台「通过」时默认勾上哪些平台（键名沿用老上传线的，库里存的值不用迁）。
+    Field("createhub_upload_douyin", "bool", True, "publish", "默认发抖音", (),
+          "稿件台点「通过」时默认勾上的平台；每条稿件通过时还能再改。管线里的发布节点有自己的平台列表。"),
+    Field("createhub_upload_bilibili", "bool", True, "publish", "默认发 B 站"),
+    Field("createhub_upload_kuaishou", "bool", True, "publish", "默认发快手"),
+    Field("createhub_upload_xiaohongshu", "bool", False, "publish", "默认发小红书", (),
+          "小红书发布常要短信或扫码验证，默认不勾。"),
     # 2026-10-05：五条写死的自动线迁移成节点式视频管线（services/flows_migrate.py）。
     # worker 第一次起来时迁一次、把它置 true；之后不再迁。手动改回 false 会再迁一次——
     # 已经有同名默认管线的会跳过，不会重复建。

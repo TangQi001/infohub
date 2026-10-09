@@ -195,6 +195,64 @@ export interface UploadPack {
 
 export type ReviewStatus = 'review' | 'approved' | 'rejected' | 'archived'
 export type PublishStatus = 'queued' | 'publishing' | 'done' | 'partial' | 'failed'
+
+/** 一个平台的发布结果（发布模块写的 create_tasks.publish_results[平台]）。 */
+export interface PublishResult {
+  /** ok 发出了 / failed 这次没成（tries 到 3 次就不再自动试）/ queued 等着发 */
+    status?: 'ok' | 'failed' | 'queued' | string
+  tries?: number
+  account?: string
+  url?: string
+  at?: string
+  error?: string
+  detail?: string
+  private?: boolean
+}
+
+export interface PublishLogRow {
+  id: number
+  task_id: number
+  title: string
+  platform: string
+  platform_label: string
+  account: string
+  ok: boolean
+  url: string
+  detail: string
+  seconds: number
+  at: string
+}
+
+export interface PublishOverview {
+  enabled: boolean
+  private: boolean
+  window: string
+  queue: { id: number; title: string; status: PublishStatus; reviewed_at: string | null }[]
+  log: PublishLogRow[]
+}
+
+export type PlatformModuleState = 'ok' | 'warn' | 'off' | 'down'
+
+export interface PlatformModule {
+  id: string
+  name: string
+  stage: string
+  stage_label: string
+  desc: string
+  runs_in: string[]
+  code: string[]
+  replaces: string
+  settings: [string, string] | null
+  tables: string[]
+  state: PlatformModuleState
+  status: string
+}
+
+export interface ModuleList {
+  stages: { id: string; label: string }[]
+  modules: PlatformModule[]
+  processes: Record<string, { at: string; age: number } | null>
+}
 export type DeskView = 'making' | 'review' | 'approved' | 'published' | 'rejected' | 'all'
 
 export interface DeskItem {
@@ -213,7 +271,7 @@ export interface DeskItem {
   publish_status: PublishStatus | null
   /** {平台: 账号key} */
   publish_targets: Record<string, string>
-  publish_results: Record<string, { status?: string; url?: string; at?: string; error?: string }>
+  publish_results: Record<string, PublishResult>
   has_video: boolean
   duration_seconds: number | null
   error: string | null
@@ -379,6 +437,8 @@ export const GROUP_LABEL: Record<string, string> = {
   models: '模型',
   collection: '抓取',
   radar: '需求雷达',
+  publish: '发布',
+  articles: '图文发布',
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -588,12 +648,15 @@ export const api = {
     }),
 
   /** 自媒体账号（只取稿件台选号要用的那点）。完整的管理在设置里。 */
-  publishAccounts: () =>
+  /** forTask：只列这条稿件能发的号（管理员给成员的稿件点「通过」时）。 */
+  publishAccounts: (forTask?: number) =>
     request<{
       platforms: { id: string; label: string; media?: 'video' | 'article' }[]
       accounts: { id: number; platform: string; key: string; name: string; is_default: boolean; logged_in: boolean | null; note: string }[]
-    }>('/accounts'),
-  routeAccounts: (body: { title: string; summary?: string; kind?: string; platforms: string[]; mode?: 'default' | 'ai' }) =>
+    }>(forTask ? `/accounts?for_task=${forTask}` : '/accounts'),
+  publishLog: (limit = 100) => request<PublishOverview>(`/publish/log?limit=${limit}`),
+  modules: () => request<ModuleList>('/modules'),
+  routeAccounts: (body: { title: string; summary?: string; kind?: string; platforms: string[]; mode?: 'default' | 'ai'; task_id?: number }) =>
     request<{ mode: string; accounts: Record<string, { id: number | null; key: string; name: string; reason: string }> }>(
       '/accounts/route',
       { method: 'POST', body: JSON.stringify(body) },
@@ -605,6 +668,7 @@ export const api = {
     request<DeskItemFull>(`/desk/${id}/approve`, { method: 'POST', body: JSON.stringify(body) }),
   deskReject: (id: number) => request<DeskItemFull>(`/desk/${id}/reject`, { method: 'POST' }),
   deskUnapprove: (id: number) => request<DeskItemFull>(`/desk/${id}/unapprove`, { method: 'POST' }),
+  deskRepublish: (id: number) => request<DeskItemFull>(`/desk/${id}/republish`, { method: 'POST' }),
   deskRedo: (id: number, note: string) =>
     request<DeskItemFull>(`/desk/${id}/redo`, { method: 'POST', body: JSON.stringify({ note }) }),
   deskUpdate: (id: number, body: { title?: string; title_short?: string; desc?: string; tags?: string[] }) =>

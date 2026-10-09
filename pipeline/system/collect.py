@@ -246,18 +246,38 @@ def probe_passive(p: dict) -> dict:
 
 
 # ------------------------------------------------------------ 流水线状态 --
-def probe_platform(_p: dict) -> dict:
-    # tuoken 分发器 2026-10-09 删了；InfoHub 自己的发布模块（M7）上线前不往任何平台发。
-    return {"state": "off", "text": "发布模块（M7）上线前不发布"}
+def _infohub(path: str) -> dict:
+    req = urllib.request.Request(f"{INFOHUB_API}{path}")
+    if INFOHUB_TOKEN:
+        req.add_header("Authorization", f"Bearer {INFOHUB_TOKEN}")
+    with urllib.request.urlopen(req, timeout=10) as res:
+        return json.loads(res.read().decode())
+
+
+def probe_platform(p: dict) -> dict:
+    """这个平台上的号在不在线、最近一次发布成没成（InfoHub 发布模块，2026-10-10）。"""
+    plat = p.get("platform", "")
+    try:
+        accs = [a for a in _infohub("/accounts").get("accounts") or [] if a.get("platform") == plat]
+        pub = _infohub("/publish/log?limit=200")
+    except (urllib.error.URLError, OSError, ValueError) as exc:
+        return {"state": "unknown", "text": f"读不到 InfoHub：{exc}"}
+    live = sum(1 for a in accs if a.get("logged_in") is True)
+    dead = sum(1 for a in accs if a.get("logged_in") is False)
+    last = next((x for x in pub.get("log") or [] if x.get("platform") == plat), None)
+    text = f"{len(accs)} 个号，{live} 个在线" + (f"、{dead} 个掉线" if dead else "")
+    if last:
+        text += f" · 最近一次{'发出' if last.get('ok') else '失败'}（{str(last.get('at', ''))[:16].replace('T', ' ')}）"
+    if not pub.get("enabled"):
+        return {"state": "off", "text": "发布队列关着 · " + text}
+    if not accs:
+        return {"state": "off", "text": "还没建这个平台的号"}
+    return {"state": "warn" if dead or (last and not last.get("ok")) else "ok", "text": text}
 
 
 def probe_review(_p: dict) -> dict:
-    req = urllib.request.Request(f"{INFOHUB_API}/desk?view=review&limit=1")
-    if INFOHUB_TOKEN:
-        req.add_header("Authorization", f"Bearer {INFOHUB_TOKEN}")
     try:
-        with urllib.request.urlopen(req, timeout=10) as res:
-            views = {v["id"]: v["count"] for v in json.loads(res.read().decode()).get("views") or []}
+        views = {v["id"]: v["count"] for v in _infohub("/desk?view=review&limit=1").get("views") or []}
     except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
         return {"state": "unknown", "text": f"读不到稿件台：{exc}"}
     text = f"等你确认 {views.get('review', 0)} 条 · 已通过 {views.get('approved', 0)} 条"

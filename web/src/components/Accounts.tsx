@@ -14,12 +14,12 @@ import {
 import { Toggle } from './Settings'
 
 /**
- * 设置中心 → 出片引擎与模型 →「自媒体账号」。
+ * 设置中心 → 发布 →「自媒体账号」；成员界面的「我的账号」也是这一页（member=true，只看得到自己的号）。
  *
- * 每个平台（抖音 / 小红书 / 快手 / B 站）可以有好几个号。这里管账号本身（名字、定位、收哪些内容、
+ * 每个平台（抖音 / 小红书 / 快手 / B 站 / 知乎 / CSDN）可以有好几个号。这里管账号本身（名字、定位、收哪些内容、
  * 属性、参与不参与自动发布、默认号），在服务器上扫码登录 / 检查登录，以及自动发布时怎么挑号。
  *
- * 登录态（cookie）只在服务器上：扫码和检查都是记一条请求让宿主机助手开浏览器去做。
+ * 登录态只在服务器上（加密存库）：扫码和检查都是记一条请求，让发布模块（browser 容器）开浏览器去做。
  * 登录时网页上看到的是服务器上那个浏览器的实时画面（约每秒一帧），点画面、在下面输入，
  * 都会照着做到那个浏览器上——扫码后要短信验证、点「确认」的，在这里就能完成（2026-10-05）。
  */
@@ -53,7 +53,7 @@ type Note = { ok: boolean; text: string }
 
 // ------------------------------------------------------------------ 页面 --
 
-export default function AccountsPage() {
+export default function AccountsPage({ member = false }: { member?: boolean }) {
   const [data, setData] = useState<AccountsList | null>(null)
   const [loadErr, setLoadErr] = useState<string | null>(null)
   const [busy, setBusy] = useState<Record<number, string>>({})
@@ -141,7 +141,7 @@ export default function AccountsPage() {
 
   const remove = async (a: Account) => {
     const ok = window.confirm(
-      `删掉「${a.platform_label} · ${a.name}」？\n\n只删这里的记录。服务器上的登录文件会留着，以后再建一个标识同样是「${a.key}」的号，还是登录好的。`,
+      `删掉「${a.platform_label} · ${a.name}」？\n\n连同服务器上存着的登录态一起删，以后再用要重新扫码。`,
     )
     if (!ok) return
     setBusyFor(a.id, 'delete')
@@ -186,7 +186,8 @@ export default function AccountsPage() {
         {loadErr && <p className="text-accent">刷新失败：{loadErr}</p>}
       </div>
 
-      {/* 自动发布怎么挑号 */}
+      {/* 自动发布怎么挑号（全站设置，成员看不到） */}
+      {!member && (
       <section className="space-y-2 rounded-md border border-line bg-surface px-3 py-2.5">
         <div className="flex flex-wrap items-center gap-2">
           <p className="font-semibold">自动发布时怎么挑号</p>
@@ -223,6 +224,7 @@ export default function AccountsPage() {
           </li>
         </ul>
       </section>
+      )}
 
       {/* 每个平台 */}
       {data.platforms.map((p) => {
@@ -305,7 +307,7 @@ export default function AccountsPage() {
         )
       })}
 
-      <RouteTry platforms={data.platforms.filter((p) => p.media !== 'article')} kinds={data.kinds} mode={mode} />
+      {!member && <RouteTry platforms={data.platforms.filter((p) => p.media !== 'article')} kinds={data.kinds} mode={mode} />}
 
       {loginFor && (
         <LoginModal
@@ -393,6 +395,11 @@ function AccountCard({
             title="自动发布在几个号都合适时用它"
           >
             ⭐ 默认
+          </span>
+        )}
+        {a.owner_id != null && a.is_mine === false && (
+          <span className="absolute top-2 left-2 rounded-full bg-white/90 px-2 py-0.5 text-[11px] text-ink-soft" title="成员自己的号，只发这个成员的内容">
+            成员的号
           </span>
         )}
         <span className="absolute -bottom-6 left-3 flex h-12 w-12 items-center justify-center rounded-full border-4 border-surface bg-surface-alt text-lg font-semibold text-ink">

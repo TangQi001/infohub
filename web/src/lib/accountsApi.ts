@@ -51,6 +51,13 @@ export interface Account {
   checked_at: string | null
   detail: string
   created_at: string | null
+  /** 谁的号；null = 管理员的（老号）。 */
+  owner_id: number | null
+  /** 是不是看这一页的人自己的号（管理员看到成员的号时是 false）。 */
+  is_mine?: boolean
+  /** 服务器上有没有存着登录态。 */
+  has_session: boolean
+  session_at: string | null
 }
 
 export interface AccountsList {

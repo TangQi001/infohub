@@ -10,6 +10,8 @@ import BeatreelModels from './BeatreelModels'
 import AIProviders from './AIProviders'
 import { EnginePage } from './Workbench'
 import AccountsPage from './Accounts'
+import ModulesPage from './Modules'
+import PublishLogPage from './PublishLog'
 import { HOME_CARDS } from './Home'
 import { SIDEBAR_MODULES } from './Sidebar'
 
@@ -21,7 +23,9 @@ import { SIDEBAR_MODULES } from './Sidebar'
  * 所有服务端设置共用一份草稿，顶上一个保存按钮把改过的键一次存掉。
  */
 
-type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
+type Render =
+  | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
+  | 'modules' | 'publishlog'
 
 interface TabDef {
   id: string
@@ -41,13 +45,6 @@ interface ModuleDef {
   desc: string
   tabs: TabDef[]
 }
-
-const UPLOAD_PLATFORMS = [
-  'createhub_upload_douyin',
-  'createhub_upload_bilibili',
-  'createhub_upload_kuaishou',
-  'createhub_upload_xiaohongshu',
-]
 
 const MODULES: ModuleDef[] = [
   {
@@ -96,8 +93,6 @@ const MODULES: ModuleDef[] = [
         keys: ['createhub_beatreel_template', 'createhub_beatreel_aspect'],
         hint: '出片引擎是 beatreel：这里选默认模板和画面方向，模型在「beatreel 引擎」那一页配。',
       },
-      // 自媒体账号（2026-10-05）：每个平台几个号、扫码登录、自动发布怎么挑号。挑号方式的设置在页面里改。
-      { id: 'accounts', label: '自媒体账号', render: 'accounts', keys: ['createhub_account_route'] },
       { id: 'beatreel', label: 'beatreel 引擎', render: 'beatreel' },
       // M4（2026-10-09）：模型网关和 key 在 InfoHub 里管，不再靠服务器上 pi 的 models.json。
       { id: 'aiproviders', label: 'AI 供应商', render: 'aiproviders' },
@@ -133,19 +128,38 @@ const MODULES: ModuleDef[] = [
           'createhub_material_on_star',
         ],
       },
+    ],
+  },
+  {
+    // 发布模块（M7，2026-10-10，app/modules/publish）：队列、账号、图文、记录都在这一处。
+    id: 'publish',
+    icon: '🚀',
+    label: '发布',
+    desc: '稿件台通过的片子怎么发：发不发、几点发、多久发一条；各平台的账号和扫码登录；每次发布的记录。',
+    tabs: [
+      {
+        id: 'queue',
+        label: '发布队列',
+        group: 'publish',
+        hint: '发布模块（browser 容器）每分钟看一次队列。第一次打开建议保留「测试模式」，看一条发出去没问题再关。',
+      },
+      // 自媒体账号（2026-10-05）：每个平台几个号、扫码登录、自动发布怎么挑号。挑号方式的设置在页面里改。
+      { id: 'accounts', label: '自媒体账号', render: 'accounts', keys: ['createhub_account_route'] },
       {
         id: 'articles',
         label: '图文发布',
         group: 'articles',
-        hint: '知乎、CSDN 等图文平台。账号在「出片引擎与模型 → 自媒体账号」里添加、扫码登录。',
+        hint: '知乎、CSDN 等图文平台。账号在「自媒体账号」这一页添加、扫码登录。',
       },
-      {
-        id: 'upload',
-        label: '画面与上传',
-        keys: ['createhub_auto_upload', ...UPLOAD_PLATFORMS],
-        hint: '上传线每 30 分钟发一轮，只在 09:00–23:00 之间发，每天最多 8 条（和教程片共用这个额度）。',
-      },
+      { id: 'log', label: '发布记录', render: 'publishlog' },
     ],
+  },
+  {
+    id: 'platform',
+    icon: '🧱',
+    label: '平台',
+    desc: 'CreateHub 由哪些模块拼成、每个跑在哪、现在好不好。',
+    tabs: [{ id: 'modules', label: '模块', render: 'modules' }],
   },
   {
     id: 'ui',
@@ -262,12 +276,22 @@ export default function SettingsCenter({
   const setTab = (id: string) => setTabByModule((prev) => ({ ...prev, [module.id]: id }))
 
   const save = async () => {
-    // 自动上传是这里唯一收不回的动作，从关到开要人再点一次头。
+    // 发布是这里唯一收不回的动作：打开发布队列、关掉测试模式，都要人再点一次头。
     const turningOn = (key: string) =>
       dirtyKeys.includes(key) && Boolean(draft[key]) && !byKey.get(key)?.value
+    const turningOff = (key: string) =>
+      dirtyKeys.includes(key) && !draft[key] && Boolean(byKey.get(key)?.value)
     if (
-      turningOn('createhub_auto_upload') &&
-      !window.confirm('打开自动上传后，新出的片子不经你确认就会直接发布，发出去就收不回。确定打开？')
+      turningOn('publish_enabled') &&
+      !window.confirm(
+        `打开发布队列后，稿件台里排进队列的片子会按节奏真的发到平台上${draft.publish_private ? '（测试模式：仅自己可见）' : '，公开可见'}。确定打开？`,
+      )
+    ) {
+      return
+    }
+    if (
+      turningOff('publish_private') &&
+      !window.confirm('关掉测试模式后，发出去的视频所有人都看得到，发出去就收不回。确定关掉？')
     ) {
       return
     }
@@ -367,10 +391,7 @@ export default function SettingsCenter({
                   {tab.hint && <p className="-mt-1 text-xs leading-snug text-ink-soft">{tab.hint}</p>}
                   {tabFields(tab).length === 0 && <p className="text-sm text-ink-soft">这一页没有设置项。</p>}
                   {tabFields(tab).map((f) => (
-                    <div
-                      key={f.key}
-                      className={UPLOAD_PLATFORMS.includes(f.key) && !draft.createhub_auto_upload ? 'opacity-50' : ''}
-                    >
+                    <div key={f.key}>
                       <Row
                         label={f.label}
                         help={f.kind === 'secret' && f.is_set ? `${f.help} （已保存密钥，留空则不改动）` : f.help}
@@ -384,9 +405,9 @@ export default function SettingsCenter({
                     </div>
                   ))}
                   {tab.id === 'auto' && <PickNow onChanged={onCreateChanged} />}
-                  {tab.id === 'upload' && Boolean(draft.createhub_auto_upload) && (
+                  {tab.id === 'queue' && Boolean(draft.publish_enabled) && !draft.publish_private && (
                     <p className="rounded-md border border-accent/40 bg-accent/5 p-2.5 text-xs text-accent">
-                      已打开：之后新出的片子不经你确认就会发出去，发出去就收不回。
+                      发布队列开着、测试模式关着：排进队列的片子会公开发出去，发出去就收不回。
                     </p>
                   )}
                   {/* 小红书的登录态在边车里；填了边车地址并保存后，才能在这里扫码 */}
@@ -404,6 +425,17 @@ export default function SettingsCenter({
           )}
 
           {render === 'accounts' && <AccountsPage />}
+
+          {render === 'publishlog' && <PublishLogPage />}
+
+          {render === 'modules' && (
+            <ModulesPage
+              onOpenSettings={(m, t) => {
+                setModuleId(m)
+                setTabByModule((prev) => ({ ...prev, [m]: t }))
+              }}
+            />
+          )}
 
           {render === 'aiproviders' && <AIProviders />}
 

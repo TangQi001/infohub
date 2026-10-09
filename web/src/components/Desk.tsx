@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, type DeskItem, type DeskItemFull, type DeskList, type DeskView } from '../lib/api'
+import { api, type DeskItem, type DeskItemFull, type DeskList, type DeskView, type PublishResult } from '../lib/api'
 import { useAuth } from './Auth'
 
 /**
  * 稿件台（M6，2026-10-09）：一条内容从出片、成稿、审核到发布都在这一页。
  * 数据在 InfoHub 数据库里（create_tasks 的审核和发布字段），网页直接改，不再经宿主机改 index.md。
- * 成员也用这一页，只看得到自己的；成员通过时不选发布账号（按用户的平台账号上线之前，账号都是管理员的）。
+ * 成员也用这一页，只看得到自己的；通过时选的发布账号只会是内容主人自己的号（发布队列按主人选号，2026-10-10）。
  */
 
 const btn = 'rounded-md border border-line px-2.5 py-1.5 text-xs hover:bg-surface-alt disabled:opacity-40'
@@ -15,7 +15,7 @@ const input = 'w-full rounded-md border border-line bg-surface px-2 py-1.5 text-
 const VIEW_HINT: Record<DeskView, string> = {
   making: '排队中、出片中和出片失败的。失败的可以重试；排队中的可以移除。',
   review: '出好的片子等你看：满意就通过（选好发到哪），不满意就退回或重做。',
-  approved: '通过了、等着发布的。发布模块（M7）上线前，排进发布队列的片子会先停在这里。',
+  approved: '通过了、等着发布的，和发布失败的。发布队列关着时，排进队列的片子会停在这里。',
   published: '已经发出去的。',
   rejected: '退回的。可以重做，或者改成通过。',
   all: '全部稿件，按时间倒序。',
@@ -42,7 +42,8 @@ function stateLabel(it: DeskItem): { text: string; tone: 'ok' | 'bad' | 'soft' }
   if (it.publish_status === 'done') return { text: '已发布', tone: 'ok' }
   if (it.publish_status === 'publishing') return { text: '发布中', tone: 'soft' }
   if (it.publish_status === 'queued') return { text: '已通过 · 排队发布', tone: 'ok' }
-  if (it.publish_status === 'failed' || it.publish_status === 'partial') return { text: '发布失败', tone: 'bad' }
+  if (it.publish_status === 'partial') return { text: '只发出去一部分', tone: 'bad' }
+  if (it.publish_status === 'failed') return { text: '发布失败', tone: 'bad' }
   if (it.review_status === 'approved') return { text: '已通过', tone: 'ok' }
   if (it.review_status === 'rejected') return { text: '已退回', tone: 'bad' }
   if (it.review_status === 'archived') return { text: '老片子', tone: 'soft' }
@@ -202,17 +203,23 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
       )}
 
       {targets.length > 0 && (
-        <p className="mt-3">
-          发布到：{targets.map(([p, a]) => `${PLATFORM[p] ?? p}（${a === 'default' ? '默认号' : a === 'ai' ? 'AI 挑号' : a}）`).join('、')}
-          {it.publish_status === 'queued' && <span className="text-ink-soft"> · 排在发布队列里（发布模块 M7 上线后才真正发出）</span>}
-        </p>
+        <div className="mt-3 space-y-1">
+          <p>
+            发布到：{targets.map(([p, a]) => `${PLATFORM[p] ?? p}（${a === 'default' ? '默认号' : a === 'ai' ? 'AI 挑号' : a}）`).join('、')}
+            {it.publish_status === 'queued' && <span className="text-ink-soft"> · 排在发布队列里</span>}
+          </p>
+          {targets.map(([p]) => (
+            <PublishLine key={p} platform={PLATFORM[p] ?? p} r={it.publish_results[p]} />
+          ))}
+        </div>
       )}
+      {it.publish_results._note?.error && <p className="mt-2 text-ink-soft">{it.publish_results._note.error}</p>}
 
       <div className="mt-3 flex flex-wrap gap-2">
         {ready && !published && it.review_status !== 'approved' && (
           <button
             disabled={busy}
-            onClick={() => (admin ? setApproving(true) : void act(() => api.deskApprove(it.id, { publish: false }), '已通过'))}
+            onClick={() => setApproving(true)}
             className={btnPrimary}
           >
             通过
@@ -221,6 +228,11 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
         {ready && !published && it.review_status === 'approved' && (
           <button disabled={busy} onClick={() => void act(() => api.deskUnapprove(it.id), '已撤回到待确认')} className={btn}>
             撤回到待确认
+          </button>
+        )}
+        {(it.publish_status === 'failed' || it.publish_status === 'partial') && (
+          <button disabled={busy} onClick={() => void act(() => api.deskRepublish(it.id), '没发出去的平台重新排进队列了')} className={btnPrimary}>
+            重新发布没发出去的平台
           </button>
         )}
         {ready && !published && it.review_status !== 'rejected' && (
@@ -276,6 +288,7 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
       {approving && (
         <ApproveDialog
           item={it}
+          admin={admin}
           busy={busy}
           onCancel={() => setApproving(false)}
           onConfirm={(targets, publish) => {
@@ -359,9 +372,10 @@ type PubAccount = Awaited<ReturnType<typeof api.publishAccounts>>['accounts'][nu
  * 打开时按稿件上已有的发布目标（管线带来的）勾好；没有就按设置里的上传平台、「默认号 / 内容类型」规则先填一遍。
  */
 function ApproveDialog({
-  item, busy, onCancel, onConfirm,
+  item, admin, busy, onCancel, onConfirm,
 }: {
   item: DeskItemFull
+  admin: boolean
   busy: boolean
   onCancel: () => void
   onConfirm: (targets: Record<string, string>, publish: boolean) => void
@@ -380,7 +394,11 @@ function ApproveDialog({
     let alive = true
     ;(async () => {
       try {
-        const [acc, fields] = await Promise.all([api.publishAccounts(), api.settings()])
+        // 管理员带上稿件 id：成员的片子只列成员自己的号。成员读不了设置，默认平台按「有号的平台」勾。
+        const [acc, fields] = await Promise.all([
+          api.publishAccounts(admin ? item.id : undefined),
+          admin ? api.settings() : Promise.resolve([]),
+        ])
         if (!alive) return
         const videoPlatforms = acc.platforms.filter((p) => p.media !== 'article')
         setPlatforms(videoPlatforms)
@@ -391,8 +409,15 @@ function ApproveDialog({
           setPick(Object.fromEntries(preset))
         } else {
           const byKey = new Map(fields.map((f) => [f.key, f.value]))
-          setOn(new Set(videoPlatforms.map((p) => p.id).filter((p) => byKey.get(`createhub_upload_${p}`) !== false)))
-          const r = await api.routeAccounts({ title: item.title, kind: item.kind, platforms: videoPlatforms.map((p) => p.id), mode: 'default' })
+          const hasAccount = new Set(acc.accounts.map((a) => a.platform))
+          setOn(
+            new Set(
+              videoPlatforms
+                .map((p) => p.id)
+                .filter((p) => hasAccount.has(p) && (admin ? byKey.get(`createhub_upload_${p}`) !== false : true)),
+            ),
+          )
+          const r = await api.routeAccounts({ title: item.title, kind: item.kind, platforms: videoPlatforms.map((p) => p.id), mode: 'default', task_id: item.id })
           if (!alive) return
           setPick(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])))
         }
@@ -405,13 +430,13 @@ function ApproveDialog({
     return () => {
       alive = false
     }
-  }, [item.title, item.kind, item.publish_targets])
+  }, [item.id, item.title, item.kind, item.publish_targets, admin])
 
   const askAi = async () => {
     setAiBusy(true)
     setError(null)
     try {
-      const r = await api.routeAccounts({ title: item.title, summary: item.script.slice(0, 3000), kind: item.kind, platforms: [...on], mode: 'ai' })
+      const r = await api.routeAccounts({ title: item.title, summary: item.script.slice(0, 3000), kind: item.kind, platforms: [...on], mode: 'ai', task_id: item.id })
       setPick((prev) => ({ ...prev, ...Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])) }))
       setReasons(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.reason])))
     } catch (err) {
@@ -426,8 +451,8 @@ function ApproveDialog({
   return (
     <div className="mt-3 space-y-2.5 rounded-lg border border-accent/40 bg-accent/5 p-3">
       <p className="font-semibold">通过，发到这些地方：</p>
-      {item.owner && (
-        <p className="text-[11px] text-ink-soft">这是 {item.owner} 排的片子。成员的片子暂时不能发到账号上（服务端会拦），只能标通过。</p>
+      {admin && item.owner && (
+        <p className="text-[11px] text-ink-soft">这是 {item.owner} 排的片子，只能发到 {item.owner} 自己登录的号上，下面列的就是这些号。</p>
       )}
       {loading ? (
         <p className="text-ink-soft">读账号…</p>
@@ -471,7 +496,8 @@ function ApproveDialog({
                     </option>
                   ))}
                 </select>
-                {checked && cur?.logged_in === false && <span className="text-accent">这个号掉线了，先去设置里扫码</span>}
+                {checked && cur?.logged_in === false && <span className="text-accent">这个号掉线了，先去账号页扫码</span>}
+                {checked && mine.length === 0 && <span className="text-accent">这个平台还没有号，先去账号页添加、扫码</span>}
                 {checked && reasons[p.id] && <span className="text-ink-soft">🤖 {reasons[p.id]}</span>}
               </div>
             )
@@ -484,7 +510,7 @@ function ApproveDialog({
       </label>
       {error && <p className="text-accent">{error}</p>}
       <p className="text-[11px] leading-relaxed text-ink-soft">
-        一条视频在一个平台上只发一个号。发布模块（M7）上线前，排进队列的片子会先停在「已通过」里。
+        一条视频在一个平台上只发一个号。发布队列开着时按节奏发出去（发出去就收不回）；关着就停在「已通过」里排着。
       </p>
       <div className="flex flex-wrap gap-2">
         <button disabled={busy || loading} onClick={() => onConfirm(targets, publish)} className={btnPrimary}>
@@ -499,4 +525,31 @@ function ApproveDialog({
       </div>
     </div>
   )
+}
+
+/** 稿件详情里一个平台的发布结果。 */
+function PublishLine({ platform, r }: { platform: string; r: PublishResult | undefined }) {
+  if (!r) return <p className="text-ink-soft">· {platform}：还没发</p>
+  if (r.status === 'ok') {
+    return (
+      <p className="text-ok">
+        · {platform}：发出了{r.account ? `（${r.account}）` : ''}
+        {r.private ? ' · 仅自己可见' : ''}
+        {r.at ? ` · ${when(r.at)}` : ''}
+        {r.url && (
+          <a href={r.url} target="_blank" rel="noreferrer" className="ml-1.5 hover:underline">
+            看 ↗
+          </a>
+        )}
+      </p>
+    )
+  }
+  if (r.status === 'failed') {
+    return (
+      <p className="text-accent">
+        · {platform}：没发出去（试了 {r.tries ?? 1} 次{(r.tries ?? 0) >= 3 ? '，不再自动试' : '，过会儿再试'}）：{r.error || r.detail || '没写原因'}
+      </p>
+    )
+  }
+  return <p className="text-ink-soft">· {platform}：等着发</p>
 }

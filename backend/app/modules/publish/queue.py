@@ -61,14 +61,7 @@ def in_window(conf: dict, now: datetime | None = None) -> bool:
 
 
 def _owner_accounts(db: Session, task: CreateTask) -> list[SocialAccount]:
-    """这条内容能用的号：成员 → 成员自己的；管理员 / 没主人 → 管理员的（owner_id 为空或属于某个管理员）。"""
-    rows = list(db.execute(select(SocialAccount).order_by(SocialAccount.id)).scalars())
-    if task.owner_id is not None:
-        owner = db.get(User, task.owner_id)
-        if owner is None or owner.role != "admin":
-            return [a for a in rows if a.owner_id == task.owner_id]
-    admins = {u.id for u in db.execute(select(User).where(User.role == "admin")).scalars()}
-    return [a for a in rows if a.owner_id is None or a.owner_id in admins]
+    return acc_svc.owner_accounts(db, task.owner_id)
 
 
 def resolve_account(db: Session, conf: dict, task: CreateTask, platform: str, key: str) -> SocialAccount | None:

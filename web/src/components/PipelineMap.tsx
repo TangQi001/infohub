@@ -1041,9 +1041,9 @@ export default function PipelineMap() {
   // ------------------------------------------------------------------ 保存
   const save: Save = async (key, value) => {
     if (
-      key === 'createhub_auto_upload' &&
+      key === 'publish_enabled' &&
       value &&
-      !window.confirm('打开自动上传后，新出的片子不经你确认就会直接发布，发出去就收不回。确定打开？')
+      !window.confirm('打开发布队列后，稿件台里排进队列的片子会按节奏真的发到平台上，发出去就收不回。确定打开？')
     ) {
       return
     }

@@ -538,7 +538,10 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    from .services import heartbeat
+
     while not stopping:
+        heartbeat.beat("worker", jobs=len(scheduler.get_jobs()))
         time.sleep(1)
     scheduler.shutdown(wait=True)
 

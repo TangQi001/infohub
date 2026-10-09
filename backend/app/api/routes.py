@@ -33,7 +33,7 @@ from ..models import (
     User,
 )
 from ..services import auth as authsvc
-from ..services import createhub, desk, flows, llm, pipelines, presets, report_pdf, reports, runtime_settings
+from ..services import createhub, desk, flows, heartbeat, llm, pipelines, presets, report_pdf, reports, runtime_settings
 from .auth import principal_of
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
@@ -947,6 +947,7 @@ def claim_create_job(
     happens at claim time so a capped daily stays pending instead of being
     claimed and then abandoned in `running`.
     """
+    heartbeat.beat("create_runner", every=5)
     task = createhub.claim_next(
         db, claim_timeout=claim_timeout, daily_limit=daily_limit, today=today
     )

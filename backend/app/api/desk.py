@@ -1,7 +1,7 @@
 """稿件台接口（M6，2026-10-09）。规则在 services/desk.py。
 
-成员也能用（services/auth.MEMBER_ROUTES 里列着）：看、改、通过、退回、重做**自己的**稿件。
-通过时成员不能带发布目标（按用户的平台账号 M7 之前，账号都是管理员的）。
+成员也能用（services/auth.MEMBER_ROUTES 里列着）：看、改、通过、退回、重做、重新发布**自己的**稿件。
+通过时选的发布目标只会落到内容主人自己的号上（发布队列按 owner 选号，2026-10-10）。
 """
 from __future__ import annotations
 
@@ -122,6 +122,14 @@ def reject(task_id: int, request: Request, db: Session = Depends(get_db)) -> dic
 def unapprove(task_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
     t = _task(db, request, task_id)
     _apply(desk.back_to_review, t)
+    db.commit()
+    return get_item(task_id, request, db)
+
+
+@router.post("/{task_id}/republish")
+def republish(task_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
+    t = _task(db, request, task_id)
+    _apply(desk.republish, t)
     db.commit()
     return get_item(task_id, request, db)
 
