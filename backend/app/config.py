@@ -24,9 +24,21 @@ class Settings(BaseSettings):
     # -- deployment ----------------------------------------------------------
     database_url: str = "postgresql+psycopg://infohub:infohub@db:5432/infohub"
     data_dir: Path = Path("/data")
-    # Optional single-user gate. Empty means the API is open (fine behind a VPN,
-    # not fine on a public port).
+    # Machine credential for the host-side runners (ops/*.py, pipeline/*.mjs):
+    # `Authorization: Bearer <this>` acts as the admin. People log in instead
+    # (services/auth.py). Empty means no machine access at all.
     auth_token: str = ""
+    # -- users ---------------------------------------------------------------
+    # First admin, created once when the users table is empty. With no password
+    # given a random one is generated and written to <data_dir>/initial-admin-password.txt.
+    admin_user: str = "admin"
+    admin_password: str = ""
+    # Send the session cookie only over HTTPS. Turn on once the site sits behind TLS.
+    cookie_secure: bool = False
+    session_days: int = Field(default=30, ge=1, le=365)
+    # Default per-member cap on video tasks per day (Asia/Shanghai). A user's own
+    # daily_video_quota overrides it; admins are not capped.
+    member_daily_video_quota: int = Field(default=3, ge=0)
     # Shared secret for POST /api/feeds/{id}/entries. Empty disables the route:
     # every other endpoint only reads or edits what is already stored, this one
     # lets an outside process write content, so it must not be open by default.

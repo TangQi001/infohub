@@ -353,6 +353,9 @@ class CreateTask(Base):
     # 认领时盖在全局 job_options 上交给 runner（createhub.options_for_task）。别的来路排的任务两列都是 NULL。
     pipeline_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
     options: Mapped[str | None] = mapped_column(Text, default=None)
+    # 谁排的（多用户，2026-10-09）：users.id。NULL = 管理员（加这一列之前的任务、日报和管线排的任务）。
+    # 普通成员只看得到、动得了自己的任务。
+    owner_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
 
     requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
@@ -640,3 +643,39 @@ class ArticlePost(Base):
     slug: Mapped[str] = mapped_column(String(120), default="", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class User(Base):
+    """登录用户（多用户，2026-10-09）。
+
+    两种角色：admin 什么都能做（就是原来单人用时的全部权限）；member 只能用 CreateHub 的
+    上传素材、出片和看自己的成片（权限表在 services/auth.py 的 MEMBER_ROUTES）。
+    密码只存 scrypt 哈希（services/auth.py），不存明文。
+    """
+
+    __tablename__ = "users"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    username: Mapped[str] = mapped_column(String(40), unique=True)
+    password_hash: Mapped[str] = mapped_column(String(300))
+    # admin | member
+    role: Mapped[str] = mapped_column(String(20), default="member")
+    display_name: Mapped[str] = mapped_column(String(80), default="")
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    # 每天（北京时间）最多排几条出片任务；NULL = 用全局默认（设置键 member_daily_video_quota）。
+    # 管理员不受限。出片是真花钱的，这个闸门不能省。
+    daily_video_quota: Mapped[int | None] = mapped_column(Integer, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class UserSession(Base):
+    """一次登录。cookie 里放随机令牌，库里只存它的 sha256，库泄露了也拿不到能用的令牌。"""
+
+    __tablename__ = "user_sessions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))

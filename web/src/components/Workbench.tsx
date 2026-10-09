@@ -203,7 +203,7 @@ function MiniMarkdown({ text, imageUrl }: { text: string; imageUrl: (src: string
 }
 
 // ============================================================== 上传素材
-function UploadsPage({ onQueued }: { onQueued: () => void }) {
+export function UploadsPage({ onQueued, hint }: { onQueued: () => void; hint?: ReactNode }) {
   const [packs, setPacks] = useState<UploadPack[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [title, setTitle] = useState('')
@@ -282,7 +282,10 @@ function UploadsPage({ onQueued }: { onQueued: () => void }) {
   return (
     <Page
       title="📥 上传素材"
-      hint="把一份图文素材（Markdown / 文本 + 截图，可以是你自己写的教程、产品说明、操作记录）传上来，做成一条视频。素材包一律交给 beatreel 引擎：文字当正文，图片按说明配到讲它的那几句。出完进「稿件台 → 待确认」等你看。"
+      hint={
+        hint ??
+        '把一份图文素材（Markdown / 文本 + 截图，可以是你自己写的教程、产品说明、操作记录）传上来，做成一条视频。素材包一律交给 beatreel 引擎：文字当正文，图片按说明配到讲它的那几句。出完进「稿件台 → 待确认」等你看。'
+      }
     >
       <div
         onDragOver={(e) => {

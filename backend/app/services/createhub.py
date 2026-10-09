@@ -218,10 +218,13 @@ def slug_for_upload(upload_id: str) -> str:
     return f"upload-{upload_id}"
 
 
-def enqueue_upload(db: Session, upload_id: str, title: str, origin: str = "manual") -> tuple[CreateTask, bool]:
+def enqueue_upload(
+    db: Session, upload_id: str, title: str, origin: str = "manual", owner_id: int | None = None
+) -> tuple[CreateTask, bool]:
     """Queue (or re-queue) one uploaded pack as a video. Returns (task, created).
 
     素材本身留在 uploads/<id>/ 里，任务只记 id：出片时 beatreel 引擎按 id 去取文字和图片。
+    owner_id：谁排的（多用户）；素材包是谁的，任务就是谁的。
     """
     slug = slug_for_upload(upload_id)
     task = db.execute(select(CreateTask).where(CreateTask.slug == slug)).scalar_one_or_none()
@@ -230,6 +233,7 @@ def enqueue_upload(db: Session, upload_id: str, title: str, origin: str = "manua
             return task, _revive(task)
         return task, False
     task = CreateTask(
+        owner_id=owner_id,
         kind=CreateTaskKind.upload,
         status=CreateTaskStatus.pending,
         slug=slug,
@@ -455,11 +459,14 @@ TASK_OPTION_KEYS = (
 TASK_MODEL_KEYS = ("write", "render", "image", "beatreel_llm", "beatreel_image", "beatreel_voice")
 
 
-def options_for_task(conf: dict, task: CreateTask) -> dict:
+def options_for_task(conf: dict, task: CreateTask, *, member: bool = False) -> dict:
     """认领时交给 runner 的 options：全局 job_options，任务自己有快照（视频管线排的）就盖在上面。
 
     快照里没写的键（管线的出片引擎选「跟设置走」、模板和画面方向留空）照旧按认领这一刻的设置。
     素材包和文件只有 beatreel 做得了，快照里写了老引擎也改回 beatreel。
+
+    member=True（成员排的任务，2026-10-09）：成片只给他下载，**绝不**自动发到管理员的自媒体号上——
+    自动上传关掉、平台和账号清空，不管全局设置开没开。
     """
     out = job_options(conf, task.kind)
     raw = getattr(task, "options", None)
@@ -477,6 +484,10 @@ def options_for_task(conf: dict, task: CreateTask) -> dict:
                     out["models"] = models
     if task.kind in (CreateTaskKind.upload, CreateTaskKind.file):
         out["engine"] = "beatreel"
+    if member:
+        out["auto_upload"] = False
+        out["upload_platforms"] = []
+        out["accounts"] = []
     return out
 
 

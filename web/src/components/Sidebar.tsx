@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, KIND_LABEL, type ClientConfig, type Feed, type FeedKind, type Folder, type Preset } from '../lib/api'
 import FeedIcon from './FeedIcon'
+import { AccountButton } from './Auth'
 import { useContextMenu } from './ContextMenu'
 import { feedMenuItems, groupMenuItems } from '../lib/menus'
 import type { Mode, Theme } from '../lib/prefs'
@@ -672,6 +673,7 @@ export default function Sidebar({
         >
           ⚙️
         </button>
+        <AccountButton />
       </footer>
       {ctx.menu}
     </aside>

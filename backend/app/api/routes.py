@@ -11,7 +11,7 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update
@@ -30,8 +30,11 @@ from ..models import (
     FeedKind,
     Folder,
     ReportStatus,
+    User,
 )
+from ..services import auth as authsvc
 from ..services import createhub, flows, pipelines, presets, report_pdf, reports, runtime_settings
+from .auth import principal_of
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
 
@@ -972,33 +975,61 @@ class CreateTaskOut(BaseModel):
     requested_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
+    # 谁排的（users.id）；null = 管理员 / 自动排的。
+    owner_id: int | None = None
 
 
-def _task_out(task: CreateTask) -> CreateTaskOut:
+def _task_out(task: CreateTask, *, member: bool = False) -> CreateTaskOut:
     return CreateTaskOut(
         id=task.id, kind=task.kind, status=task.status, origin=task.origin, slug=task.slug,
         title=task.title, source=task.source, url=task.url,
         entry_id=task.entry_id, report_date=task.report_date,
-        video_path=task.video_path, final_phase=task.final_phase,
-        duration_seconds=task.duration_seconds, model=task.model, error=task.error,
+        # 成片在宿主机上的绝对路径不给成员看：他只需要 /video 这个下载地址。
+        video_path=None if member else task.video_path, final_phase=task.final_phase,
+        duration_seconds=task.duration_seconds, model=None if member else task.model, error=task.error,
         requested_at=task.requested_at, started_at=task.started_at,
-        finished_at=task.finished_at,
+        finished_at=task.finished_at, owner_id=task.owner_id,
     )
+
+
+def _task_for(db: Session, request: Request, task_id: int) -> CreateTask:
+    """按 id 取任务；成员只拿得到自己的，别人的一律当不存在（404，不泄露有没有这条）。"""
+    task = db.get(CreateTask, task_id)
+    p = principal_of(request)
+    if not task or (not p.is_admin and task.owner_id != p.user_id):
+        raise HTTPException(404, "没有这个任务")
+    return task
+
+
+def check_video_quota(db: Session, request: Request) -> None:
+    """成员每天能排几条出片任务（北京时间）。管理员和 runner 不限。超了 429。"""
+    p = principal_of(request)
+    if p.is_admin or p.user_id is None:
+        return
+    user = db.get(User, p.user_id)
+    quota = authsvc.video_quota(user) if user else 0
+    used = authsvc.videos_today(db, p.user_id)
+    if used >= quota:
+        raise HTTPException(429, f"今天的出片额度用完了（{used}/{quota}），明天再来，或者找管理员调额度")
 
 
 @router.get("/createhub/tasks", response_model=list[CreateTaskOut])
 def list_create_tasks(
+    request: Request,
     db: Session = Depends(get_db),
     kind: CreateTaskKind | None = None,
     status: CreateTaskStatus | None = None,
     limit: int = Query(default=100, ge=1, le=500),
 ) -> list[CreateTaskOut]:
+    p = principal_of(request)
     stmt = select(CreateTask).order_by(CreateTask.id.desc()).limit(limit)
+    if not p.is_admin:
+        stmt = stmt.where(CreateTask.owner_id == p.user_id)
     if kind is not None:
         stmt = stmt.where(CreateTask.kind == kind)
     if status is not None:
         stmt = stmt.where(CreateTask.status == status)
-    return [_task_out(t) for t in db.execute(stmt).scalars()]
+    return [_task_out(t, member=not p.is_admin) for t in db.execute(stmt).scalars()]
 
 
 @router.get("/createhub/tasks/jobs/next")
@@ -1036,9 +1067,20 @@ def claim_create_job(
             "origin": task.origin,
             # 认领这一刻的设置快照：截不截网页、要不要自动上传、传哪几个平台。
             # 视频管线排的任务自带一份管线快照（task.options：发哪个号、写稿要求……），盖在上面。
-            "options": createhub.options_for_task(runtime_settings.load(db, fresh=True), task),
+            "options": createhub.options_for_task(
+                runtime_settings.load(db, fresh=True), task, member=_owned_by_member(db, task)
+            ),
         }
     }
+
+
+def _owned_by_member(db: Session, task: CreateTask) -> bool:
+    """任务是不是成员排的。是的话成片不许走管理员的发布链路（createhub.options_for_task）。
+    排它的人后来被删了也照成员算：拿不准的时候宁可不发。"""
+    if task.owner_id is None:
+        return False
+    owner = db.get(User, task.owner_id)
+    return owner is None or owner.role != "admin"
 
 
 class CreateTaskIn(BaseModel):
@@ -1116,27 +1158,26 @@ def enqueue_create_task(payload: CreateTaskIn, db: Session = Depends(get_db)) ->
 
 
 @router.post("/createhub/tasks/{task_id}/retry", response_model=CreateTaskOut)
-def retry_create_task(task_id: int, db: Session = Depends(get_db)) -> CreateTaskOut:
-    task = db.get(CreateTask, task_id)
-    if not task:
-        raise HTTPException(404, "没有这个任务")
+def retry_create_task(task_id: int, request: Request, db: Session = Depends(get_db)) -> CreateTaskOut:
+    task = _task_for(db, request, task_id)
     if task.status is not CreateTaskStatus.failed:
         raise HTTPException(409, "只有失败的任务可以重试")
+    # 重试也是再花一次钱，照样占当天额度（今天排的任务重试不重复算：requested_at 已经在今天）。
+    if task.requested_at < authsvc.today_start_utc():
+        check_video_quota(db, request)
     task.status = CreateTaskStatus.pending
     task.error = None
     task.requested_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(task)
-    return _task_out(task)
+    return _task_out(task, member=not principal_of(request).is_admin)
 
 
 @router.delete("/createhub/tasks/{task_id}", status_code=204)
-def cancel_create_task(task_id: int, db: Session = Depends(get_db)) -> Response:
+def cancel_create_task(task_id: int, request: Request, db: Session = Depends(get_db)) -> Response:
     """Remove a queued task. Running/ready tasks are left alone: the runner may
     be mid-flight on the former, and the latter holds the produced video."""
-    task = db.get(CreateTask, task_id)
-    if not task:
-        raise HTTPException(404, "没有这个任务")
+    task = _task_for(db, request, task_id)
     if task.status is not CreateTaskStatus.pending:
         raise HTTPException(409, "只在排队中的任务可以移除")
     db.delete(task)
@@ -1177,7 +1218,7 @@ def submit_create_task_result(
 
 
 @router.get("/createhub/tasks/{task_id}/video")
-def stream_create_video(task_id: int, db: Session = Depends(get_db)) -> FileResponse:
+def stream_create_video(task_id: int, request: Request, db: Session = Depends(get_db)) -> FileResponse:
     """Stream the produced mp4 from the store.
 
     The runner writes videos on the host under $INFOHUB_STORE/createhub/<slug>/;
@@ -1185,9 +1226,7 @@ def stream_create_video(task_id: int, db: Session = Depends(get_db)) -> FileResp
     slug comes from the task row, never from the request, and is validated
     again here -- no client-controlled string gets near the filesystem.
     """
-    task = db.get(CreateTask, task_id)
-    if not task:
-        raise HTTPException(404, "没有这个任务")
+    task = _task_for(db, request, task_id)
     if task.status is not CreateTaskStatus.ready or not task.video_path:
         raise HTTPException(409, "成片还没生成好")
     slug = task.slug

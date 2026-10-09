@@ -32,6 +32,8 @@ from ..db import get_db
 from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
 from ..services import createhub, llm, runtime_settings
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
+from .auth import principal_of
+from .routes import check_video_quota
 
 router = APIRouter(prefix="/workbench")
 
@@ -285,11 +287,24 @@ class UploadIn(BaseModel):
     note: str = Field(default="", max_length=4000)
 
 
-def _pack_dir(upload_id: str) -> Path:
+def _pack_owner(d: Path) -> int | None:
+    """素材包是谁的：meta.json 里的 owner_id（多用户，2026-10-09）。没有 = 管理员的（老素材包）。"""
+    meta = _read_json(d / "meta.json") or {}
+    owner = meta.get("owner_id") if isinstance(meta, dict) else None
+    return owner if isinstance(owner, int) else None
+
+
+def _can_see(request: Request, d: Path) -> bool:
+    p = principal_of(request)
+    return p.is_admin or _pack_owner(d) == p.user_id
+
+
+def _pack_dir(upload_id: str, request: Request) -> Path:
     if not re.fullmatch(r"[a-z0-9-]{6,40}", upload_id or ""):
         raise HTTPException(400, "素材包 id 不合法")
     d = UPLOADS / upload_id
-    if not d.is_dir():
+    # 别人的素材包对成员来说就是不存在。
+    if not d.is_dir() or not _can_see(request, d):
         raise HTTPException(404, "没有这个素材包")
     return d
 
@@ -307,39 +322,51 @@ def _pack_out(d: Path, task: CreateTask | None) -> dict:
         "title": meta.get("title") or d.name,
         "note": meta.get("note") or "",
         "created_at": meta.get("created_at"),
+        "owner_id": meta.get("owner_id"),
         "files": files,
         "task": {"id": task.id, "status": task.status.value, "error": task.error} if task else None,
     }
 
 
 @router.get("/uploads")
-def list_uploads(db: Session = Depends(get_db)) -> list[dict]:
+def list_uploads(request: Request, db: Session = Depends(get_db)) -> list[dict]:
     if not UPLOADS.is_dir():
         return []
     tasks = {
         t.slug: t
         for t in db.execute(select(CreateTask).where(CreateTask.kind == CreateTaskKind.upload)).scalars()
     }
-    packs = [d for d in UPLOADS.iterdir() if d.is_dir() and not d.name.startswith(".")]
+    packs = [d for d in UPLOADS.iterdir() if d.is_dir() and not d.name.startswith(".") and _can_see(request, d)]
     packs.sort(key=lambda d: d.name, reverse=True)
     return [_pack_out(d, tasks.get(createhub.slug_for_upload(d.name))) for d in packs]
 
 
+# 一个成员最多同时留几个素材包：上传目录在服务器盘上，不设上限一个人就能把盘塞满。
+MEMBER_MAX_PACKS = 50
+
+
 @router.post("/uploads", status_code=201)
-def create_upload(body: UploadIn) -> dict:
+def create_upload(body: UploadIn, request: Request) -> dict:
     """先建一个空素材包，再一个个往里传文件（PUT .../files/<文件名>）。"""
+    p = principal_of(request)
+    if not p.is_admin and UPLOADS.is_dir():
+        mine = sum(1 for d in UPLOADS.iterdir() if d.is_dir() and _pack_owner(d) == p.user_id)
+        if mine >= MEMBER_MAX_PACKS:
+            raise HTTPException(409, f"素材包最多留 {MEMBER_MAX_PACKS} 个，先删掉一些旧的")
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     upload_id = f"{stamp}-{secrets.token_hex(2)}"
     d = UPLOADS / upload_id
     (d / "files").mkdir(parents=True, exist_ok=False)
     meta = {"title": body.title.strip(), "note": body.note.strip(), "created_at": _now().isoformat()}
+    if p.user_id is not None:
+        meta["owner_id"] = p.user_id
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
     return _pack_out(d, None)
 
 
 @router.patch("/uploads/{upload_id}")
-def update_upload(upload_id: str, body: UploadIn) -> dict:
-    d = _pack_dir(upload_id)
+def update_upload(upload_id: str, body: UploadIn, request: Request) -> dict:
+    d = _pack_dir(upload_id, request)
     meta = _read_json(d / "meta.json") or {}
     meta.update({"title": body.title.strip(), "note": body.note.strip()})
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -349,7 +376,7 @@ def update_upload(upload_id: str, body: UploadIn) -> dict:
 @router.put("/uploads/{upload_id}/files/{name}")
 async def put_upload_file(upload_id: str, name: str, request: Request) -> dict:
     """请求体就是文件本身（不走 multipart：镜像里没有 python-multipart，为它重建整层依赖不值）。"""
-    d = _pack_dir(upload_id)
+    d = _pack_dir(upload_id, request)
     name = _safe_name(name)
     if Path(name).suffix.lower() not in UPLOAD_EXTS:
         raise HTTPException(400, f"只收这些类型：{'、'.join(sorted(UPLOAD_EXTS))}")
@@ -372,23 +399,23 @@ async def put_upload_file(upload_id: str, name: str, request: Request) -> dict:
 
 
 @router.get("/uploads/{upload_id}/files/{name}")
-def get_upload_file(upload_id: str, name: str) -> FileResponse:
-    p = _pack_dir(upload_id) / "files" / _safe_name(name)
+def get_upload_file(upload_id: str, name: str, request: Request) -> FileResponse:
+    p = _pack_dir(upload_id, request) / "files" / _safe_name(name)
     if not p.is_file():
         raise HTTPException(404, "没有这个文件")
     return FileResponse(p)
 
 
 @router.delete("/uploads/{upload_id}/files/{name}", status_code=204)
-def delete_upload_file(upload_id: str, name: str) -> Response:
-    p = _pack_dir(upload_id) / "files" / _safe_name(name)
+def delete_upload_file(upload_id: str, name: str, request: Request) -> Response:
+    p = _pack_dir(upload_id, request) / "files" / _safe_name(name)
     p.unlink(missing_ok=True)
     return Response(status_code=204)
 
 
 @router.delete("/uploads/{upload_id}", status_code=204)
-def delete_upload(upload_id: str, db: Session = Depends(get_db)) -> Response:
-    d = _pack_dir(upload_id)
+def delete_upload(upload_id: str, request: Request, db: Session = Depends(get_db)) -> Response:
+    d = _pack_dir(upload_id, request)
     task = db.execute(
         select(CreateTask).where(CreateTask.slug == createhub.slug_for_upload(upload_id))
     ).scalar_one_or_none()
@@ -399,12 +426,20 @@ def delete_upload(upload_id: str, db: Session = Depends(get_db)) -> Response:
 
 
 @router.post("/uploads/{upload_id}/video", status_code=201)
-def upload_to_video(upload_id: str, db: Session = Depends(get_db)) -> dict:
-    d = _pack_dir(upload_id)
+def upload_to_video(upload_id: str, request: Request, db: Session = Depends(get_db)) -> dict:
+    d = _pack_dir(upload_id, request)
     if not any((d / "files").iterdir()):
         raise HTTPException(409, "素材包是空的，先传文字或图片")
     meta = _read_json(d / "meta.json") or {}
-    task, created = createhub.enqueue_upload(db, upload_id, str(meta.get("title") or upload_id))
+    existing = db.execute(
+        select(CreateTask).where(CreateTask.slug == createhub.slug_for_upload(upload_id))
+    ).scalar_one_or_none()
+    # 新排一条、或者把失败的放回队列，都是再花一次钱：占成员当天的额度。
+    if existing is None or existing.status == CreateTaskStatus.failed:
+        check_video_quota(db, request)
+    task, created = createhub.enqueue_upload(
+        db, upload_id, str(meta.get("title") or upload_id), owner_id=_pack_owner(d)
+    )
     db.commit()
     return {"task_id": task.id, "status": task.status.value, "created": created}
 
