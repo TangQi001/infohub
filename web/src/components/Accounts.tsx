@@ -180,7 +180,7 @@ export default function AccountsPage({ member = false }: { member?: boolean }) {
     <div className="mx-auto w-full max-w-6xl space-y-5 px-5 py-4 text-xs">
       <div className="space-y-1 leading-relaxed">
         <p>
-          每个平台可以登录好几个号。视频在稿件台点「通过」时可以选发哪个号；自动发布按下面的方式挑。
+          每个平台可以登录好几个号。视频在稿件台点「通过」时可以选发哪个号{member ? '' : '；自动发布按下面的方式挑'}。
         </p>
         <p className="text-ink-soft">一条视频在一个平台上只发一个号。</p>
         {loadErr && <p className="text-accent">刷新失败：{loadErr}</p>}
@@ -284,7 +284,7 @@ export default function AccountsPage({ member = false }: { member?: boolean }) {
               >
                 <span className="text-2xl leading-none">＋</span>
                 <span>新增{p.label}账号</span>
-                {list.length === 0 && <span className="px-4 text-center text-[11px]">还没有号时，自动发布用服务器上的 main 登录文件</span>}
+                {list.length === 0 && <span className="px-4 text-center text-[11px]">还没有号：这个平台发不了，加一个号扫码登录</span>}
               </button>
             )}
             {adding && (
