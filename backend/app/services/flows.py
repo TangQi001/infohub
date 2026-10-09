@@ -594,6 +594,28 @@ def _src_starred(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
     return [_entry_item(ctx.db, e) for e in rows]
 
 
+def _src_folder(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
+    fo = cfg.get("folder") or {}
+    root, path = str(fo.get("root") or ""), _norm_path(str(fo.get("path") or ""))
+    d, problem = pipelines.folder_of(root, path)
+    if not root:
+        raise RuntimeError("还没选文件夹：在这个节点里选一个")
+    if d is None:
+        raise RuntimeError(problem or "文件夹不在了")
+    items = pipelines.items_in(d, path)
+    slugs = [createhub.slug_for_file(root, i["path"]) for i in items]
+    taken = set(
+        ctx.db.execute(select(CreateTask.slug).where(CreateTask.slug.in_(slugs))).scalars()
+    ) if slugs else set()
+    out = []
+    for i, slug in zip(items, slugs):
+        if slug in taken:
+            continue
+        out.append({"kind": "file", "key": slug, "slug": slug, "root": root, "path": i["path"],
+                    "title": i["title"], "source": "", "note": i["name"]})
+    return out
+
+
 SOURCES: dict[str, Callable[[_Ctx, dict, list[str]], list[dict]]] = {
     "source.report_daily": _src_report_daily,
     "source.report_items": _src_report_items,
