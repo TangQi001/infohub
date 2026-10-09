@@ -172,7 +172,8 @@ def run_node(db: Session, pipe, conf: dict, nid: str, cfg: dict, items: list[dic
         try:
             mat = material(db, item)
             if write == "as_is" and mat["markdown"]:
-                title, body, tags, ai = mat["title"], mat["markdown"], [], False
+                heading = re.search(r"^\s*#\s+(.+?)\s*$", mat["markdown"], re.M)  # 文稿自带的标题优先，没有才用文件名
+                title, body, tags, ai = (heading.group(1) if heading else mat["title"]), mat["markdown"], [], False
             else:
                 title, body, tags = ai_write(conf, mat, str(cfg.get("instruction") or ""))
                 ai = True
