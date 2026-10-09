@@ -120,6 +120,7 @@ async def collect_pass() -> int:
     total = 0
     for plat, items in due.items():
         log.info("search pass %s: %d keyword(s)", plat, len(items))
+        handled: set[int] = set()
         try:
             async with SearchSession(plat, states[plat], headless=headless) as s:
                 for i, (fid, kind, kw) in enumerate(items):
@@ -133,6 +134,7 @@ async def collect_pass() -> int:
                         outcome = exc
                     except Exception as exc:  # noqa: BLE001 - 页面超时之类，记成暂时不可用
                         outcome = TransientFetchError(f"{type(exc).__name__}: {str(exc)[:300]}")
+                    handled.add(fid)
                     if isinstance(outcome, Exception):
                         _feed_retry_at[fid] = time.time() + FEED_BACKOFF
                     with session_scope() as db:
@@ -146,10 +148,15 @@ async def collect_pass() -> int:
                         log.warning("search %s walled, pausing it for %dh: %s", plat, WALL_BACKOFF // 3600, outcome)
                         _walled_until[plat] = time.time() + WALL_BACKOFF
                         break
-        except TransientFetchError as exc:  # 进不去（没号、没登录）：这个平台所有到点的词都记一下
-            _walled_until[plat] = time.time() + WALL_BACKOFF
+        except Exception as exc:  # noqa: BLE001 - 进不去（没号、没登录、浏览器起不来）：这个平台所有到点的词都记一下
+            if not isinstance(exc, TransientFetchError):
+                log.exception("search %s: session failed", plat)
+                exc = TransientFetchError(f"浏览器没起来：{type(exc).__name__}: {str(exc)[:200]}")
+            _walled_until[plat] = time.time() + (WALL_BACKOFF if "登录" in str(exc) else FEED_BACKOFF)
             with session_scope() as db:
                 for fid, kind, _ in items:
+                    if fid in handled:
+                        continue  # 关浏览器时才出的错：已经搜完的词不改它们的记录
                     feed = db.get(Feed, fid)
                     if feed is not None:
                         run_collector(db, _Result(kind, exc), feed)

@@ -39,9 +39,19 @@ def ensure_display() -> str | None:
         return os.environ["DISPLAY"]
     if not shutil.which("Xvfb"):
         return None
+    # 容器重启时 /tmp 还在：上一次留下的锁文件会让 Xvfb 以为 :99 已经有人用了、起不来
+    # （2026-10-10 测试栈 docker restart 后浏览器全报「Missing X server」）。先清掉再起，起完确认它还活着。
+    for stale in ("/tmp/.X99-lock", "/tmp/.X11-unix/X99"):
+        try:
+            os.unlink(stale)
+        except OSError:
+            pass
     _xvfb = subprocess.Popen(["Xvfb", ":99", "-screen", "0", "1600x1000x24", "-nolisten", "tcp"],
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1.5)
+    if _xvfb.poll() is not None:
+        _xvfb = None
+        return None  # 起不来就只能无头
     os.environ["DISPLAY"] = ":99"
     return ":99"
 

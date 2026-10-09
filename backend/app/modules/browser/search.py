@@ -316,24 +316,49 @@ class SearchSession:
             try:
                 await page.goto(h.url, wait_until="domcontentloaded", timeout=45000)
                 await page.wait_for_timeout(2000)
-                note = await page.evaluate(
-                    """(id) => {
-                      const un = v => (v && (v._value || v.value || v._rawValue)) || v;
-                      try {
-                        const m = un(window.__INITIAL_STATE__.note.noteDetailMap);
-                        const n = un((m[id] || Object.values(m)[0]).note);
-                        if (n && (n.desc || n.time)) return {desc: n.desc || '', time: n.time || null};
-                      } catch (e) {}
-                      const d = document.querySelector('#detail-desc, .note-content .desc');
-                      return d ? {desc: d.innerText, time: null} : null;
-                    }""", h.id)
-                if note:
-                    h.desc = clean(redact(note.get("desc") or ""), 1500)
-                    h.at = _ts(note.get("time")) or h.at
+                # 详情是浮层，正文和日期都在页面上（2026-10 起不再有 __INITIAL_STATE__）。
+                await page.locator("#detail-desc").first.wait_for(timeout=10000)
+                desc = await page.locator("#detail-desc").first.inner_text()
+                date = await page.locator(".note-content .date").first.inner_text(timeout=3000)
+                h.desc = clean(redact(desc), 1500)
+                h.at = xhs_date(date) or h.at
             except Exception as exc:  # noqa: BLE001 - 这条只留标题
                 log.info("xhs detail %s failed: %s", h.id, exc)
             finally:
                 await page.close()
+
+
+_REL = re.compile(r"(\d+)\s*(分钟|小时|天)前")
+
+
+def xhs_date(text: str, now: datetime | None = None) -> datetime | None:
+    """小红书详情上的日期：2026-05-29 / 05-29 / 3天前 / 5小时前 / 昨天 12:30 / 今天 08:00 / 刚刚，后面可能跟地区。"""
+    from datetime import timedelta
+    from zoneinfo import ZoneInfo
+
+    tz = ZoneInfo("Asia/Shanghai")
+    now = (now or datetime.now(timezone.utc)).astimezone(tz)
+    s = (text or "").strip().splitlines()[0] if (text or "").strip() else ""
+    if s.startswith("刚刚"):
+        return now.astimezone(timezone.utc)
+    if (m := _REL.search(s)):
+        n, unit = int(m.group(1)), m.group(2)
+        delta = {"分钟": timedelta(minutes=n), "小时": timedelta(hours=n), "天": timedelta(days=n)}[unit]
+        return (now - delta).astimezone(timezone.utc)
+    for word, days in (("今天", 0), ("昨天", 1), ("前天", 2)):
+        if s.startswith(word):
+            hm = re.search(r"(\d{1,2}):(\d{2})", s)
+            d = (now - timedelta(days=days)).replace(hour=int(hm.group(1)) if hm else 12,
+                                                     minute=int(hm.group(2)) if hm else 0, second=0, microsecond=0)
+            return d.astimezone(timezone.utc)
+    if (m := re.match(r"(\d{4})-(\d{1,2})-(\d{1,2})", s)):
+        return datetime(int(m.group(1)), int(m.group(2)), int(m.group(3)), 12, tzinfo=tz).astimezone(timezone.utc)
+    if (m := re.match(r"(\d{1,2})-(\d{1,2})", s)):
+        d = datetime(now.year, int(m.group(1)), int(m.group(2)), 12, tzinfo=tz)
+        if d > now:
+            d = d.replace(year=now.year - 1)
+        return d.astimezone(timezone.utc)
+    return None
 
 
 def to_drafts(platform: str, keyword: str, hits: list[Hit], *, id_prefix: str) -> list[EntryDraft]:
