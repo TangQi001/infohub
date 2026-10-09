@@ -141,6 +141,9 @@ EDITABLE: tuple[Field, ...] = (
           "默认用有界面的浏览器（在容器里的虚拟屏上）上传，平台更认；内存紧时可以试试无头。"),
     Field("publish_bilibili_tid", "int", 231, "publish", "B 站投稿分区（tid）", (),
           "231 = 科技 · 计算机技术，230 = 软件应用，201 = 知识 · 科学科普。"),
+    Field("publish_bilibili_line", "choice", "bda2", "publish", "B 站上传线路",
+          ("", "bda2", "tx", "txa", "alia", "bldsa"),
+          "biliup 往哪条 CDN 线传。留空 = 让它自己测速挑；2026-10-10 它挑中的 bldsa 证书过期、直接失败，所以默认写死 bda2。"),
     # 稿件台「通过」时默认勾上哪些平台（键名沿用老上传线的，库里存的值不用迁）。
     Field("createhub_upload_douyin", "bool", True, "publish", "默认发抖音", (),
           "稿件台点「通过」时默认勾上的平台；每条稿件通过时还能再改。管线里的发布节点有自己的平台列表。"),

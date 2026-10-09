@@ -36,7 +36,7 @@ def _cookie_file(state: dict, path: Path) -> str:
     return "web"
 
 
-async def upload(state: dict, job: VideoJob, *, headless: bool = False, tid: int = 230) -> UploadResult:
+async def upload(state: dict, job: VideoJob, *, headless: bool = False, tid: int = 230, line: str = "bda2") -> UploadResult:
     steps = Steps()
     if not Path(BILIUP).exists():
         return UploadResult(False, f"browser 容器里没有 biliup（{BILIUP}）")
@@ -52,6 +52,10 @@ async def upload(state: dict, job: VideoJob, *, headless: bool = False, tid: int
         args = [BILIUP, "-u", str(cookie), "upload", "--submit", submit, "--tid", str(tid),
                 "--title", job.title[:80], "--desc", desc[:2000], "--tag", ",".join(t[:20] for t in job.tags[:10]) or "AI",
                 "--copyright", "1"]
+        # 上传线路写死一条：不写时 biliup 测速挑线，2026-10-10 挑中的 bldsa（upos-cs-upcdnbldsa）证书 7 月就过期了，
+        # 直接 TLS 失败。设置里能换（publish_bilibili_line），留空 = 让 biliup 自己挑。
+        if line:
+            args += ["--line", line]
         if job.private:
             args += ["--is-only-self", "1"]
         if job.cover:

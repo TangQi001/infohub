@@ -220,6 +220,7 @@ async def _publish(tid: int, aid: int, plat: str, key: str) -> str:
         state = sessions.load_state(acc)
         headless = bool(conf.get("publish_headless"))
         tid_bili = int(conf.get("publish_bilibili_tid") or 231)
+        line_bili = str(conf.get("publish_bilibili_line") or "")
     t0 = time.monotonic()
     if not video.is_file():
         result = UploadResult(False, f"成片文件不在：{video}")
@@ -230,7 +231,7 @@ async def _publish(tid: int, aid: int, plat: str, key: str) -> str:
         if mod is None:
             result = UploadResult(False, f"不支持的平台：{plat}")
         else:
-            kw = {"tid": tid_bili} if plat == "bilibili" else {}
+            kw = {"tid": tid_bili, "line": line_bili} if plat == "bilibili" else {}
             try:
                 result = await mod.upload(state, job, headless=headless, **kw)
             except Exception as exc:  # noqa: BLE001 - 上传器自己会兜，这里是最后一道
