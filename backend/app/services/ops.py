@@ -18,6 +18,7 @@ from ..models import OpsRequest
 
 BROWSER_ACTIONS = frozenset({
     "account_check", "account_login", "account_login_input", "account_login_cancel", "article_publish",
+    "publish_now",
 })
 STALE = timedelta(minutes=30)
 

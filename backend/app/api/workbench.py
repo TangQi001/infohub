@@ -62,6 +62,7 @@ OPS_ACTIONS = {
     "account_login": "扫码登录账号",
     "account_login_cancel": "取消扫码登录",
     "account_login_input": "操作登录画面",
+    "publish_now": "立即发布一条到一个平台",
 }
 def _now() -> datetime:
     return datetime.now(timezone.utc)

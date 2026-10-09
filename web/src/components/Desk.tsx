@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, type DeskItem, type DeskItemFull, type DeskList, type DeskView, type PublishResult } from '../lib/api'
+import { api, waitOps, type DeskItem, type DeskItemFull, type DeskList, type DeskView, type PublishResult } from '../lib/api'
 import { useAuth } from './Auth'
 
 /**
@@ -209,7 +209,26 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
             {it.publish_status === 'queued' && <span className="text-ink-soft"> · 排在发布队列里</span>}
           </p>
           {targets.map(([p]) => (
-            <PublishLine key={p} platform={PLATFORM[p] ?? p} r={it.publish_results[p]} />
+            <div key={p} className="flex flex-wrap items-center gap-2">
+              <PublishLine platform={PLATFORM[p] ?? p} r={it.publish_results[p]} />
+              {admin && it.review_status === 'approved' && it.publish_results[p]?.status !== 'ok' && it.publish_status !== 'publishing' && (
+                <button
+                  disabled={busy}
+                  className={btn}
+                  title="不等发布队列、不看时间窗：现在就发这一条（测试模式开着时按「仅自己可见」发）"
+                  onClick={() => {
+                    if (!window.confirm(`现在就把这一条发到${PLATFORM[p] ?? p}？发出去就收不回。`)) return
+                    void act(async () => {
+                      const r = await waitOps(await api.deskPublishNow(it.id, p), 40 * 60_000)
+                      if (r.status === 'failed') throw new Error(r.result || '没发出去')
+                      return api.deskItem(it.id)
+                    }, `${PLATFORM[p] ?? p}：发完了`)
+                  }}
+                >
+                  立即发
+                </button>
+              )}
+            </div>
           ))}
         </div>
       )}

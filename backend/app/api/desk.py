@@ -126,6 +126,27 @@ def unapprove(task_id: int, request: Request, db: Session = Depends(get_db)) -> 
     return get_item(task_id, request, db)
 
 
+class PublishNowIn(BaseModel):
+    platform: str = Field(min_length=2, max_length=20)
+
+
+@router.post("/{task_id}/publish-now", status_code=202)
+def publish_now(task_id: int, body: PublishNowIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """管理员：这一条现在就发到这个平台（不等队列、不看时间窗）。由 browser 容器去发，返回一条 ops 请求，网页轮询它。"""
+    if not principal_of(request).is_admin:
+        raise HTTPException(403, "只有管理员能立即发布")
+    t = _task(db, request, task_id)
+    if t.review_status != "approved":
+        raise HTTPException(409, "先通过，再发布")
+    if body.platform not in desk.loads(t.publish_targets, {}):
+        raise HTTPException(409, "发布目标里没有这个平台：先在「通过」里勾上它")
+    from .workbench import _ops_out, _queue_ops
+
+    r = _queue_ops(db, "publish_now", {"task_id": task_id, "platform": body.platform})
+    db.commit()
+    return _ops_out(r)
+
+
 @router.post("/{task_id}/republish")
 def republish(task_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
     t = _task(db, request, task_id)

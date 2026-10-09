@@ -663,6 +663,9 @@ export const api = {
   deskReject: (id: number) => request<DeskItemFull>(`/desk/${id}/reject`, { method: 'POST' }),
   deskUnapprove: (id: number) => request<DeskItemFull>(`/desk/${id}/unapprove`, { method: 'POST' }),
   deskRepublish: (id: number) => request<DeskItemFull>(`/desk/${id}/republish`, { method: 'POST' }),
+  /** 管理员：这一条现在就发到这个平台（不等队列）。返回 ops 请求，用 waitOps 等结果。 */
+  deskPublishNow: (id: number, platform: string) =>
+    request<OpsRequest>(`/desk/${id}/publish-now`, { method: 'POST', body: JSON.stringify({ platform }) }),
   deskRedo: (id: number, note: string) =>
     request<DeskItemFull>(`/desk/${id}/redo`, { method: 'POST', body: JSON.stringify({ note }) }),
   deskUpdate: (id: number, body: { title?: string; title_short?: string; desc?: string; tags?: string[] }) =>

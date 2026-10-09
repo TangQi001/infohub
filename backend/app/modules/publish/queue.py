@@ -177,6 +177,37 @@ async def run_pass() -> str | None:
         if got is None or isinstance(got, str):
             return got
         tid, aid, plat, key = got
+    return await _publish(tid, aid, plat, key)
+
+
+async def publish_now(task_id: int, platform: str) -> str:
+    """管理员点「立即发布」：这一条内容现在就发到这一个平台，不等队列、不看时间窗和间隔（人已经点头了）。
+
+    规则照旧的：只发已通过的、用内容主人的号、测试模式（仅自己可见）照样生效、结果照样记账。
+    """
+    with session_scope() as db:
+        task = db.get(CreateTask, task_id)
+        if task is None or task.status is not CreateTaskStatus.ready or task.review_status != "approved":
+            return f"#{task_id} 不是已通过的成片，不能发"
+        if task.publish_status == "publishing":
+            return f"#{task_id} 正在发，等它发完"
+        targets = _loads(task.publish_targets, {})
+        if platform not in targets:
+            return f"#{task_id} 的发布目标里没有 {platform}，先在稿件台通过时勾上"
+        if platform not in UPLOADERS:
+            return f"不支持的平台：{platform}"
+        conf = runtime_settings.load(db, fresh=True)
+        acc = resolve_account(db, conf, task, platform, str(targets[platform]))
+        if acc is None:
+            return f"#{task_id} 在 {platform} 上没有能用的账号"
+        aid, key = acc.id, acc.key
+    return await _publish(task_id, aid, platform, key)
+
+
+async def _publish(tid: int, aid: int, plat: str, key: str) -> str:
+    """发一个「内容 × 平台」，记结果。队列和「立即发布」共用。"""
+    with session_scope() as db:
+        conf = runtime_settings.load(db, fresh=True)
         task = db.get(CreateTask, tid)
         acc = db.get(SocialAccount, aid)
         task.publish_status = "publishing"

@@ -107,6 +107,25 @@ async def handle(op) -> tuple[bool, str] | None:
     """处理一条 ops 请求。返回 (ok, 结果) 就当场结束它；返回 None 表示交给后台协程，它自己结束。"""
     p = ops_queue.payload(op)
     action = op.action
+    if action == "publish_now":
+        tid, plat = int(p.get("task_id") or 0), str(p.get("platform") or "")
+
+        async def run_now() -> None:
+            from ..publish.queue import publish_now
+
+            try:
+                text, ok = await publish_now(tid, plat), True
+                ok = "✓" in text
+            except Exception as exc:  # noqa: BLE001
+                log.exception("publish_now %s %s failed", tid, plat)
+                text, ok = f"出错：{exc}", False
+            with session_scope() as db:
+                r = db.get(OpsRequest, op.id)
+                if r is not None:
+                    ops_queue.finish(db, r, ok, text)
+
+        _spawn(run_now())
+        return None
     if action == "article_publish":
         aid = int(p.get("id") or 0)
         if aid <= 0:
