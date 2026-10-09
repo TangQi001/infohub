@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
+from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest, User
 from ..services import createhub, llm, runtime_settings
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 from .auth import principal_of
@@ -561,6 +561,14 @@ def factory_set_status(stage: str, slug: str, body: StatusIn, db: Session = Depe
     allowed = FACTORY_TRANSITIONS.get((stage, current), set())
     if body.status not in allowed:
         raise HTTPException(409, f"{stage} 里状态是 {current or '空'} 的稿件不能改成 {body.status}")
+    if body.status == "approved":
+        # 成员排的片子（多用户，2026-10-09）也会出现在稿件台上，但「通过」= 交给分发器发到管理员的号上
+        # （watch.mjs 没写平台就发全部平台）。成员的成片只给他自己下载，这里挡死。目录名就是任务 slug。
+        task = db.execute(select(CreateTask).where(CreateTask.slug == slug)).scalar_one_or_none()
+        if task is not None and task.owner_id is not None:
+            owner = db.get(User, task.owner_id)
+            if owner is None or owner.role != "admin":
+                raise HTTPException(409, "这是成员排的片子，只给他自己下载，不能通过发布到你的账号")
     fm: dict[str, str] = {}
     if body.status == "approved" and body.platforms is not None:
         plats = [p for p in body.platforms if p in ("douyin", "xiaohongshu", "kuaishou", "bilibili")]
