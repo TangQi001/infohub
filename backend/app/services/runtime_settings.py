@@ -122,6 +122,12 @@ EDITABLE: tuple[Field, ...] = (
     Field("report_model", "str", "glm-5.3-flash", "report", "日报模型", (),
           "runner 调 `pi --model` 用。"),
     Field("report_retention_days", "int", 120, "report", "日报保留天数", (), "填 0 表示永久保留。"),
+    # M4 AI 代理层（2026-10-09，docs/modules.md）：日报改由 worker 容器里的 PydanticAI 代理写，
+    # 模型和 key 来自「AI 供应商」。pi 那条路（宿主机 report_runner + infohub-report.timer）只留作回退，
+    # 两条路不会抢同一天：选 agent 时 /reports/jobs/next 不再给 runner 发活。
+    Field("report_generator", "choice", "agent", "report", "日报由谁写", ("agent", "pi"),
+          "agent：InfoHub 自己写（用「日报写稿模型」，模型和 key 在「AI 供应商」里）。"
+          "pi：旧路，宿主机上的 pi 写。新路出问题时切回 pi 就行，不用改代码。"),
 
     # -- createhub ----------------------------------------------------------
     # 视频线的开关。每一个都是系统总览页上的一条「连线」：关掉就是把两个模块断开，
@@ -196,7 +202,8 @@ EDITABLE: tuple[Field, ...] = (
     Field("model_infohub_report", "choice", "nai-chat/deepseek-v4.1-flash", "models",
           "日报写稿模型", MODEL_CHOICES,
           "每天把前一天的信息源汇总成日报。改完下一份日报生效。"
-          "「日报」页里的 pi provider 和日报模型是旧设置，以这里为准。"),
+          "「日报」页里的 pi provider 和日报模型是旧设置，以这里为准。"
+          "写成「供应商名/模型名」，供应商名要在「AI 供应商」里有。"),
     Field("model_content_factory_daily", "choice", "nai-chat/deepseek-v4.1-flash", "models",
           "视频写稿 · 外行复述 · 每日图文模型", MODEL_CHOICES,
           "CreateHub 新闻片的写稿、写完之后的外行复述，以及内容工厂每天 07:00 的图文稿，"

@@ -7,6 +7,7 @@ import { FieldControl, Row, Section, Toggle } from './Settings'
 import FeedIcon from './FeedIcon'
 import XhsLogin from './XhsLogin'
 import BeatreelModels from './BeatreelModels'
+import AIProviders from './AIProviders'
 import { EnginePage } from './Workbench'
 import AccountsPage from './Accounts'
 import { HOME_CARDS } from './Home'
@@ -20,7 +21,7 @@ import { SIDEBAR_MODULES } from './Sidebar'
  * 所有服务端设置共用一份草稿，顶上一个保存按钮把改过的键一次存掉。
  */
 
-type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts'
+type Render = 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
 
 interface TabDef {
   id: string
@@ -104,11 +105,13 @@ const MODULES: ModuleDef[] = [
         hint: '服务器上的工作台助手每分钟比一次，和这里不一样就改 models.yaml、重新渲染 models.env；之后才开始的任务用新模型。配音是阿里云复刻音色，不在这里换。',
       },
       { id: 'beatreel', label: 'beatreel 引擎', render: 'beatreel' },
+      // M4（2026-10-09）：模型网关和 key 在 InfoHub 里管，不再靠服务器上 pi 的 models.json。
+      { id: 'aiproviders', label: 'AI 供应商', render: 'aiproviders' },
       {
         id: 'info',
         label: '日报与 AI',
-        keys: ['model_infohub_report', 'ai_model', 'pain_model'],
-        hint: '日报写稿走 pi（同样由工作台助手同步）；AI 摘要和痛点打分直接调「内容处理 → AI 通路」里那个接口。',
+        keys: ['model_infohub_report', 'report_generator', 'ai_model', 'pain_model'],
+        hint: '日报默认由 InfoHub 自己写（「日报由谁写」选 agent），模型的网关和 key 在「AI 供应商」里；选 pi 是退回旧路。AI 摘要和痛点打分暂时还走「内容处理 → AI 通路」那个接口。',
       },
     ],
   },
@@ -416,6 +419,8 @@ export default function SettingsCenter({
           )}
 
           {render === 'accounts' && <AccountsPage />}
+
+          {render === 'aiproviders' && <AIProviders />}
 
           {render === 'beatreel' && (
             <div className="mx-auto w-full max-w-2xl px-5 py-4 pb-10">

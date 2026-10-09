@@ -264,3 +264,56 @@ def entry_count_for(db: Session, day: date, tz: ZoneInfo) -> int:
         )
         or 0
     )
+
+
+# ----------------------------------------------------------------------- result
+def apply_result(
+    db: Session, report: DailyReport, *, payload: object | None, model: str | None, error: str | None
+) -> bool:
+    """把一次生成的结果落到这一天上，返回「这次有没有新排一条日报视频」。
+
+    宿主机 runner 回传（POST /reports/{day}/result）和 worker 里的代理（M4）走的是同一个函数：
+    校验、存、然后触发下游（日报片、自动挑选、「日报生成完」触发的视频管线）。不提交，调用方提交。
+    """
+    # 下游三样都在 services 层，放函数里导入：createhub / flows 自己也要读日报，顶层导入会绕成环。
+    from . import createhub, flows, runtime_settings
+
+    day = report.report_date
+    if error or payload is None:
+        report.status = ReportStatus.failed
+        report.error = (error or "没有返回内容")[:4000]
+        return False
+    try:
+        clean = validate_payload(payload, day)
+    except (ValueError, TypeError, json.JSONDecodeError) as exc:
+        # 内容不合法是生成那一方的失败，不是服务端错误：记在这一天上，界面能看到原因，下次重试。
+        report.status = ReportStatus.failed
+        report.error = f"日报内容不合法：{exc}"[:4000]
+        return False
+
+    report.payload = json.dumps(clean, ensure_ascii=False)
+    report.status = ReportStatus.ready
+    report.model = (model or "")[:120] or None
+    report.error = None
+    report.generated_at = datetime.now(timezone.utc)
+
+    # 日报定稿就是 CreateHub 日报片的触发点（幂等：重新生成沿用同一条任务，失败的原地重排）。
+    # 两个自动动作各挂一个设置（系统总览页上的两条连线），都能单独断开。
+    # 日报片先排：认领按 id 先进先出，它要排在同一份日报挑出来的素材片前面。
+    conf = runtime_settings.load(db, fresh=True)
+    task_created = False
+    if conf.get("createhub_daily_auto", True):
+        _, task_created = createhub.enqueue_daily(db, day)
+    # 自动挑选属于「素材视频」那条线：线的总开关关着就不挑（「现在挑一次」是人点的，不看它）。
+    if conf.get("createhub_line_material", True) and conf.get("createhub_autoselect_enabled"):
+        createhub.autoselect_from_report(db, clean, conf)
+    # 视频管线（2026-10-05）：有「日报生成完」触发的管线各记一条 pending 运行，worker 一分钟内跑。
+    # 包一层保存点、吞掉异常：管线那边出什么错，都不能让日报本身落不下来。
+    try:
+        with db.begin_nested():
+            runs = flows.record_event(db, "report", {"report_date": day.isoformat()})
+        if runs:
+            logger.info("flow event report %s: %d pending run(s)", day, len(runs))
+    except Exception:  # noqa: BLE001
+        logger.exception("could not record flow event report %s", day)
+    return task_created

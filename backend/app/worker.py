@@ -197,6 +197,56 @@ def report_pass() -> None:
         logger.exception("report scheduling pass failed")
 
 
+def report_write_pass() -> None:
+    """M4（2026-10-09）：日报由这里的 PydanticAI 代理写，不再等宿主机上的 pi。
+
+    三段各用各的事务：认领（改成 running，立刻提交，别人看得到）→ 调模型（几分钟，不占数据库连接）
+    → 落结果。模型调用失败也照样落一个 failed，界面上能看到原因。设置 report_generator=pi 时什么都不做，
+    交回宿主机 runner（回退用）。
+    """
+    from .services.agents.registry import ModelUnavailable
+    from .services.agents.report import write_report
+
+    for _ in range(2):  # 一轮最多补两天，和原来 runner 的 --max-jobs 一样
+        try:
+            with session_scope() as db:
+                conf = runtime_settings.load(db, fresh=True)
+                if not conf.get("report_enabled") or str(conf.get("report_generator") or "agent") != "agent":
+                    return
+                report = reports.claim_next(db)
+                if report is None:
+                    return
+                day = report.report_date
+                tz = reports.get_tz(str(conf.get("report_timezone") or ""))
+                report.entry_count = reports.entry_count_for(db, day, tz)
+                spec = str(conf.get("model_infohub_report") or "").strip()
+                count = report.entry_count
+            logger.info("writing daily report %s (%s entries) with %s", day, count, spec)
+
+            payload, error = None, None
+            if not count:
+                error = "这一天没有抓到任何内容，无法生成日报"
+            else:
+                try:
+                    with session_scope() as db:
+                        corpus = reports.build_corpus(db, day, tz)
+                        payload = write_report(db, day, corpus, spec)
+                except ModelUnavailable as exc:
+                    error = str(exc)
+
+            with session_scope() as db:
+                report = db.execute(select(DailyReport).where(DailyReport.report_date == day)).scalar_one()
+                reports.apply_result(db, report, payload=payload, model=spec, error=error)
+                status, why = report.status.value, report.error
+            if status == "ready":
+                logger.info("daily report %s ready", day)
+            else:
+                logger.error("daily report %s failed: %s", day, why)
+        except Exception:
+            logger.exception("report writing pass failed")
+            return
+
+
 def tutorial_pass() -> None:
     """到日报的钟点之后，把今天的教程片补够（CreateHub 设置里的「每天出几条教程片」）。
 
@@ -377,6 +427,11 @@ def main() -> None:
     flows_startup()
     scheduler = BackgroundScheduler(timezone="UTC")
 
+    # 日报代理（M4）：排了队的日报两分钟内开写。一份要几分钟，max_instances=1 不会叠着跑。
+    scheduler.add_job(
+        report_write_pass, "interval", minutes=2, id="report_write", max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=45),
+    )
     scheduler.add_job(
         collect_kind, "interval", minutes=settings.rss_interval_minutes,
         args=[FeedKind.rss], id="rss", max_instances=1, coalesce=True,

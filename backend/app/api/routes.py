@@ -792,6 +792,9 @@ def claim_report_job(db: Session = Depends(get_db)) -> dict[str, object]:
     conf = runtime_settings.load(db)
     if not conf.get("report_enabled"):
         return {"job": None}
+    # 日报改由 worker 里的代理写（M4）时，宿主机 runner 一条也拿不到——两边不会抢同一天。
+    if str(conf.get("report_generator") or "agent") != "pi":
+        return {"job": None}
 
     report = reports.claim_next(db)
     if report is None:
@@ -902,50 +905,15 @@ class ReportResult(BaseModel):
 @router.post("/reports/{day}/result", response_model=ReportOut)
 def submit_report(day: date, body: ReportResult, db: Session = Depends(get_db)) -> ReportOut:
     report = _report_or_404(db, day)
-
-    if body.error or body.payload is None:
-        report.status = ReportStatus.failed
-        report.error = (body.error or "runner 没有返回内容")[:4000]
-        db.commit()
-        db.refresh(report)
-        return _report_out(report, full=False)
-
-    try:
-        payload = reports.validate_payload(body.payload, day)
-    except (ValueError, TypeError, json.JSONDecodeError) as exc:
-        # A malformed payload is the runner's failure, not a 500 here: record
-        # it against the day so the UI can show why, and let the next run retry.
-        report.status = ReportStatus.failed
-        report.error = f"日报内容不合法：{exc}"[:4000]
-        db.commit()
-        db.refresh(report)
-        return _report_out(report, full=False)
-
-    report.payload = json.dumps(payload, ensure_ascii=False)
-    report.status = ReportStatus.ready
-    report.model = (body.model or "")[:120] or None
-    report.error = None
-    report.generated_at = datetime.now(timezone.utc)
-    db.commit()
-
-    # The report is final content now, which is exactly CreateHub's daily-mode
-    # trigger: a ready day queues its own video (idempotent -- re-generating a
-    # day reuses the same task, and a failed one is re-queued in place).
-    #
-    # 两个自动动作各挂一个设置（系统总览页上的两条连线），都能单独断开。
-    # 日报片先排：认领按 id 先进先出，它要排在同一份日报挑出来的素材片前面。
-    conf = runtime_settings.load(db, fresh=True)
-    task_created = False
-    if conf.get("createhub_daily_auto", True):
-        _, task_created = createhub.enqueue_daily(db, day)
-    # 自动挑选属于「素材视频」那条线：线的总开关关着就不挑（「现在挑一次」是人点的，不看它）。
-    if conf.get("createhub_line_material", True) and conf.get("createhub_autoselect_enabled"):
-        createhub.autoselect_from_report(db, payload, conf)
-    # 视频管线（2026-10-05）：有「日报生成完」触发的管线各记一条 pending 运行，worker 一分钟内跑。
-    # 上面两个旧开关在迁移（services/flows_migrate.py）时已经关掉，日报片和挑选题都改由管线排。
-    _record_flow_event(db, "report", {"report_date": day.isoformat()})
+    # 校验、存、触发下游，和 worker 里的日报代理同一个函数（services/reports.apply_result）。
+    task_created = reports.apply_result(
+        db, report, payload=body.payload, model=body.model,
+        error=body.error if (body.error or body.payload is not None) else "runner 没有返回内容",
+    )
     db.commit()
     db.refresh(report)
+    if report.status is not ReportStatus.ready:
+        return _report_out(report, full=False)
     out = _report_out(report, full=True)
     out.create_task_created = task_created
     return out

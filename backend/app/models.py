@@ -679,3 +679,48 @@ class UserSession(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AIProvider(Base):
+    """一家模型供应商（M4 AI 代理层，2026-10-09，docs/modules.md）。
+
+    管理员在后台填，所有用户共用（出片和 AI 花的是管理员的 key，成员按额度用）。
+    模型写成 `<name>/<model>`：设置里的 model_* 键、管线节点里的模型字段都是这个格式。
+    api_style 对应 OpenAI 的两种接口：chat（/chat/completions）和 responses（/responses）。
+    从 pi 的 ~/.pi/agent/models.json 导入的时候照抄它的 api 字段（ops/import_pi_models.py）。
+    """
+
+    __tablename__ = "ai_providers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+    base_url: Mapped[str] = mapped_column(String(500))
+    api_key: Mapped[str] = mapped_column(Text, default="")
+    # chat | responses
+    api_style: Mapped[str] = mapped_column(String(20), default="chat")
+    # JSON 数组：这家能用的模型名（只做下拉选项和校验提示，不限制填别的）。
+    models: Mapped[str] = mapped_column(Text, default="[]")
+    enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    # 走不走 INFOHUB_HTTP_PROXY。国内直连的网关（deepseek 官方、硅基流动）走代理反而不通。
+    use_proxy: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AIUsage(Base):
+    """每一次模型调用的用量（M4）。按用户、按用途记账：成员额度、成本面板都从这里算。"""
+
+    __tablename__ = "ai_usage"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # 日报 report / 摘要 summary / 痛点 pain / 挑选 pick / 写文章 article ……
+    purpose: Mapped[str] = mapped_column(String(40), index=True)
+    model: Mapped[str] = mapped_column(String(160))
+    owner_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0)
+    requests: Mapped[int] = mapped_column(Integer, default=1)
+    ok: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True, server_default=text("true"))
+    seconds: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
