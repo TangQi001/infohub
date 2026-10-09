@@ -46,6 +46,7 @@ KINDS: dict[str, str] = {
     "article": "图文文章",
 }
 KEY_RE = re.compile(r"[a-z0-9_-]{1,32}")
+SEARCH_KEY = "radar"  # 和 modules/browser/platforms.SEARCH_KEY 一致
 
 
 def loads(text: str | None, default: Any) -> Any:
@@ -120,7 +121,8 @@ def route(
     out: dict[str, dict] = {}
     ask: dict[str, list[SocialAccount]] = {}
     for plat in platforms:
-        mine = [a for a in accounts if a.platform == plat]
+        # 搜索号（key=radar，需求雷达拿它去搜）从不拿来发布：搜得多了被风控，别连累发出去的内容。
+        mine = [a for a in accounts if a.platform == plat and a.key != SEARCH_KEY]
         cands = [a for a in mine if a.auto and (not loads(a.kinds, []) or kind in loads(a.kinds, []))]
         default = next((a for a in mine if a.is_default), None)
         if len(cands) == 1:

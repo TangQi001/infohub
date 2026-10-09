@@ -65,7 +65,7 @@ def _owner_accounts(db: Session, task: CreateTask) -> list[SocialAccount]:
 
 
 def resolve_account(db: Session, conf: dict, task: CreateTask, platform: str, key: str) -> SocialAccount | None:
-    mine = [a for a in _owner_accounts(db, task) if a.platform == platform]
+    mine = [a for a in _owner_accounts(db, task) if a.platform == platform and a.key != acc_svc.SEARCH_KEY]
     if key not in ("default", "ai"):
         return next((a for a in mine if a.key == key), None)
     meta = _loads(task.meta, {})

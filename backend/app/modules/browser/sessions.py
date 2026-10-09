@@ -59,3 +59,43 @@ def import_legacy_cookies(db: Session, root: Path) -> list[str]:
             done.append(f"{acc.platform}/{acc.key}")
     db.flush()
     return done
+
+
+def import_xhs_mcp(db: Session, path: Path) -> str | None:
+    """把 xiaohongshu-mcp 的登录（cookies.json，go-rod 的 cookie 格式）导成小红书的搜索号（key=radar）。
+
+    需求雷达原来就是拿这个号搜的；只在还没有 xiaohongshu/radar 这个号、或它还没有登录态时导一次。调用方提交。
+    """
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        log.warning("xhs-mcp cookies unreadable: %s", exc)
+        return None
+    items = raw.get("cookies") if isinstance(raw, dict) else raw
+    if not isinstance(items, list) or not items:
+        return None
+    acc = db.execute(select(SocialAccount).where(SocialAccount.platform == "xiaohongshu",
+                                                  SocialAccount.key == "radar")).scalar_one_or_none()
+    if acc is not None and acc.session_enc:
+        return None
+    if acc is None:
+        acc = SocialAccount(platform="xiaohongshu", key="radar", name="搜索号",
+                            note="需求雷达搜小红书用的号（从 xiaohongshu-mcp 搬过来）。不参与发布。", auto=False)
+        db.add(acc)
+    cookies = []
+    for c in items:
+        if not isinstance(c, dict) or not c.get("name"):
+            continue
+        ss = c.get("sameSite") or ""
+        cookies.append({
+            "name": c["name"], "value": c.get("value", ""), "domain": c.get("domain", ".xiaohongshu.com"),
+            "path": c.get("path") or "/",
+            "expires": -1 if c.get("session") or not c.get("expires") else float(c["expires"]),
+            "httpOnly": bool(c.get("httpOnly")), "secure": bool(c.get("secure")),
+            "sameSite": ss if ss in ("Strict", "Lax", "None") else "Lax",
+        })
+    save_state(acc, {"cookies": cookies, "origins": []})
+    db.flush()
+    return "xiaohongshu/radar"

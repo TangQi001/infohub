@@ -13,6 +13,7 @@ export type FeedKind =
   | 'push'
   | 'x_search'
   | 'xhs_search'
+  | 'social_search'
   | 'v2ex'
   | 'epwk'
 
@@ -132,9 +133,9 @@ export interface ClientConfig {
   report_enabled: boolean
   pain_enabled: boolean
   pain_min_score: number
-  mediacrawler_enabled: boolean
   x_search_enabled: boolean
-  xhs_search_enabled: boolean
+  /** 小红书 / 抖音 / B 站 / 快手：有没有能拿来搜的号（B 站总是 true）。 */
+  search_platforms: Record<string, boolean>
 }
 
 export interface Preset {
@@ -481,13 +482,6 @@ export const api = {
     request<Feed>('/feeds', { method: 'POST', body: JSON.stringify(body) }),
 
   presets: () => request<Preset[]>('/presets'),
-
-  xhsStatus: () => request<{ logged_in: boolean; username: string | null }>('/radar/xhs/status'),
-
-  xhsQrcode: () =>
-    request<{ logged_in: boolean; img: string | null; timeout: string | null }>('/radar/xhs/qrcode', {
-      method: 'POST',
-    }),
 
   applyPreset: (name: string) =>
     request<{ added: number; skipped: number }>(`/presets/${encodeURIComponent(name)}`, { method: 'POST' }),
@@ -970,6 +964,7 @@ export const KIND_LABEL: Record<FeedKind, string> = {
   push: '外部推送',
   x_search: 'X 搜索',
   xhs_search: '小红书搜索',
+  social_search: '国内平台搜索',
   v2ex: 'V2EX',
   epwk: '一品威客',
 }

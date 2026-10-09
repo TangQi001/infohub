@@ -91,10 +91,8 @@ class FeedKind(str, enum.Enum):
     hackernews = "hackernews"
     twitter = "twitter"
     reddit = "reddit"
-    # One kind for every platform MediaCrawler drives; the platform is the first
-    # segment of external_id ("xhs:search:AI 工具"). Giving each platform its own
-    # kind would mean a new enum member, a new collector registration and a new
-    # UI label for what is one integration behind one set of credentials.
+    # 老的 MediaCrawler 边车（2026-10-10 拿掉）。browser 容器第一次启动时把这类源改成 social_search；
+    # 枚举值留着，只为读得出没迁移的老行。
     mediacrawler = "mediacrawler"
     # 抖音网页热搜榜：匿名接口，直连不走代理（collectors/douyin_hot.py）。
     douyin_hot = "douyin_hot"
@@ -108,9 +106,11 @@ class FeedKind(str, enum.Enum):
     # external_id 就是搜索词（v2ex 是节点名、epwk 是任务大厅的分类路径），
     # 想换方向在侧栏加删源即可，不用改代码。
     x_search = "x_search"  # X 搜索，twscrape + 一个 X 账号的 auth_token
-    xhs_search = "xhs_search"  # 小红书搜索，经 xiaohongshu-mcp 边车
+    xhs_search = "xhs_search"  # 小红书搜索（browser 容器里用小红书的搜索号搜，modules/browser/collect.py）
     v2ex = "v2ex"  # V2EX 节点最新主题（公开 API）
     epwk = "epwk"  # 一品威客任务大厅（公开页面，只看第一页）
+    # 国内平台搜索：external_id 是「平台:搜索词」（douyin / bilibili / kuaishou / xiaohongshu），browser 容器里搜。
+    social_search = "social_search"
 
 
 class Feed(Base):

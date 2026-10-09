@@ -198,3 +198,60 @@ def get(pid: str) -> Platform | None:
     if _PLATFORMS is None:
         _PLATFORMS = _build()
     return _PLATFORMS.get(pid)
+
+
+# ------------------------------------------------------------------ 搜索号（2026-10-10）
+# 标识（key）叫 radar 的号是「搜索号」：需求雷达拿它去平台网页版搜（modules/browser/search.py），
+# 登录的是 www 站而不是创作者中心——抖音、快手的创作者登录态在 www 上搜不了。
+# 判断登录好没有、查登录都看 www 站本身：搜索页上还弹不弹「登录后即可搜索」。
+SEARCH_KEY = "radar"
+_SEARCH_SITES = {
+    # 平台: (登录从哪开始, 没登录时搜索页上会出现的字)
+    "douyin": ("https://www.douyin.com/search/AI?type=video", ("登录后即可搜索", "扫码登录")),
+    "kuaishou": ("https://www.kuaishou.com/search/video?searchKey=AI", ("立即登录",)),
+    "xiaohongshu": ("https://www.xiaohongshu.com/explore", ("手机号登录", "扫码登录", "登录后推荐更懂你的笔记")),
+}
+_SESSION_COOKIE = {"douyin": ("sessionid",), "kuaishou": ("kuaishou.server.webday7_st", "kuaishou.server.web_st", "userId")}
+
+
+async def _visible_any(page: Any, words: tuple[str, ...]) -> bool:
+    for w in words:
+        loc = page.get_by_text(w).first
+        try:
+            if await loc.count() and await loc.is_visible():
+                return True
+        except Exception:  # noqa: BLE001
+            continue
+    return False
+
+
+def _search_variant(base: Platform) -> Platform:
+    url, words = _SEARCH_SITES[base.id]
+
+    async def done(page: Any) -> bool:
+        names = {c.get("name") for c in await page.context.cookies()}
+        if base.id in _SESSION_COOKIE and not names & set(_SESSION_COOKIE[base.id]):
+            return False
+        return not await _visible_any(page, words)
+
+    async def check(state: dict | None) -> tuple[bool | None, str]:
+        if not state:
+            return False, "还没有登录态"
+        async with runtime.browser(headless=True) as b:
+            ctx = await runtime.new_context(b, state)
+            page = await ctx.new_page()
+            await page.goto(url, wait_until="commit", timeout=60000)
+            await page.wait_for_timeout(8000)
+            if await _visible_any(page, words):
+                return False, f"登录失效：{base.label}网页版要求登录"
+            return True, f"登录有效（{base.label}网页版能搜）"
+
+    return Platform(base.id, base.label, base.media, url, base.aim, done, check)
+
+
+def for_account(pid: str, key: str) -> Platform | None:
+    """这个号用哪套登录 / 检查：搜索号（radar）走 www 站，其余走创作者中心。"""
+    base = get(pid)
+    if base is not None and key == SEARCH_KEY and pid in _SEARCH_SITES:
+        return _search_variant(base)
+    return base

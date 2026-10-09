@@ -160,7 +160,7 @@ def list_feeds(db: Session = Depends(get_db)) -> list[FeedOut]:
 # Community sources exist to be mined, so they arrive with scanning already on;
 # an RSS feed of release notes does not.
 _PAIN_BY_DEFAULT = {
-    FeedKind.reddit, FeedKind.mediacrawler, FeedKind.push,
+    FeedKind.reddit, FeedKind.push, FeedKind.social_search,
     FeedKind.x_search, FeedKind.xhs_search, FeedKind.v2ex, FeedKind.epwk,
 }
 
@@ -1122,52 +1122,20 @@ def client_config(db: Session = Depends(get_db)) -> dict[str, object]:
         "report_enabled": bool(conf.get("report_enabled")),
         "pain_enabled": bool(conf.get("pain_enabled") and pain_ok),
         "pain_min_score": int(conf.get("pain_min_score") or 0),
-        "mediacrawler_enabled": bool(str(conf.get("mediacrawler_url") or "").strip()),
-        # 需求雷达里要先配置才会抓的两类，侧栏加源时据此提示
+        # 需求雷达里要先配置才会抓的，侧栏加源时据此提示
         "x_search_enabled": bool(str(conf.get("x_search_auth_token") or "").strip()),
-        "xhs_search_enabled": bool(str(conf.get("xhs_mcp_url") or "").strip()),
+        # 小红书 / 国内平台搜索在 browser 容器里搜，要那个平台有一个登录好的号（搜索号 radar 优先）
+        "search_platforms": _search_platforms(db),
     }
 
 
-# ------------------------------------------------------------------ 小红书登录
-# The sidecar holds the login; these two routes only relay its status and QR
-# code so the scan can happen from the settings page instead of a terminal.
-def _xhs_sidecar(db: Session, method: str, path: str) -> dict:
-    conf = runtime_settings.load(db)
-    base = str(conf.get("xhs_mcp_url") or "").strip().rstrip("/")
-    if not base:
-        raise HTTPException(409, "还没填 xiaohongshu-mcp 地址（设置 → 需求雷达）")
-    headers = {}
-    token = str(conf.get("xhs_mcp_token") or "").strip()
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    try:
-        # Getting a QR code opens a browser page on the sidecar: tens of seconds.
-        with http_client(timeout=150, url=base) as client:
-            resp = client.request(method, base + path, headers=headers)
-    except httpx.HTTPError as exc:
-        raise HTTPException(502, f"连不上 xiaohongshu-mcp（{base}）：{exc}")
-    if resp.status_code == 401:
-        raise HTTPException(502, "xiaohongshu-mcp 口令不对（设置 → 需求雷达）")
-    if resp.status_code >= 400:
-        raise HTTPException(502, f"xiaohongshu-mcp 返回 {resp.status_code}：{resp.text[:200]}")
-    return resp.json().get("data") or {}
+def _search_platforms(db: Session) -> dict[str, bool]:
+    """每个平台有没有能拿来搜的号（有登录态、没被查出掉线）。B 站不登录也能搜。"""
+    from ..models import SocialAccount
 
-
-@router.get("/radar/xhs/status")
-def xhs_login_status(db: Session = Depends(get_db)) -> dict[str, object]:
-    data = _xhs_sidecar(db, "GET", "/api/v1/login/status")
-    return {"logged_in": bool(data.get("is_logged_in")), "username": data.get("username") or None}
-
-
-@router.post("/radar/xhs/qrcode")
-def xhs_login_qrcode(db: Session = Depends(get_db)) -> dict[str, object]:
-    data = _xhs_sidecar(db, "GET", "/api/v1/login/qrcode")
-    return {
-        "logged_in": bool(data.get("is_logged_in")),
-        "img": data.get("img") or None,
-        "timeout": data.get("timeout") or None,
-    }
+    ok = {a.platform for a in db.execute(select(SocialAccount)).scalars()
+          if a.session_enc and a.logged_in is not False}
+    return {p: (p in ok or p == "bilibili") for p in ("xiaohongshu", "douyin", "bilibili", "kuaishou")}
 
 
 # ------------------------------------------------------------------ presets

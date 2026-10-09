@@ -361,9 +361,8 @@ export default function Sidebar({
       {adding && (
         <AddFeed
           telegramEnabled={telegramEnabled}
-          mediacrawlerEnabled={config?.mediacrawler_enabled ?? false}
           xSearchEnabled={config?.x_search_enabled ?? false}
-          xhsSearchEnabled={config?.xhs_search_enabled ?? false}
+          searchPlatforms={config?.search_platforms ?? {}}
           folders={order.folders}
           onDone={() => {
             setAdding(false)
@@ -936,13 +935,13 @@ function FeedMenu({
 }
 
 function AddFeed({
-  onDone, telegramEnabled, mediacrawlerEnabled, xSearchEnabled, xhsSearchEnabled, folders,
+  onDone, telegramEnabled, xSearchEnabled, searchPlatforms, folders,
 }: {
   onDone: () => void
   telegramEnabled: boolean
-  mediacrawlerEnabled: boolean
   xSearchEnabled: boolean
-  xhsSearchEnabled: boolean
+  /** 哪些平台有能拿来搜的号（小红书 / 抖音 / 快手要登录，B 站不用）。 */
+  searchPlatforms: Record<string, boolean>
   folders: Folder[]
 }) {
   const [kind, setKind] = useState<FeedKind>('rss')
@@ -977,7 +976,8 @@ function AddFeed({
     hackernews: 'front_page 或 story:100（按分数过滤）',
     twitter: 'dotey（只填用户名，不含 @）',
     reddit: 'SaaS 或 Entrepreneur:top:week 或 search:关键词',
-    mediacrawler: 'xhs:search:AI 工具（平台:类型:参数）',
+    mediacrawler: '（已停用：MediaCrawler 换成了「国内平台搜索」）',
+    social_search: 'bilibili:AI 剪辑（平台:搜索词，平台填 douyin / bilibili / kuaishou / xiaohongshu）',
     douyin_hot: 'hot（留空即可）',
     xhs_hot_60s: 'hot（留空即可）',
     push: '随便起个 ID，例如 my-collector',
@@ -994,16 +994,18 @@ function AddFeed({
     x_search: xSearchEnabled
       ? '一个源 = 一个搜索词，默认一天搜一轮。引号里的短语会再核对一遍必须出现在正文里。'
       : '还没填 X 账号的 auth_token（设置中心 → 信息采集 → 需求雷达），填之前这类源不会抓取。',
-    xhs_search: xhsSearchEnabled
-      ? '一个源 = 一个搜索词，取最近一周最新一页；标题像在求助的会开详情取正文。'
-      : '还没填 xiaohongshu-mcp 地址（设置中心 → 信息采集 → 需求雷达），部署见 ops/xhs-mcp/README.md。',
+    xhs_search: searchPlatforms.xiaohongshu
+      ? '一个源 = 一个搜索词，按最新排取一页；标题像在求助的会开详情取正文。用小红书的搜索号（标识 radar）去搜。'
+      : '还没有登录好的小红书号：在「设置 → 发布 → 自媒体账号」加一个标识为 radar 的小红书号并扫码（专门拿来搜，不拿来发）。',
+    social_search:
+      '一个源 = 一个平台的一个搜索词，默认一天搜一轮。B 站不登录也能搜；抖音、快手、小红书要一个标识为 radar 的号在网页版登录（设置 → 发布 → 自媒体账号）。' +
+      (['douyin', 'kuaishou', 'xiaohongshu'].filter((p) => !searchPlatforms[p]).length
+        ? `现在还没号的：${['douyin', 'kuaishou', 'xiaohongshu'].filter((p) => !searchPlatforms[p]).map((p) => ({ douyin: '抖音', kuaishou: '快手', xiaohongshu: '小红书' })[p]).join('、')}。`
+        : ''),
     v2ex: '过滤可选 ask（只留求工具 / 有偿类）、gig（只留外包兼职）或不填（全收）。',
     epwk: '外包悬赏任务，只能匿名看第一页，一天一轮；只留软件 / AI / 工具类。',
     reddit:
       'Reddit 对这台机器限流很紧，一轮里每个版块之间会等一分多钟，版块越多一轮越久。',
-    mediacrawler: mediacrawlerEnabled
-      ? '平台可填 xhs / dy / ks / bili / wb / tieba / zhihu。'
-      : '还没配置 MediaCrawler 服务地址（设置中心 → 信息采集 → 抓取频率），配置前这类源不会抓取。',
     douyin_hot: '抖音网页热搜榜（匿名接口，直连）。每小时一次，返回空内容会记为失败。',
     xhs_hot_60s:
       '⚠ 第三方来源：经公开接口 60s.viki.moe 获取小红书热榜，随时可能失效；失败会计入错误数。不想依赖它就停用这个源。',
@@ -1039,7 +1041,6 @@ function AddFeed({
         <option value="github_trending">GitHub Trending</option>
         <option value="hackernews">Hacker News</option>
         <option value="reddit">Reddit</option>
-        <option value="mediacrawler">国内社区（小红书 / 抖音 / B站 …）</option>
         <option value="douyin_hot">抖音热榜</option>
         <option value="xhs_hot_60s">小红书热榜（第三方 60s 接口，可能失效）</option>
         <option value="twitter">X (Twitter)</option>
@@ -1049,6 +1050,7 @@ function AddFeed({
         <optgroup label="需求雷达（按关键词搜求助帖）">
           <option value="x_search">X 搜索</option>
           <option value="xhs_search">小红书搜索</option>
+          <option value="social_search">国内平台搜索（抖音 / B站 / 快手 / 小红书）</option>
           <option value="v2ex">V2EX 节点</option>
           <option value="epwk">一品威客任务大厅</option>
           <option value="push">外部推送</option>

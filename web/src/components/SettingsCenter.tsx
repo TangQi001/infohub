@@ -5,7 +5,6 @@ import { useContextMenu } from './ContextMenu'
 import { feedMenuItems } from '../lib/menus'
 import { FieldControl, Row, Section, Toggle } from './Settings'
 import FeedIcon from './FeedIcon'
-import XhsLogin from './XhsLogin'
 import BeatreelModels from './BeatreelModels'
 import AIProviders from './AIProviders'
 import { EnginePage } from './Workbench'
@@ -410,9 +409,11 @@ export default function SettingsCenter({
                       发布队列开着、测试模式关着：排进队列的片子会公开发出去，发出去就收不回。
                     </p>
                   )}
-                  {/* 小红书的登录态在边车里；填了边车地址并保存后，才能在这里扫码 */}
-                  {tab.group === 'radar' &&
-                    fields.some((f) => f.key === 'xhs_mcp_url' && String(f.value ?? '').trim()) && <XhsLogin />}
+                  {tab.group === 'radar' && (
+                    <p className="text-xs leading-relaxed text-ink-soft">
+                      小红书、抖音、快手搜索用的是「搜索号」：在「发布 → 自媒体账号」里给那个平台加一个标识为 radar 的号并扫码（登录的是网页版，专门拿来搜、不拿来发）。B 站不登录也能搜。
+                    </p>
+                  )}
                 </Section>
               )}
             </div>

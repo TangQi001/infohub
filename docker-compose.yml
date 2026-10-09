@@ -80,8 +80,10 @@ services:
     command: ["python", "-m", "app.worker"]
 
   # 浏览器会话模块 + 发布模块（2026-10-10，app/modules/browser、app/modules/publish）：
-  # 扫码登录、检查登录、按队列把稿件台通过的视频发到抖音/快手/小红书/B 站、把文章发到知乎/CSDN。
-  # 替代原来宿主机上的 social-auto-upload。只从 ops_requests 里领浏览器那几类请求（services/ops.py）。
+  # 扫码登录、检查登录、按队列把稿件台通过的视频发到抖音/快手/小红书/B 站、把文章发到知乎/CSDN，
+  # 以及需求雷达里要开浏览器搜的源（小红书 / 抖音 / B 站 / 快手搜索）。
+  # 替代原来的 social-auto-upload、xiaohongshu-mcp、MediaCrawler。只从 ops_requests 里领浏览器那几类请求（services/ops.py）。
+  # （X 的时间线和搜索在 worker 里直连 X 网页版接口，RSSHub 也不要了。）
   # 不要它就整段删掉：账号页的「扫码登录」会一直排队，别的模块不受影响。
   browser:
     build:
@@ -114,6 +116,8 @@ services:
       - ${PLAYWRIGHT_BROWSERS:-./store/extra/ms-playwright}:/ms-playwright-host:ro
       # 从 social-auto-upload 搬家：第一次启动把 <平台>_<key>.json 导进保险箱（已有登录态的号跳过）。
       - ${SAU_COOKIES:-./store/extra/sau-cookies}:/import/sau-cookies:ro
+      # 从 xiaohongshu-mcp 搬家：它的 cookies.json 导成小红书的搜索号（xiaohongshu/radar），只导一次。
+      - ${XHS_MCP_DIR:-./store/extra/xhs-mcp}:/import/xhs-mcp:ro
     command: ["python", "-m", "app.modules.browser.worker"]
 
   web:
@@ -127,88 +131,3 @@ services:
       - api
     ports:
       - "${INFOHUB_PORT:-8099}:80"
-
-  # ---------------------------------------------------------------------
-  # Optional: a self-hosted RSSHub, used as the X / Twitter bridge.
-  # Not started by default. Bring it up with:
-  #     docker compose --profile rsshub up -d
-  # then point Settings -> 抓取 -> X 桥接地址 at
-  #     http://rsshub:1200/twitter/user/{handle}
-  #
-  # X routes need a real account's credentials (see .env.example). RSSHub's own
-  # docs warn the account may get restricted, so use a throwaway one.
-  # ---------------------------------------------------------------------
-  rsshub:
-    image: diygod/rsshub:latest
-    profiles: ["rsshub"]
-    restart: unless-stopped
-    depends_on:
-      - rsshub-redis
-    environment:
-      NODE_ENV: production
-      CACHE_TYPE: redis
-      REDIS_URL: redis://rsshub-redis:6379/
-      # What actually gates the X routes in current RSSHub builds is one of
-      # TWITTER_AUTH_TOKEN / consumer key+secret / a third-party API. Username
-      # and password are no longer sufficient on their own -- the docs page
-      # still lists them, but the shipped code does not read them for this gate.
-      TWITTER_AUTH_TOKEN: ${TWITTER_AUTH_TOKEN:-}
-      TWITTER_USERNAME: ${TWITTER_USERNAME:-}
-      TWITTER_PASSWORD: ${TWITTER_PASSWORD:-}
-      TWITTER_AUTHENTICATION_SECRET: ${TWITTER_AUTHENTICATION_SECRET:-}
-      # RSSHub reaches x.com itself and x.com needs the egress proxy. RSSHub's
-      # fetch layer is Node's undici, which ignores the http_proxy env vars, so
-      # it must be told through RSSHub's own PROXY_URI setting instead.
-      PROXY_URI: ${INFOHUB_HTTP_PROXY:-}
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
-    ports:
-      # The app reaches RSSHub over the compose network, so this publish is only
-      # for you to browse its route list. Defaults to localhost; set RSSHUB_BIND
-      # to a LAN/VPN address to open it from another machine. Do not bind it to
-      # 0.0.0.0 on a public host -- anyone who can reach it can use your X
-      # session through it.
-      - "${RSSHUB_BIND:-127.0.0.1}:${RSSHUB_PORT:-1200}:1200"
-
-  rsshub-redis:
-    image: redis:8-alpine
-    profiles: ["rsshub"]
-    restart: unless-stopped
-    volumes:
-      - ${INFOHUB_STORE:-./store}/rsshub-redis:/data
-
-  # ---------------------------------------------------------------------
-  # Optional: MediaCrawler, the sidecar behind the `mediacrawler` feed kind
-  # (小红书 / 抖音 / 快手 / B站 / 微博 / 贴吧 / 知乎). Not started by default --
-  # it carries a browser and needs you to log in once per platform:
-  #     docker compose --profile mediacrawler up -d --build
-  # then point Settings -> 抓取 -> MediaCrawler 服务地址 at
-  #     http://mediacrawler:8080
-  # See ops/mediacrawler/README.md for the login, which only you can do.
-  # ---------------------------------------------------------------------
-  mediacrawler:
-    build:
-      context: ./ops/mediacrawler
-      args:
-        MC_REPO: ${MEDIACRAWLER_REPO:-https://github.com/NanmiCoder/MediaCrawler.git}
-        MC_REF: ${MEDIACRAWLER_REF:-main}
-        # Build-time only. Cloning and pip need the egress proxy; the crawl
-        # itself must NOT have one -- measured, the proxy cannot reach domestic
-        # sites at all (baidu / bilibili / xiaohongshu all fail through it and
-        # succeed direct), so a proxy in the runtime environment would break
-        # every platform this container exists to reach.
-        HTTP_PROXY: ${INFOHUB_HTTP_PROXY:-}
-        HTTPS_PROXY: ${INFOHUB_HTTP_PROXY:-}
-    profiles: ["mediacrawler"]
-    restart: unless-stopped
-    # Chromium's default 64MB of /dev/shm is not enough; it crashes tabs under
-    # memory pressure rather than reporting anything useful.
-    shm_size: "1gb"
-    volumes:
-      - ${INFOHUB_STORE:-./store}/mediacrawler/data:/srv/mediacrawler/data
-      - ${INFOHUB_STORE:-./store}/mediacrawler/browser_data:/srv/mediacrawler/browser_data
-    ports:
-      # Its own WebUI, which is where the one-time per-platform login happens.
-      # Localhost by default: anyone who reaches it can use your logged-in
-      # sessions. Set MEDIACRAWLER_BIND to a VPN address to open it to your LAN.
-      - "${MEDIACRAWLER_BIND:-127.0.0.1}:${MEDIACRAWLER_PORT:-8101}:8080"

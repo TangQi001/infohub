@@ -185,14 +185,6 @@ EDITABLE: tuple[Field, ...] = (
           "Reddit 抓取间隔（分钟）", (),
           "实测这台机器出网的 IP 大约每分钟只能问 Reddit 一次，所以一轮里"
           "每个版块之间会强制等待，版块多的时候一轮会拉长。"),
-    Field("mediacrawler_interval_minutes", "int", 20, "collection",
-          "国内平台抓取间隔（分钟）", (),
-          "一个源要两轮才出内容：这一轮发起任务，下一轮收结果。"
-          "边车同时只能跑一个任务，多个源会排队。"),
-    Field("mediacrawler_url", "str", "", "collection",
-          "MediaCrawler 服务地址", (),
-          "国内平台（小红书/抖音/B站/知乎等）的采集边车，例如 http://mediacrawler:8000。"
-          "留空则这些源不抓取。"),
     Field("douyin_hot_interval_minutes", "int", 60, "collection",
           "抖音热榜抓取间隔（分钟）", (),
           "匿名网页接口，直连不走代理。返回空内容会记为失败。"),
@@ -209,20 +201,20 @@ EDITABLE: tuple[Field, ...] = (
 
     # -- demand radar -------------------------------------------------------
     # 按关键词找「有人在求工具 / 愿意付钱」的帖子。搜索词本身是侧栏里的源（加删源就是改方向），
-    # 这里只放账号、边车地址和频率。这几类源默认开痛点扫描，打分见上面的「痛点雷达」。
+    # 这里只放账号和频率（小红书、抖音等的搜索号在「发布 → 自媒体账号」里，标识叫 radar）。
+    # 这几类源默认开痛点扫描，打分见上面的「痛点雷达」。
     Field("x_search_auth_token", "secret", "", "radar", "X 账号 auth_token", (),
           "X 搜索和 X 账号时间线都用这个号（2026-10-10 起不再经 RSSHub）。要一个登录的 X 账号：浏览器登录 x.com 后，在开发者工具 → Application → Cookies 里"
           "复制 auth_token 的值。务必用小号——自动搜索有被限制的风险。留空则 X 搜索源不抓取。"),
     Field("x_search_interval_minutes", "int", 1440, "radar", "X 搜索间隔（分钟）", (),
           "默认一天一轮。每个搜索词一轮请求一次；调太密容易被 X 限流。"),
     Field("x_search_per_query", "int", 20, "radar", "X 每个搜索词取几条"),
-    Field("xhs_mcp_url", "str", "", "radar", "xiaohongshu-mcp 地址", (),
-          "小红书搜索靠这个边车（ops/xhs-mcp/README.md），例如 http://host.docker.internal:18060。"
-          "留空则小红书搜索源不抓取。"),
-    Field("xhs_mcp_token", "secret", "", "radar", "xiaohongshu-mcp 口令", (),
-          "边车启动时 -token 设的值；边车只监听本机、没设口令就留空。"),
+    Field("social_search_interval_minutes", "int", 1440, "radar", "国内平台搜索间隔（分钟）", (),
+          "抖音 / B 站 / 快手 / 小红书的「平台:搜索词」源多久搜一轮。默认一天一轮：用的是登录的号，搜多了会被风控。"),
+    Field("social_search_per_query", "int", 20, "radar", "国内平台每个搜索词取几条"),
     Field("xhs_search_interval_minutes", "int", 1440, "radar", "小红书搜索间隔（分钟）", (),
-          "默认一天一轮。登录的那个号每搜一次、每开一条详情都会被平台记账，别调太密。"),
+          "默认一天一轮。用小红书的搜索号（标识 radar 的号，在「发布 → 自媒体账号」里扫码）去搜；"
+          "那个号每搜一次、每开一条详情都会被平台记账，别调太密。"),
     Field("xhs_search_details", "int", 3, "radar", "小红书每个词开几条详情", (),
           "搜索结果只有标题；标题像在求助的才开详情取正文。填 0 只要标题。"),
     Field("v2ex_interval_minutes", "int", 180, "radar", "V2EX 抓取间隔（分钟）"),

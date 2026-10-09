@@ -24,7 +24,7 @@ FEED_KINDS = {
     "collect.feeds": (FeedKind.rss, FeedKind.github_trending, FeedKind.hackernews, FeedKind.reddit, FeedKind.v2ex,
                       FeedKind.epwk, FeedKind.telegram, FeedKind.douyin_hot, FeedKind.xhs_hot_60s, FeedKind.push),
     "collect.x": (FeedKind.twitter, FeedKind.x_search),
-    "collect.social": (FeedKind.xhs_search, FeedKind.mediacrawler),
+    "collect.social": (FeedKind.xhs_search, FeedKind.social_search),
 }
 
 
@@ -61,8 +61,9 @@ def _status(db: Session, mid: str, conf: dict) -> tuple[str, str]:
     now = datetime.now(timezone.utc)
     if mid in FEED_KINDS:
         state, text = _feeds(db, FEED_KINDS[mid])
-        w_state, _ = _proc("worker")
-        return ("down", "worker 没在跑") if w_state == "down" and state != "off" else (state, text)
+        proc = "browser" if mid == "collect.social" else "worker"
+        p_state, _ = _proc(proc)
+        return ("down", f"{proc} 没在跑") if p_state == "down" and state != "off" else (state, text)
     if mid == "collect.uploads":
         return "ok", "随时可传"
     if mid == "process.ai":

@@ -15,6 +15,7 @@ export const KIND_EMOJI: Record<FeedKind, string> = {
   push: '📥',
   x_search: '🔎',
   xhs_search: '📕',
+  social_search: '🔎',
   v2ex: '💬',
   epwk: '💼',
 }

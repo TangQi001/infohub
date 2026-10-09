@@ -33,6 +33,9 @@ LEGACY_COOKIES = Path(os.environ.get("INFOHUB_LEGACY_COOKIES", "/import/sau-cook
 _logins: dict[int, LoginSession] = {}
 _checking: set[int] = set()  # 正在检查登录的号（同一个号不并发查）
 _publishing: asyncio.Task | None = None
+_collecting: asyncio.Task | None = None
+COLLECT_EVERY = int(os.environ.get("INFOHUB_COLLECT_EVERY", "300"))
+XHS_MCP_COOKIES = Path(os.environ.get("INFOHUB_XHS_MCP_COOKIES", "/import/xhs-mcp/cookies.json"))
 _background: set[asyncio.Task] = set()
 
 
@@ -55,7 +58,7 @@ def _account(p: dict) -> SocialAccount | None:
 
 
 async def _check(acc: SocialAccount) -> tuple[bool | None, str]:
-    plat = platforms.get(acc.platform)
+    plat = platforms.for_account(acc.platform, acc.key)
     if plat is None:
         return None, f"不支持的平台：{acc.platform}"
     try:
@@ -160,6 +163,15 @@ async def handle(op) -> tuple[bool, str] | None:
     return False, f"不认识的动作 {action}"
 
 
+async def collect_tick() -> None:
+    from .collect import collect_pass
+
+    try:
+        await collect_pass()
+    except Exception:  # noqa: BLE001 - 一轮搜坏了等下一轮
+        log.exception("search pass crashed")
+
+
 async def publish_tick() -> None:
     from ..publish.queue import run_pass
 
@@ -179,6 +191,12 @@ def startup() -> None:
         done = sessions.import_legacy_cookies(db, LEGACY_COOKIES)
         if done:
             log.info("imported legacy sau cookies into the vault: %s", ", ".join(done))
+        if (xhs := sessions.import_xhs_mcp(db, XHS_MCP_COOKIES)):
+            log.info("imported the xiaohongshu-mcp login as %s", xhs)
+        from .collect import migrate_mediacrawler
+
+        if (n := migrate_mediacrawler(db)):
+            log.info("moved %d mediacrawler feed(s) to social_search", n)
         n = 0
         for t in db.execute(select(CreateTask).where(CreateTask.publish_status == "publishing")).scalars():
             t.publish_status = "queued"
@@ -188,12 +206,14 @@ def startup() -> None:
 
 
 async def main() -> None:
-    global _publishing
+    global _publishing, _collecting
     startup()
     log.info("browser worker started (DISPLAY=%s, publish every %ss)", os.environ.get("DISPLAY"), PUBLISH_EVERY)
     last_publish = 0.0
     loop = asyncio.get_running_loop()
+    last_collect = loop.time() - COLLECT_EVERY + 90  # 启动 90 秒后第一轮，别和导入、发布挤在一起
     while True:
+        heartbeat.beat("browser", display=os.environ.get("DISPLAY") or "", logins=len(_logins))
         try:
             with session_scope() as db:
                 op = ops_queue.claim(db, only=ops_queue.BROWSER_ACTIONS)
@@ -218,10 +238,12 @@ async def main() -> None:
         except Exception:  # noqa: BLE001 - 数据库断一下不该把整个服务弄死
             log.exception("ops claim failed")
             await asyncio.sleep(5)
-        heartbeat.beat("browser", display=os.environ.get("DISPLAY") or "", logins=len(_logins))
         if (_publishing is None or _publishing.done()) and loop.time() - last_publish >= PUBLISH_EVERY:
             last_publish = loop.time()
             _publishing = _spawn(publish_tick())
+        if (_collecting is None or _collecting.done()) and loop.time() - last_collect >= COLLECT_EVERY:
+            last_collect = loop.time()
+            _collecting = _spawn(collect_tick())
         await asyncio.sleep(0.5 if _logins else 1.0)
 
 

@@ -12,5 +12,7 @@ social_accounts、create_tasks、article_posts），所以可以单独拆出去�
 - sessions.py  登录态的读写（加密）、从老 sau cookie 目录导入
 - platforms.py 每个平台：登录页、「登录好了没」、查登录
 - login.py     网页扫码登录（远程画面）
-- worker.py    主循环：领 ops 队列里归它的动作、跑发布队列（app/modules/publish）
+- search.py    国内平台搜索页的适配器（小红书 / 抖音 / B 站 / 快手）
+- collect.py   需求雷达里要开浏览器搜的源（xhs_search、social_search）
+- worker.py    主循环：领 ops 队列里归它的动作、跑发布队列（app/modules/publish）、跑搜索源
 """

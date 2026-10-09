@@ -115,7 +115,7 @@ class LoginSession:
 
     # ---------------------------------------------------------------- 主流程
     async def run(self) -> None:
-        plat = platforms.get(self.platform)
+        plat = platforms.for_account(self.platform, self.key)
         for ext in ("jpg", "png", "page.json"):
             (LOGINS / f"{self.name}.{ext}").unlink(missing_ok=True)
         if plat is None:
@@ -127,7 +127,7 @@ class LoginSession:
             async with runtime.browser(headless=True) as b:
                 ctx = await runtime.new_context(b)
                 page = await ctx.new_page()
-                await page.goto(plat.login_url, timeout=90000)
+                await page.goto(plat.login_url, wait_until="commit", timeout=90000)
                 started = time.monotonic()
                 deadline = started + IDLE_TIMEOUT
                 last_shot = last_aim = 0.0
@@ -183,7 +183,7 @@ class LoginSession:
 
     async def _finish(self, state: dict) -> None:
         set_state(self.name, state="checking", message="页面显示已经登录，正在检查…")
-        plat = platforms.get(self.platform)
+        plat = platforms.for_account(self.platform, self.key)
         good, detail = await plat.check(state)
         with session_scope() as db:
             acc = db.get(SocialAccount, self.account_id)

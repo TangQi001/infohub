@@ -23,7 +23,6 @@ from .collectors.epwk import EpwkCollector
 from .collectors.github_trending import GithubTrendingCollector
 from .collectors.douyin_hot import DouyinHotCollector
 from .collectors.hackernews import HackerNewsCollector
-from .collectors.mediacrawler import MediaCrawlerCollector
 from .collectors.reddit import RedditCollector
 from .collectors.rss import RssCollector
 from .collectors.telegram import collect_telegram
@@ -31,7 +30,6 @@ from .collectors.twitter import TwitterCollector
 from .collectors.v2ex import V2exCollector
 from .collectors.x_search import XSearchCollector
 from .collectors.xhs_hot_60s import XhsHot60sCollector
-from .collectors.xhs_search import XhsSearchCollector
 from .config import settings
 from .db import init_db, session_scope
 from .models import DailyReport, Entry, Feed, FeedKind
@@ -63,21 +61,14 @@ def _collector_for(kind: FeedKind, conf: dict) -> Collector:
             auth_token=str(conf.get("x_search_auth_token") or ""),
             data_dir=str(settings.data_dir),
         )
-    if kind is FeedKind.mediacrawler:
-        return MediaCrawlerCollector(str(conf.get("mediacrawler_url") or ""))
-    # 需求雷达里要账号或边车的几类：每轮按设置现建，改了设置下一轮就生效；
+    # 需求雷达里要账号的几类：每轮按设置现建，改了设置下一轮就生效（小红书 / 国内平台搜索在 browser 容器里，
+    # modules/browser/collect.py，这里不碰）；
     # 一轮里碰墙后后面的词不再请求，这个状态也只活一轮。
     if kind is FeedKind.x_search:
         return XSearchCollector(
             str(conf.get("x_search_auth_token") or ""),
             per_query=int(conf.get("x_search_per_query") or 20),
             data_dir=settings.data_dir,
-        )
-    if kind is FeedKind.xhs_search:
-        return XhsSearchCollector(
-            str(conf.get("xhs_mcp_url") or ""),
-            token=str(conf.get("xhs_mcp_token") or ""),
-            details_per_query=int(conf.get("xhs_search_details") or 0),
         )
     if kind is FeedKind.epwk:
         return EpwkCollector(details_per_category=int(conf.get("epwk_details") or 0))
@@ -378,12 +369,10 @@ INTERVAL_KEYS = {
     "telegram": "telegram_interval_minutes",
     "twitter": "twitter_interval_minutes",
     "reddit": "reddit_interval_minutes",
-    "mediacrawler": "mediacrawler_interval_minutes",
     "pain": "pain_interval_minutes",
     "douyin_hot": "douyin_hot_interval_minutes",
     "xhs_hot_60s": "xhs_hot_60s_interval_minutes",
     "x_search": "x_search_interval_minutes",
-    "xhs_search": "xhs_search_interval_minutes",
     "v2ex": "v2ex_interval_minutes",
     "epwk": "epwk_interval_minutes",
 }
@@ -394,7 +383,6 @@ RADAR_JOBS = (
     ("v2ex", FeedKind.v2ex, 40),
     ("epwk", FeedKind.epwk, 50),
     ("x_search", FeedKind.x_search, 70),
-    ("xhs_search", FeedKind.xhs_search, 100),
 )
 
 
@@ -455,11 +443,6 @@ def main() -> None:
         collect_kind, "interval", minutes=30,
         args=[FeedKind.reddit], id="reddit", max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=90),
-    )
-    scheduler.add_job(
-        collect_kind, "interval", minutes=60,
-        args=[FeedKind.mediacrawler], id="mediacrawler", max_instances=1, coalesce=True,
-        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=120),
     )
     scheduler.add_job(
         collect_kind, "interval", minutes=60,
