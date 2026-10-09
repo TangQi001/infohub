@@ -110,7 +110,9 @@ class Session:
         hdr = dict(headers or {})
         if json_body is not None:
             kw["data"] = json.dumps(json_body, ensure_ascii=False).encode("utf-8")
-            hdr.setdefault("Content-Type", "application/json")
+            # 头名大小写不敏感：调用方（比如 CSDN 的签名头）可能已经带了小写的 content-type，别再塞一个。
+            if not any(k.lower() == "content-type" for k in hdr):
+                hdr["Content-Type"] = "application/json"
         elif form is not None:
             kw["form"] = form
         elif multipart is not None:

@@ -47,7 +47,7 @@ def resolve_targets(db: Session, conf: dict, targets: list[dict], *, title: str,
         raise ArticleError("至少选一个要发的平台")
     acc.ensure_seeded(db)
     out: list[dict] = []
-    ask: list[str] = []
+    ask: dict[str, str] = {}  # 平台 → "default" | "ai"
     for t in targets:
         plat = str(t.get("platform") or "")
         if plat not in acc.ARTICLE_PLATFORMS:
@@ -56,14 +56,20 @@ def resolve_targets(db: Session, conf: dict, targets: list[dict], *, title: str,
             continue  # 一篇文章在一个平台只发一次
         key = str(t.get("account") or "default")
         if key in ("default", "ai"):
-            ask.append(plat)
+            ask[plat] = key
             continue
         row = db.execute(select(SocialAccount).where(SocialAccount.platform == plat, SocialAccount.key == key)).scalars().first()
         if row is None:
             raise ArticleError(f"{acc.ALL_PLATFORMS[plat]}没有叫 {key} 的账号")
         out.append({"platform": plat, "account": row.key, "name": row.name})
     if ask:
-        picked = acc.route(db, conf, title=title, summary=summary, kind="article", platforms=ask, mode=mode)
+        # 选了「AI 按定位挑」的平台按 ai 挑；「默认号」的按规则挑默认。不能都跟全局设置走——
+        # 节点里明确选了哪个就是哪个。
+        picked: dict[str, dict] = {}
+        for how in ("ai", "default"):
+            plats = [p for p, h in ask.items() if h == how]
+            if plats:
+                picked.update(acc.route(db, conf, title=title, summary=summary, kind="article", platforms=plats, mode=how))
         for plat in ask:
             p = picked[plat]
             if p["id"] is None:
