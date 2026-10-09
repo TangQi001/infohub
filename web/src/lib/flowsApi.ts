@@ -16,7 +16,7 @@ const BASE: string = import.meta.env?.VITE_API_BASE ?? '/api'
 
 export type FlowStream = 'run' | 'items' | 'videos'
 
-export type FieldKind = 'str' | 'text' | 'int' | 'bool' | 'choice' | 'time' | 'folder' | 'template' | 'platform_accounts'
+export type FieldKind = 'str' | 'text' | 'int' | 'bool' | 'choice' | 'time' | 'folder' | 'template' | 'platform_accounts' | 'article_accounts'
 
 /** 下拉选项：后端可能给字符串、{value,label}，或 [value, label]，前端统一成 {value,label}。 */
 export type RawChoice = string | { value: string; label?: string } | [string, string]
@@ -285,6 +285,7 @@ export function fieldDefault(f: NodeField): unknown {
     case 'folder':
       return { root: '', path: '' }
     case 'platform_accounts':
+    case 'article_accounts':
       return {}
     case 'choice':
       return choiceOptions(f)[0]?.value ?? ''
@@ -452,6 +453,14 @@ export function configSummary(
       const targets = (c.targets ?? {}) as Record<string, string>
       const keys = Object.keys(targets)
       return keys.length ? keys.map((k) => platforms[k] ?? k).join('·') : '还没选平台'
+    }
+    case 'publish.article': {
+      const targets = (c.targets ?? {}) as Record<string, string>
+      const keys = Object.keys(targets)
+      const where = keys.length ? keys.map((k) => platforms[k] ?? k).join('·') : '还没选平台'
+      const how = String(c.write ?? 'ai') === 'ai' ? 'AI 写' : '原样发'
+      const mode = c.mode === 'publish' ? '直接发布' : c.mode === 'draft' ? '存草稿' : '跟设置'
+      return ` →  · `
     }
   }
   // 不认识的类型：挑第一个有值的字段说一下。

@@ -75,6 +75,7 @@ def resolve_targets(db: Session, conf: dict, targets: list[dict], *, title: str,
 def create(
     db: Session, *, title: str, markdown: str, targets: list[dict], mode: str | None = None, tags=None,
     summary: str = "", cover: str = "", assets_dir: str = "", origin: str = "manual", slug: str = "",
+    ai_generated: bool = False,
 ) -> ArticlePost:
     title, markdown = title.strip(), markdown.strip()
     if not markdown:
@@ -93,7 +94,7 @@ def create(
     art = ArticlePost(
         title=title[:200], markdown=markdown, tags=json.dumps(tag_list, ensure_ascii=False), summary=summary.strip(),
         cover=cover, assets_dir=assets_dir, mode=mode, targets=json.dumps(resolved, ensure_ascii=False),
-        status="pending", origin=origin, slug=slug,
+        status="pending", origin=origin, slug=slug, ai_generated=ai_generated,
     )
     db.add(art)
     db.flush()
@@ -130,7 +131,7 @@ def out(a: ArticlePost, *, full: bool = False) -> dict:
     d = {
         "id": a.id, "title": a.title, "tags": loads(a.tags, []), "summary": a.summary, "mode": a.mode,
         "targets": loads(a.targets, []), "status": a.status, "results": loads(a.results, []), "detail": a.detail,
-        "origin": a.origin, "slug": a.slug, "chars": len(a.markdown or ""),
+        "origin": a.origin, "slug": a.slug, "ai_generated": bool(a.ai_generated), "chars": len(a.markdown or ""),
         "created_at": a.created_at.isoformat() if a.created_at else None,
         "finished_at": a.finished_at.isoformat() if a.finished_at else None,
     }

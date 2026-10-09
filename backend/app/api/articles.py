@@ -51,6 +51,7 @@ class ArticleIn(BaseModel):
     summary: str = Field(default="", max_length=2000)
     targets: list[TargetIn] = Field(min_length=1, max_length=10)
     mode: str | None = Field(default=None, pattern="^(draft|publish)$")
+    ai_generated: bool = False  # 文章有 AI 参与：知乎发布时带上「包含 AI 辅助创作」声明
 
 
 @router.post("", status_code=201)
@@ -59,7 +60,7 @@ def create_article(body: ArticleIn, db: Session = Depends(get_db)) -> dict:
     try:
         a = svc.create(
             db, title=body.title, markdown=body.markdown, tags=body.tags, summary=body.summary,
-            targets=[t.model_dump() for t in body.targets], mode=body.mode, origin="manual",
+            targets=[t.model_dump() for t in body.targets], mode=body.mode, origin="manual", ai_generated=body.ai_generated,
         )
     except svc.ArticleError as exc:
         raise HTTPException(400, str(exc)) from exc

@@ -10,6 +10,7 @@ import asyncio
 import base64
 import hashlib
 import hmac
+import json
 import re
 import time
 import uuid
@@ -182,6 +183,8 @@ async def publish(sess: Session, art: Article, mode: str) -> dict:
     if not topics:
         return {**base, "status": "draft", "url": edit_url, "ok": False,
                 "detail": f"知乎发布需要话题，按标签 {art.tags or '（没给标签）'} 没搜到能用的话题，已停在草稿"}
+    # 创作声明：有 AI 参与就勾「包含 AI 辅助创作」（取值参考 zhihu_obsidian 的 disclaimer.ts，没在真实账号上验证过）。
+    disclaimer = ("ai_creation", "open") if art.ai_generated else ("none", "closed")
     pub = await sess.call(
         "POST", "https://www.zhihu.com/api/v4/content/publish", headers=_headers(sess, ref),
         json_body={
@@ -190,14 +193,16 @@ async def publish(sess: Session, art: Article, mode: str) -> dict:
                 "publish": {"traceId": f"{int(time.time() * 1000)},{uuid.uuid4()}"},
                 "extra_info": {
                     "publisher": "pc",
-                    "pc_business_params": ('{"column":null,"commentPermission":"anyone","disclaimer_type":"none",'
-                                           '"disclaimer_status":"close","table_of_contents_enabled":false,'
-                                           '"commercial_report_info":{"commercial_types":[]},'
-                                           '"commercial_zhitask_bind_info":null,"canReward":false}'),
+                    "pc_business_params": json.dumps({
+                        "column": None, "commentPermission": "anyone", "disclaimer_type": disclaimer[0],
+                        "disclaimer_status": disclaimer[1], "table_of_contents_enabled": False,
+                        "commercial_report_info": {"commercial_types": []}, "commercial_zhitask_bind_info": None,
+                        "canReward": False,
+                    }, separators=(",", ":")),
                 },
                 "draft": {"disabled": 1, "id": draft_id, "isPublished": False},
                 "commentsPermission": {"comment_permission": "anyone"},
-                "creationStatement": {"disclaimer_type": "none", "disclaimer_status": "close"},
+                "creationStatement": {"disclaimer_type": disclaimer[0], "disclaimer_status": disclaimer[1]},
                 "contentsTables": {"table_of_contents_enabled": False},
                 "commercialReportInfo": {"isReport": 0},
                 "appreciate": {"can_reward": False, "tagline": ""},

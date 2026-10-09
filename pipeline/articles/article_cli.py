@@ -63,7 +63,7 @@ def build_article(job: dict) -> Article:
     return Article(
         title=title[:100], markdown=md.strip() + "\n", tags=[str(t)[:20] for t in tags][:5],
         summary=job.get("summary") or summarize(md), cover=job.get("cover") or "",
-        assets_dir=Path(assets) if assets else None, original=bool(job.get("original", True)),
+        assets_dir=Path(assets) if assets else None, original=bool(job.get("original", True)), ai_generated=bool(job.get("ai_generated")),
     )
 
 

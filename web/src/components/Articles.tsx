@@ -56,6 +56,7 @@ export default function ArticlesPage() {
   // 平台 → 选的账号（'default' | 'ai' | key）；不在里面 = 不发
   const [targets, setTargets] = useState<Record<string, string>>({})
   const [mode, setMode] = useState<'' | ArticleMode>('')
+  const [aiGen, setAiGen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [sent, setSent] = useState<string | null>(null)
 
@@ -96,6 +97,7 @@ export default function ArticlesPage() {
         tags: tags.split(/[,，、\s]+/).filter(Boolean),
         targets: chosen.map((p) => ({ platform: p, account: targets[p] })),
         mode: mode || undefined,
+        ai_generated: aiGen,
       })
       setSent(`已提交（#${row.id}，${MODE_LABEL[row.mode]}）：下面的记录里看进度`)
       await load()
@@ -213,6 +215,10 @@ export default function ArticlesPage() {
               <option value="publish">直接发布</option>
             </select>
           </label>
+          <label className="flex items-center gap-1.5 text-xs text-ink-soft" title="知乎发布时会勾上「包含 AI 辅助创作」的创作声明">
+            <input type="checkbox" checked={aiGen} onChange={(e) => setAiGen(e.target.checked)} />
+            有 AI 参与创作
+          </label>
           <button className={btnPrimary} disabled={!canSend} onClick={() => void send()}>
             {busy ? '提交中…' : effectiveMode === 'publish' ? '发布' : '存草稿'}
           </button>
@@ -230,7 +236,7 @@ export default function ArticlesPage() {
                 <span className={`rounded-full px-2 py-0.5 text-[11px] ${STATUS_TONE[a.status]}`}>{STATUS_LABEL[a.status]}</span>
                 <span className="font-medium">{a.title}</span>
                 <span className="text-[11px] text-ink-soft">
-                  #{a.id} · {MODE_LABEL[a.mode]} · {a.origin === 'manual' ? '手写' : `管线 ${a.origin.replace('pipe:', '')}`} · {a.chars} 字 · {when(a.created_at)}
+                  #{a.id} · {MODE_LABEL[a.mode]} · {a.origin === 'manual' ? '手写' : `管线 ${a.origin.replace('pipe:', '')}`} · 
                 </span>
                 <span className="flex-1" />
                 {(a.status === 'failed' || a.status === 'partial' || a.status === 'done') && (

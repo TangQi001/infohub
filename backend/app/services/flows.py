@@ -41,7 +41,8 @@ from ..models import (
     VideoPipeline,
 )
 from . import createhub, llm, pipelines, reports, runtime_settings
-from .accounts import KEY_RE, PLATFORMS
+from .accounts import ARTICLE_PLATFORMS, KEY_RE, PLATFORMS
+from . import article_flow
 from .file_roots import FILE_ROOTS
 
 logger = logging.getLogger(__name__)
@@ -218,6 +219,23 @@ NODE_TYPES: list[dict] = [
         "fields": [_f("targets", "platform_accounts", "平台和账号", {},
                       "不在里面的平台不发；值是账号 key、default（默认号）或 ai（AI 按定位挑）。")],
     },
+    {
+        "type": "publish.article", "category": "publish", "label": "图文发布", "icon": "📝",
+        "desc": "把素材写成文章（或原样），发到知乎、CSDN 这类图文平台。", "accepts": ["items"], "emits": None,
+        "fields": [
+            _f("targets", "article_accounts", "平台和账号", {},
+               "不在里面的平台不发；值是账号 key、default（默认号）或 ai（AI 按定位挑）。账号要先在「自媒体账号」里加好并扫码登录。"),
+            _f("write", "choice", "文章怎么来", "ai",
+               "ai：让 AI 按素材写一篇原创文章（结尾带来源、标注 AI 辅助创作）；as_is：素材本身就是成文的 Markdown（文件夹里的稿子、日报）原样发。",
+               ["ai", "as_is"]),
+            _f("instruction", "text", "写作要求", "", "例如：面向刚入门的读者，口吻平实，多举例。",
+               when={"field": "write", "in": ["ai"]}),
+            _f("mode", "choice", "发布方式", "follow",
+               "follow：跟设置里的「图文发布方式」走；draft：只存成平台草稿；publish：直接发布。",
+               ["follow", "draft", "publish"]),
+            _f("tags", "str", "标签", "", "逗号分隔，最多 5 个；AI 写的文章留空就用 AI 给的标签。知乎发布需要话题、CSDN 发布需要标签。"),
+        ],
+    },
 ]
 TYPES: dict[str, dict] = {t["type"]: t for t in NODE_TYPES}
 
@@ -311,6 +329,15 @@ def _check_config(nid: str, ntype: str, cfg: Any, errors: list[dict]) -> None:
                     err(f"不认识的平台：{plat}")
                 elif not isinstance(acc, str) or not (acc in ("default", "ai") or KEY_RE.fullmatch(acc)):
                     err(f"{PLATFORMS[plat]}的账号要是账号 key、default 或 ai")
+        elif kind == "article_accounts":
+            if not isinstance(v, dict):
+                err(f"「{label}」要是 {{平台: 账号}}")
+                continue
+            for plat, acc in v.items():
+                if plat not in ARTICLE_PLATFORMS:
+                    err(f"图文只能发到{'、'.join(ARTICLE_PLATFORMS.values())}，不认识：{plat}")
+                elif not isinstance(acc, str) or not (acc in ("default", "ai") or KEY_RE.fullmatch(acc)):
+                    err(f"{ARTICLE_PLATFORMS[plat]}的账号要是账号 key、default 或 ai")
     # source.folder 没选文件夹不拦着存：起手图、AI 起草的图都可能先空着，跑的时候这个节点报「还没选文件夹」、什么也不排。
 
 
@@ -399,6 +426,8 @@ def validate(graph: Any) -> list[dict]:
     for nid, n in by_id.items():
         if n["type"] == "generate.video" and nid not in from_triggers:
             errors.append({"node": nid, "message": "视频生成节点没有接到任何触发上，永远不会跑"})
+        if n["type"] == "publish.article" and nid not in from_triggers:
+            errors.append({"node": nid, "message": "图文发布节点没有接到任何触发上，永远不会跑"})
     gens = [nid for nid, n in by_id.items() if n["type"] == "generate.video"]
     below_gen = _reachable(down, gens)
     for nid, n in by_id.items():
@@ -959,6 +988,7 @@ def execute(
     outputs: dict[str, Any] = {}
     log: dict[str, dict] = {}
     task_ids: list[int] = []
+    article_ids: list[int] = []
     failed = False
     for nid in order:
         node = by_id[nid]
@@ -992,6 +1022,8 @@ def execute(
                     outputs[nid] = FILTERS[ntype](ctx, cfg, merged, msgs) if merged else []
                 elif cat == "generate":
                     outputs[nid] = _generate(ctx, graph, nid, merged, msgs, task_ids) if merged else []
+                elif ntype == "publish.article":
+                    outputs[nid] = article_flow.run_node(db, pipe, conf, nid, cfg, merged, msgs, article_ids) if merged else []
                 else:  # review / publish：选项已经在 generate 时写进任务快照，这里只数数。
                     outputs[nid] = merged
         except Exception as exc:  # noqa: BLE001 -- 一个节点坏了不拖垮整次运行
@@ -1004,6 +1036,8 @@ def execute(
 
     n = len(task_ids)
     summary = f"排了 {n} 条视频" if n else "没有排新视频"
+    if article_ids:
+        summary = (f"排了 {n} 条视频，" if n else "") + f"排了 {len(article_ids)} 篇图文"
     errors = [f"{by_id[k].get('label') or TYPES[by_id[k]['type']]['label']}：{v['error']}" for k, v in log.items() if v["error"]]
     if errors:
         summary += "；出错：" + "；".join(errors)[:300]
@@ -1249,6 +1283,12 @@ def _node_desc(n: dict) -> str:
             return "没选平台：出完不发"
         return "、".join(f"{PLATFORMS.get(p, p)}（{'AI 挑号' if a == 'ai' else '默认号' if a == 'default' else a}）"
                         for p, a in targets.items())
+    if ntype == "publish.article":
+        targets = cfg.get("targets") or {}
+        where = "、".join(f"{ARTICLE_PLATFORMS.get(p, p)}（{'AI 挑号' if a == 'ai' else '默认号' if a == 'default' else a}）" for p, a in targets.items()) or "没选平台：不发"
+        how = "AI 按素材写成文章" if cfg.get("write", "ai") == "ai" else "素材原样发"
+        mode = {"draft": "存草稿", "publish": "直接发布"}.get(cfg.get("mode"), "跟设置走")
+        return f"{how} → {where}；{mode}"
     if ntype == "generate.video":
         eng = {"follow": "跟设置走", "legacy": "老引擎", "beatreel": "beatreel"}.get(cfg.get("engine"), cfg.get("engine"))
         names = {"write_model": "写稿", "render_model": "成稿", "image_model": "讲解图",
@@ -1333,6 +1373,8 @@ def system_lanes(db: Session, existing_modules: set[str]) -> tuple[list[dict], l
                 edges.append({"from": mid, "to": "createhub-queue", "label": "排进队列"})
             if ntype == "publish.accounts" and "dispatcher" in existing_modules:
                 edges.append({"from": mid, "to": "dispatcher", "label": "交给分发器"})
+            if ntype == "publish.article" and "article-publisher" in existing_modules:
+                edges.append({"from": mid, "to": "article-publisher", "label": "交给图文发布"})
             link = SYSTEM_LINKS.get(ntype)
             if link and link[0] in existing_modules:
                 edges.append({"from": link[0], "to": mid, "label": link[1]})

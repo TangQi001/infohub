@@ -627,6 +627,8 @@ class ArticlePost(Base):
     # 宿主机上 Markdown 里相对路径的图片所在目录（管线来的文章用；手写的没有，只能用图片网址）。
     assets_dir: Mapped[str] = mapped_column(String(1000), default="")
     # draft | publish：创建那一刻按设置（article_publish_mode）或调用方指定的定下来。
+    # 内容是 AI 写的（或带 AI 辅助）：知乎发布时勾「包含 AI 辅助创作」的创作声明。
+    ai_generated: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=text("false"))
     mode: Mapped[str] = mapped_column(String(10), default="draft")
     targets: Mapped[str] = mapped_column(Text, default="[]")
     # pending -> running -> done | partial | failed

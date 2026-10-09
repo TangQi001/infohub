@@ -18,7 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import PipelineRun, SocialAccount, VideoPipeline
-from ..services import flows, llm, pipelines, runtime_settings
+from ..services import article_flow, flows, llm, pipelines, runtime_settings
 from ..services.accounts import PLATFORMS
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 
@@ -208,7 +208,7 @@ def run_one(pipe_id: int, db: Session = Depends(get_db)) -> dict:
     if errors:
         raise HTTPException(409, {"message": "图有问题，先改好再跑：" + errors[0]["message"], "errors": errors})
     run = flows.new_run(db, p, None, "manual", {})
-    if not flows.has_node(graph, "filter.ai_pick"):
+    if not (flows.has_node(graph, "filter.ai_pick") or article_flow.has_ai_write(graph)):
         flows.apply_run(db, run, p)
     db.commit()
     db.refresh(run)

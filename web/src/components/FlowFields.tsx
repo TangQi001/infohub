@@ -146,7 +146,9 @@ function Control({
     case 'template':
       return <TemplateField value={value} onChange={onChange} disabled={disabled} />
     case 'platform_accounts':
-      return <AccountsField value={value} onChange={onChange} disabled={disabled} />
+      return <AccountsField value={value} onChange={onChange} disabled={disabled} media="video" />
+    case 'article_accounts':
+      return <AccountsField value={value} onChange={onChange} disabled={disabled} media="article" />
     default:
       return (
         <input type="text" value={String(value ?? '')} disabled={disabled} onChange={(e) => onChange(e.target.value)} className={ctrl} />
@@ -298,7 +300,7 @@ function TemplateField({ value, onChange, disabled }: { value: unknown; onChange
 
 // ------------------------------------------------------------------ 发哪些平台、哪个号
 
-function AccountsField({ value, onChange, disabled }: { value: unknown; onChange: (v: unknown) => void; disabled?: boolean }) {
+function AccountsField({ value, onChange, disabled, media }: { value: unknown; onChange: (v: unknown) => void; disabled?: boolean; media: 'video' | 'article' }) {
   const acc = useAccounts()
   const targets = (value && typeof value === 'object' ? value : {}) as Record<string, string>
   const set = (platform: string, pick: string | null) => {
@@ -310,7 +312,8 @@ function AccountsField({ value, onChange, disabled }: { value: unknown; onChange
   if (acc.error) return <p className="text-accent">账号读不到：{acc.error}</p>
   if (!acc.data) return <p className="text-ink-soft">读账号…</p>
   const platforms = [
-    ...acc.data.platforms.filter((p) => p.media !== 'article'), // 视频管线只发视频平台；图文平台走「图文发布」
+    // 视频的「发布」节点只列视频平台，「图文发布」节点只列图文平台（账号表是同一张）。
+    ...acc.data.platforms.filter((p) => (p.media === 'article') === (media === 'article')),
     // 图里写着、但账号表里已经没有的平台也列出来，免得悄悄丢掉。
     ...Object.keys(targets)
       .filter((p) => !acc.data!.platforms.some((x) => x.id === p))

@@ -54,6 +54,7 @@ export interface ArticleRow {
   origin: string
   slug: string
   chars: number
+  ai_generated: boolean
   created_at: string | null
   finished_at: string | null
 }
@@ -74,6 +75,8 @@ export interface ArticleInput {
   targets: { platform: string; account?: string }[]
   /** 不传 = 按设置 */
   mode?: ArticleMode
+  /** 文章有 AI 参与：知乎发布时带上「包含 AI 辅助创作」声明 */
+  ai_generated?: boolean
 }
 
 export const articlesApi = {

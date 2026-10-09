@@ -49,6 +49,7 @@ class Article:
     cover: str = ""               # 本地路径或 URL，可空
     assets_dir: Path | None = None  # Markdown 里相对路径的图片从这里找
     original: bool = True         # 原创声明（知乎 / CSDN 都有）
+    ai_generated: bool = False    # 有 AI 参与：知乎发布时勾「包含 AI 辅助创作」
     warnings: list[str] = field(default_factory=list)
 
 

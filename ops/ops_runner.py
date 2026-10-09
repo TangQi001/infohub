@@ -618,6 +618,28 @@ def account_login_cancel(p: dict) -> tuple[bool, str]:
     return True, "已取消"
 
 
+def _assets_dir(ref: str) -> str:
+    """文章记的素材目录是「<根>:<相对路径>」（api 容器里的挂载点是另一套路径，只有根名通用），
+    这里换成宿主机上的真实目录。和 pipeline/paths.mjs 的 FILE_ROOTS 是同一张表。"""
+    if not ref:
+        return ""
+    root, _, rel = ref.partition(":")
+    roots = {
+        "uploads": STORE / "uploads",
+        "library": STORE / "library",
+        "factory": FACTORY,
+        "wb": Path.home() / "Backups/Transfer_home/WorkBuddy教程",
+        "tuoken": Path.home() / "tuoken/content",
+    }
+    base = roots.get(root)
+    if base is None:
+        raise ValueError(f"文章的素材目录根不认识：{root}")
+    target = (base / rel).resolve()
+    if base.resolve() != target and base.resolve() not in target.parents:
+        raise ValueError("文章的素材目录跑出了根目录")
+    return str(target)
+
+
 def article_publish(p: dict) -> tuple[bool, str]:
     """把 article_posts 里的一篇文章发到它选的各个平台（草稿或直接发布，建文章时定好的）。
 
@@ -629,10 +651,15 @@ def article_publish(p: dict) -> tuple[bool, str]:
         return False, "没有文章 id"
     art = api(f"/articles/{aid}")
     api(f"/articles/{aid}/result", method="POST", body={"running": True})
-    assets = art.get("assets_dir") or ""
+    try:
+        assets = _assets_dir(art.get("assets_dir") or "")
+    except ValueError as exc:
+        api(f"/articles/{aid}/result", method="POST", body={"results": [], "detail": str(exc)})
+        return False, str(exc)
     job = {
         "title": art["title"], "markdown": art["markdown"], "tags": art.get("tags") or [], "summary": art.get("summary") or "",
         "cover": art.get("cover") or "", "assets_dir": assets, "mode": art.get("mode") or "draft",
+        "ai_generated": bool(art.get("ai_generated")),
         "targets": [{"platform": t["platform"], "account": t["account"]} for t in art.get("targets") or []],
     }
     jobs = STATUS / "articles"

@@ -56,6 +56,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("video_pipelines", "last_fired", "TEXT"),
     ("create_tasks", "pipeline_id", "INTEGER"),
     ("create_tasks", "options", "TEXT"),
+    # 图文发布（2026-10-09）
+    ("article_posts", "ai_generated", "BOOLEAN NOT NULL DEFAULT FALSE"),
 )
 
 
