@@ -24,6 +24,7 @@ import Workbench from './components/Workbench'
 import ShortcutHelp from './components/ShortcutHelp'
 import Home from './components/Home'
 import SettingsCenter from './components/SettingsCenter'
+import StageOverview from './components/StageOverview'
 import FeedIcon from './components/FeedIcon'
 import { useContextMenu } from './components/ContextMenu'
 import { entryMenuItems } from './lib/menus'
@@ -40,9 +41,9 @@ export default function App() {
   const [folders, setFolders] = useState<Folder[]>([])
   const [config, setConfig] = useState<ClientConfig | null>(null)
   const { prefs, update: updatePref } = usePrefs()
-  // InfoHub 打开先落在首页；上次停在 CreateHub 的就回到素材视频。
+  // InfoHub 打开先落在首页；上次停在 CreateHub 的就回到 CreateHub 总览（素材 → 处理 → 制作 → 发布）。
   const [selection, setSelection] = useState<Selection>(() =>
-    prefs.mode === 'createhub' ? { type: 'videos' } : { type: 'home' },
+    prefs.mode === 'createhub' ? { type: 'stages' } : { type: 'home' },
   )
   const [entries, setEntries] = useState<Entry[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
@@ -81,7 +82,9 @@ export default function App() {
   const isPipeline = selection.type === 'pipeline' || (selection.type === 'workbench' && selection.page === 'pipelines')
   const isWorkbench = selection.type === 'workbench'
   const isVideos = selection.type === 'videos'
+  const isStages = selection.type === 'stages'
   const isCreate =
+    isStages ||
     isVideos ||
     isCreateSettings ||
     isPipeline ||
@@ -280,7 +283,7 @@ export default function App() {
     const next = prefs.mode === 'infohub' ? 'createhub' : 'infohub'
     updatePref('mode', next)
     // Land on something meaningful instead of whatever the other mode had open.
-    setSelection(next === 'createhub' ? { type: 'videos' } : { type: 'home' })
+    setSelection(next === 'createhub' ? { type: 'stages' } : { type: 'home' })
     setActiveId(null)
     setPinned(null)
   }, [prefs.mode, updatePref])
@@ -541,7 +544,7 @@ export default function App() {
   /** 从首页去 CreateHub：模式一起切过去，侧栏才对得上。 */
   const openCreate = useCallback(() => {
     if (prefs.mode !== 'createhub') updatePref('mode', 'createhub')
-    select({ type: 'videos' })
+    select({ type: 'stages' })
   }, [prefs.mode, updatePref, select])
 
   // 来源类型的顶栏：有哪些类型、各有多少未读。
@@ -619,6 +622,8 @@ export default function App() {
           onOpenSettings={openSettings}
           onOpenCreate={openCreate}
         />
+      ) : isStages ? (
+        <StageOverview onSelect={select} />
       ) : isSystem ? (
         <SystemOverview />
       ) : isPipeline ? (
@@ -628,6 +633,7 @@ export default function App() {
       ) : isCreateSettings ? (
         <SettingsCenter
           initialModule={selection.type === 'create-settings' ? selection.module : undefined}
+          initialTab={selection.type === 'create-settings' ? selection.tab : undefined}
           openRequest={selection}
           feeds={feeds}
           folders={folders}

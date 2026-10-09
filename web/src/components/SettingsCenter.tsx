@@ -170,6 +170,8 @@ const ICON_CHOICES = ['📁', '🤖', '🧪', '💡', '📈', '🛠️', '🎯',
 
 interface Props {
   initialModule?: string
+  /** 打开时直接落在这个模块的哪一页（例如 models 模块的 accounts）。 */
+  initialTab?: string
   /** 每次从侧栏点进来都是一个新对象：同一个模块再点一次，也要跳回那个模块。 */
   openRequest?: unknown
   feeds: Feed[]
@@ -185,7 +187,7 @@ interface Props {
 }
 
 export default function SettingsCenter({
-  initialModule, openRequest, feeds, folders, prefs, onPrefChange, onFeedsChanged, onSaved, onCreateChanged,
+  initialModule, initialTab, openRequest, feeds, folders, prefs, onPrefChange, onFeedsChanged, onSaved, onCreateChanged,
 }: Props) {
   const [fields, setFields] = useState<SettingField[] | null>(null)
   const [draft, setDraft] = useState<Record<string, unknown>>({})
@@ -197,7 +199,8 @@ export default function SettingsCenter({
 
   useEffect(() => {
     if (initialModule) setModuleId(initialModule)
-  }, [initialModule, openRequest])
+    if (initialModule && initialTab) setTabByModule((prev) => ({ ...prev, [initialModule]: initialTab }))
+  }, [initialModule, initialTab, openRequest])
 
   useEffect(() => {
     api

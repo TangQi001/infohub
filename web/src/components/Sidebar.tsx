@@ -19,7 +19,9 @@ export type Selection =
   /** CreateHub 工作台（2026-10-03）：上传素材、素材库、稿件台、出片引擎。 */
   | { type: 'workbench'; page: WorkbenchPage }
   /** 设置中心；module 指定打开哪个模块（渠道与分组、信息采集……）。 */
-  | { type: 'create-settings'; module?: string }
+  | { type: 'create-settings'; module?: string; tab?: string }
+  /** CreateHub 总览（2026-10-10）：素材 → 处理 → 制作 → 发布 四个阶段各有多少、卡在哪。 */
+  | { type: 'stages' }
   | { type: 'pipeline' }
   | { type: 'system' }
   | { type: 'kind'; kind: FeedKind }
@@ -283,83 +285,64 @@ export default function Sidebar({
       </div>
 
       {mode === 'createhub' ? (
+        // CreateHub 按「素材 → 处理 → 制作 → 发布」四个阶段排（2026-10-10，docs/modules.md）。页面都是原来的，只是换了归类。
         <nav className="flex-1 overflow-y-auto px-2 pb-4 text-sm">
-          <button
-            className={rowClass(selection.type === 'videos')}
-            onClick={() => onSelect({ type: 'videos' })}
-            title="所有视频在一页：素材、日报、教程、上传的素材包、文件夹里的材料，顶上横向切换"
-          >
-            <span>🎬</span>
-            <span className="flex-1">视频</span>
-            {createCounts.active > 0 && (
-              <span className="text-xs text-ink-soft" title="排队中和生成中">
-                {createCounts.active}
-              </span>
-            )}
+          <CreateRow sel={selection} target={{ type: 'stages' }} icon="🧭" label="总览" hint="四个阶段各有多少、卡在哪，点一格进到那一步" onSelect={onSelect} />
+
+          <StageTitle text="① 素材" />
+          <CreateRow
+            sel={selection}
+            target={{ type: 'workbench', page: lastDataPage() }}
+            active={selection.type === 'workbench' && DATA_PAGES.has(selection.page)}
+            icon="📚" label="资料" hint="文件、文章存档、上传素材包，进去后顶上切换" onSelect={onSelect}
+          />
+          <button className={rowClass(false)} onClick={onToggleMode} title="切到阅读器：订阅的信息源、按分组和来源类型看抓到的内容">
+            <span>📡</span>
+            <span className="flex-1">信息源（阅读器）</span>
           </button>
-          <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">工作台</p>
-          <button
-            className={rowClass(selection.type === 'workbench' && DATA_PAGES.has(selection.page))}
-            onClick={() => onSelect({ type: 'workbench', page: lastDataPage() })}
-            title="做视频用的料都在这里：文件、素材库、文章存档、上传素材包，进去后顶上切换"
-          >
-            <span>📚</span>
-            <span className="flex-1">资料</span>
-          </button>
-          {/* 视频管线就是产线流程图（2026-10-05）：自动出片全在流程图上用节点搭，不再有单独的管线页。 */}
-          <button
-            className={rowClass(selection.type === 'pipeline' || same(selection, { type: 'workbench', page: 'pipelines' }))}
-            onClick={() => onSelect({ type: 'pipeline' })}
-            title="视频管线就在产线流程图上：触发 → 素材 → 挑选 → 出片 → 确认 → 发布，一个个节点搭出来"
-          >
-            <span>🧭</span>
-            <span className="flex-1">视频管线</span>
-          </button>
-          {(
-            [
-              ['factory', '🗂️', '稿件台', '内容工厂五个阶段：出片、看片、通过都在这里点'],
-              ['articles', '📝', '图文发布', '把文章发到知乎、CSDN：手写一篇，或看管线自动发的记录'],
-            ] as const
-          ).map(([page, icon, label, hint]) => (
-            <button
-              key={page}
-              className={rowClass(same(selection, { type: 'workbench', page }))}
-              onClick={() => onSelect({ type: 'workbench', page })}
-              title={hint}
-            >
-              <span>{icon}</span>
-              <span className="flex-1">{label}</span>
-            </button>
-          ))}
-          <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">设置与总览</p>
-          <button
-            className={rowClass(selection.type === 'create-settings' && selection.module !== 'models')}
-            onClick={() => onSelect({ type: 'create-settings', module: 'video' })}
-            title="所有设置：渠道与分组、信息采集、内容处理、模型、日报与出片、界面模块"
-          >
-            <span>⚙️</span>
-            <span className="flex-1">设置中心</span>
-          </button>
-          <button
-            className={rowClass(selection.type === 'create-settings' && selection.module === 'models')}
-            onClick={() => onSelect({ type: 'create-settings', module: 'models' })}
-            title="出片引擎二选一、选模板，再给每个引擎配写稿、生图、配音用的模型"
-          >
-            <span>🛠️</span>
-            <span className="flex-1">出片引擎与模型</span>
-          </button>
-          <button
-            className={rowClass(same(selection, { type: 'system' }))}
-            onClick={() => onSelect({ type: 'system' })}
-            title="服务器上所有服务的状态和连接关系"
-          >
-            <span>🗺️</span>
-            <span className="flex-1">系统总览</span>
-          </button>
-          <p className="mt-4 px-2 text-[11px] leading-relaxed text-ink-soft">
-            视频由服务器上的流水线在后台生成：日报每天定时出，出完自动排日报片，
-            并从日报里自动挑几条单独出片；阅读器里点 ★ 收藏的也会进素材队列。
-          </p>
+          <CreateRow sel={selection} target={{ type: 'starred' }} icon="⭐" label="收藏" hint="阅读器里收藏的文章" onSelect={onSelect} />
+
+          <StageTitle text="② 处理" />
+          <CreateRow sel={selection} target={{ type: 'report' }} icon="📰" label="日报" hint="AI 每天把前一天的内容整理成日报" onSelect={onSelect} />
+          <CreateRow sel={selection} target={{ type: 'pain' }} icon="🎯" label="痛点雷达" hint="社区帖子里被 AI 判成真痛点的，按分数排" onSelect={onSelect} />
+          {/* 视频管线就是产线流程图（2026-10-05）：自动出片全在流程图上用节点搭。 */}
+          <CreateRow
+            sel={selection}
+            target={{ type: 'pipeline' }}
+            active={selection.type === 'pipeline' || same(selection, { type: 'workbench', page: 'pipelines' })}
+            icon="🔀" label="视频管线" hint="触发 → 素材 → 挑选 → 出片 → 确认 → 发布，一个个节点搭出来" onSelect={onSelect}
+          />
+
+          <StageTitle text="③ 制作" />
+          <CreateRow
+            sel={selection} target={{ type: 'videos' }} icon="🎬" label="视频队列" hint="排进来的素材、出片进度，也可以在这里手动排一条" onSelect={onSelect}
+            badge={createCounts.active > 0 ? String(createCounts.active) : undefined}
+          />
+          <CreateRow
+            sel={selection}
+            target={{ type: 'create-settings', module: 'models' }}
+            active={selection.type === 'create-settings' && selection.module === 'models' && selection.tab !== 'accounts'}
+            icon="🛠️" label="出片引擎与模型" hint="beatreel 的模板、写分镜 / 生图 / 配音模型、AI 供应商" onSelect={onSelect}
+          />
+
+          <StageTitle text="④ 发布" />
+          <CreateRow sel={selection} target={{ type: 'workbench', page: 'factory' }} icon="🗂️" label="稿件台" hint="出好的片子在这里看、通过、退回、重做" onSelect={onSelect} />
+          <CreateRow sel={selection} target={{ type: 'workbench', page: 'articles' }} icon="📝" label="图文发布" hint="把文章发到知乎、CSDN" onSelect={onSelect} />
+          <CreateRow
+            sel={selection}
+            target={{ type: 'create-settings', module: 'models', tab: 'accounts' }}
+            active={selection.type === 'create-settings' && selection.tab === 'accounts'}
+            icon="👥" label="自媒体账号" hint="各平台的账号、扫码登录、发布时怎么挑号" onSelect={onSelect}
+          />
+
+          <StageTitle text="设置与总览" />
+          <CreateRow
+            sel={selection}
+            target={{ type: 'create-settings', module: 'video' }}
+            active={selection.type === 'create-settings' && selection.module !== 'models'}
+            icon="⚙️" label="设置中心" hint="渠道与分组、信息采集、内容处理、日报与出片、界面模块" onSelect={onSelect}
+          />
+          <CreateRow sel={selection} target={{ type: 'system' }} icon="🗺️" label="系统总览" hint="服务器上各个服务的状态和连接关系" onSelect={onSelect} />
         </nav>
       ) : (
         <>
@@ -1107,5 +1090,39 @@ function AddFeed({
         </div>
       )}
     </form>
+  )
+}
+
+
+function StageTitle({ text }: { text: string }) {
+  return <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">{text}</p>
+}
+
+/** CreateHub 侧栏的一行。active 不给时按 target 和当前选中是否同一页判断。 */
+function CreateRow({
+  sel, target, active, icon, label, hint, badge, onSelect,
+}: {
+  sel: Selection
+  target: Selection
+  active?: boolean
+  icon: string
+  label: string
+  hint: string
+  badge?: string
+  onSelect: (s: Selection) => void
+}) {
+  const on = active ?? same(sel, target)
+  return (
+    <button
+      className={`group/row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
+        on ? 'bg-accent/12 text-accent font-medium' : 'hover:bg-surface-alt'
+      }`}
+      onClick={() => onSelect(target)}
+      title={hint}
+    >
+      <span>{icon}</span>
+      <span className="flex-1">{label}</span>
+      {badge && <span className="text-xs text-ink-soft">{badge}</span>}
+    </button>
   )
 }
