@@ -29,6 +29,13 @@ PLATFORMS: dict[str, str] = {
     "kuaishou": "快手",
     "bilibili": "B 站",
 }
+# 图文平台（2026-10-09）：发文章，不是发视频。账号管理页和视频的放在一起，但视频管线、稿件台「通过」
+# 弹窗只认上面的 PLATFORMS；文章走 api/articles.py。登录态同样在 sau 的 cookies/ 里。
+ARTICLE_PLATFORMS: dict[str, str] = {
+    "zhihu": "知乎",
+    "csdn": "CSDN",
+}
+ALL_PLATFORMS: dict[str, str] = {**PLATFORMS, **ARTICLE_PLATFORMS}
 # 内容类型 = CreateHub 任务的 kind。账号可以只收某几类（教程号只发教程片）。
 KINDS: dict[str, str] = {
     "material": "素材视频",
@@ -36,6 +43,7 @@ KINDS: dict[str, str] = {
     "tutorial": "教程视频",
     "upload": "上传素材包",
     "file": "文件做的",
+    "article": "图文文章",
 }
 KEY_RE = re.compile(r"[a-z0-9_-]{1,32}")
 
@@ -52,7 +60,7 @@ def account_out(a: SocialAccount) -> dict:
     return {
         "id": a.id,
         "platform": a.platform,
-        "platform_label": PLATFORMS.get(a.platform, a.platform),
+        "platform_label": ALL_PLATFORMS.get(a.platform, a.platform),
         "key": a.key,
         "name": a.name,
         "note": a.note or "",
@@ -132,7 +140,7 @@ def _ai_pick(conf: dict, *, title: str, summary: str, kind: str, ask: dict[str, 
     if summary:
         lines.append(f"内容摘要：{summary[:1500]}")
     for plat, cands in ask.items():
-        lines.append(f"\n## {plat}（{PLATFORMS.get(plat, plat)}）")
+        lines.append(f"\n## {plat}（{ALL_PLATFORMS.get(plat, plat)}）")
         for a in cands:
             tags = "，".join(f"{k}={v}" if v else k for k, v in loads(a.tags, []))
             lines.append(f"- key={a.key} 名字={a.name} 定位={a.note or '（没写）'}{f' 属性：{tags}' if tags else ''}")

@@ -317,6 +317,7 @@ export default function Sidebar({
           {(
             [
               ['factory', '🗂️', '稿件台', '内容工厂五个阶段：出片、看片、通过都在这里点'],
+              ['articles', '📝', '图文发布', '把文章发到知乎、CSDN：手写一篇，或看管线自动发的记录'],
             ] as const
           ).map(([page, icon, label, hint]) => (
             <button

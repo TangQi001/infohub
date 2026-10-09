@@ -305,7 +305,7 @@ export default function AccountsPage() {
         )
       })}
 
-      <RouteTry platforms={data.platforms} kinds={data.kinds} mode={mode} />
+      <RouteTry platforms={data.platforms.filter((p) => p.media !== 'article')} kinds={data.kinds} mode={mode} />
 
       {loginFor && (
         <LoginModal
@@ -345,12 +345,14 @@ function LoginBadge({ a }: { a: Account }) {
   )
 }
 
-const PLATFORM_ICON: Record<string, string> = { douyin: '🎵', xiaohongshu: '📕', kuaishou: '⚡', bilibili: '📺' }
+const PLATFORM_ICON: Record<string, string> = { douyin: '🎵', xiaohongshu: '📕', kuaishou: '⚡', bilibili: '📺', zhihu: '🔷', csdn: '📘' }
 const PLATFORM_TINT: Record<string, string> = {
   douyin: 'from-zinc-800 to-zinc-600',
   xiaohongshu: 'from-rose-500 to-red-400',
   kuaishou: 'from-orange-500 to-amber-400',
   bilibili: 'from-sky-500 to-cyan-400',
+  zhihu: 'from-blue-600 to-blue-400',
+  csdn: 'from-red-600 to-orange-500',
 }
 
 function AccountCard({

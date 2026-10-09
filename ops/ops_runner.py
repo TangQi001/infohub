@@ -416,7 +416,10 @@ def unit_set(p: dict) -> tuple[bool, str]:
 SAU = Path(os.environ.get("TUOKEN_SAU", str(Path.home() / "tools/social-auto-upload")))
 LOGINS = STATUS / "logins"
 ACCOUNT_KEY = re.compile(r"[a-z0-9_-]{1,32}")
-ACCOUNT_PLATFORMS = {"douyin", "xiaohongshu", "kuaishou", "bilibili"}
+# 图文平台（2026-10-09）：不走 sau，由 pipeline/articles 里各平台的模块发文章；登录态照样是 <sau>/cookies/ 里同一种文件。
+ARTICLE_PLATFORMS = {"zhihu", "csdn"}
+ACCOUNT_PLATFORMS = {"douyin", "xiaohongshu", "kuaishou", "bilibili"} | ARTICLE_PLATFORMS
+ARTICLE_CLI = PIPELINE / "articles" / "article_cli.py"
 REMOTE_LOGIN = Path(__file__).resolve().parent / "remote_login.py"
 LOGIN_HARD_LIMIT = 16 * 60   # 秒：远程登录脚本自己 15 分钟收，这里再兜一层
 LOGIN_INPUT_TYPES = {"click", "type", "key", "scroll", "reload"}
@@ -430,7 +433,27 @@ def _account_ref(p: dict) -> tuple[str, str, int]:
     return plat, key, aid
 
 
+def _article_cli(args: list[str], *, timeout: int) -> tuple[dict | None, str]:
+    """跑 article_cli.py（在 sau 的 venv 里），取最后一行 `RESULT {json}`。"""
+    ok, out = run(
+        [str(SAU / ".venv/bin/python"), str(ARTICLE_CLI), *args], timeout=timeout, cwd=SAU,
+        env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"),
+    )
+    for line in reversed(out.splitlines()):
+        if line.startswith("RESULT "):
+            try:
+                return json.loads(line[7:]), out
+            except ValueError:
+                break
+    return None, out
+
+
 def _check_login(plat: str, key: str) -> tuple[bool | None, str]:
+    if plat in ARTICLE_PLATFORMS:
+        res, out = _article_cli(["check", "--platform", plat, "--account", key], timeout=90)
+        if res is None:
+            return None, (out.strip().splitlines() or ["检查没跑出结果"])[-1][:300]
+        return bool(res.get("ok")), str(res.get("detail") or "")
     ok, out = run(
         ["xvfb-run", "-a", "-s", "-screen 0 1440x2560x24", "uv", "run", "sau", plat, "check", "--account", key],
         timeout=240, cwd=SAU, env=dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1"),
@@ -595,7 +618,42 @@ def account_login_cancel(p: dict) -> tuple[bool, str]:
     return True, "已取消"
 
 
+def article_publish(p: dict) -> tuple[bool, str]:
+    """把 article_posts 里的一篇文章发到它选的各个平台（草稿或直接发布，建文章时定好的）。
+
+    结果每个平台一条，回写给 /api/articles/<id>/result；这里返回的 ok 只表示「助手把活干完了」，
+    某个平台没发成功不算助手失败（失败原因在文章的结果里，网页上看）。
+    """
+    aid = int(p.get("id") or 0)
+    if aid <= 0:
+        return False, "没有文章 id"
+    art = api(f"/articles/{aid}")
+    api(f"/articles/{aid}/result", method="POST", body={"running": True})
+    assets = art.get("assets_dir") or ""
+    job = {
+        "title": art["title"], "markdown": art["markdown"], "tags": art.get("tags") or [], "summary": art.get("summary") or "",
+        "cover": art.get("cover") or "", "assets_dir": assets, "mode": art.get("mode") or "draft",
+        "targets": [{"platform": t["platform"], "account": t["account"]} for t in art.get("targets") or []],
+    }
+    jobs = STATUS / "articles"
+    jobs.mkdir(parents=True, exist_ok=True)
+    job_file = jobs / f"{aid}.json"
+    job_file.write_text(json.dumps(job, ensure_ascii=False), encoding="utf-8")
+    try:
+        res, out = _article_cli(["publish", "--job", str(job_file)], timeout=15 * 60)
+    finally:
+        job_file.unlink(missing_ok=True)
+    if res is None:
+        api(f"/articles/{aid}/result", method="POST",
+            body={"results": [], "detail": f"发布脚本没跑出结果：{out.strip()[-400:]}"})
+        return False, f"发布脚本没跑出结果：{out.strip()[-200:]}"
+    rows = [{k: v for k, v in r.items() if k != "warnings" or v} for r in res.get("results") or []]
+    api(f"/articles/{aid}/result", method="POST", body={"results": rows, "detail": "" if rows else str(res.get("detail") or "")})
+    return True, f"文章 {aid}：" + "；".join(f"{r.get('platform')} {'✓' if r.get('ok') else '✗'} {r.get('detail', '')[:60]}" for r in rows)
+
+
 ACTIONS = {
+    "article_publish": article_publish,
     "library_refresh": lambda p: library_refresh(),
     "web_tutorials": lambda p: web_tutorials(),
     "tutorial_topics_refill": lambda p: tutorial_topics_refill(),

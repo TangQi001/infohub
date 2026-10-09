@@ -14,7 +14,7 @@ const ctrl =
 // ------------------------------------------------------------------ 下拉要用的参考数据（只取一次）
 
 export interface PubAccounts {
-  platforms: { id: string; label: string }[]
+  platforms: { id: string; label: string; media?: 'video' | 'article' }[]
   accounts: { id: number; platform: string; key: string; name: string; is_default: boolean; logged_in: boolean | null; note: string }[]
 }
 type Template = { id: string; name: string; tagline: string; category: string; aspect: string }
@@ -310,7 +310,7 @@ function AccountsField({ value, onChange, disabled }: { value: unknown; onChange
   if (acc.error) return <p className="text-accent">账号读不到：{acc.error}</p>
   if (!acc.data) return <p className="text-ink-soft">读账号…</p>
   const platforms = [
-    ...acc.data.platforms,
+    ...acc.data.platforms.filter((p) => p.media !== 'article'), // 视频管线只发视频平台；图文平台走「图文发布」
     // 图里写着、但账号表里已经没有的平台也列出来，免得悄悄丢掉。
     ...Object.keys(targets)
       .filter((p) => !acc.data!.platforms.some((x) => x.id === p))

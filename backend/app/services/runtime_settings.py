@@ -167,6 +167,13 @@ EDITABLE: tuple[Field, ...] = (
     Field("createhub_account_route", "choice", "default", "createhub", "自动发布时怎么挑账号", ("default", "ai"),
           "default：每个平台用默认号（账号设了只收某几类内容的，先按内容类型筛）。"
           "ai：一个平台有几个号都对得上时，让 AI 按每个号的定位挑。稿件台手动选的号不受这个影响。"),
+    # 2026-10-09：图文发布（知乎、CSDN…，services/articles + api/articles.py）。
+    Field("article_publish_mode", "choice", "draft", "articles", "图文发布方式", ("draft", "publish"),
+          "draft：只存成平台上的草稿，要你自己点发布（默认，文章一旦公开不好撤回）；"
+          "publish：直接公开发布。网页上手动发一篇、管线里的图文发布节点都可以单次覆盖这个设置。"),
+    Field("article_default_tags", "str", "", "articles", "默认标签", (),
+          "文章没自带标签时用这几个，逗号分隔（最多 5 个）。知乎发布需要话题、CSDN 发布需要标签，"
+          "没有标签的文章在「直接发布」时会停在草稿。"),
     Field("createhub_upload_douyin", "bool", True, "createhub", "上传到抖音"),
     Field("createhub_upload_bilibili", "bool", True, "createhub", "上传到 B 站"),
     Field("createhub_upload_kuaishou", "bool", True, "createhub", "上传到快手"),

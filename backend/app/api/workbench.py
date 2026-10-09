@@ -58,6 +58,7 @@ OPS_ACTIONS = {
     "beatreel_config": "改 beatreel 用的模型",
     "beatreel_models": "列 beatreel 可选的模型",
     "unit_set": "开关定时器",
+    "article_publish": "发布图文",
     "account_check": "检查账号登录",
     "account_login": "扫码登录账号",
     "account_login_cancel": "取消扫码登录",

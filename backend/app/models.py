@@ -605,3 +605,36 @@ class SocialAccount(Base):
     checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     detail: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ArticlePost(Base):
+    """一篇要发到图文平台（知乎、CSDN…）的文章（2026-10-09）。
+
+    来源：网页上手写/粘贴（origin=manual）、视频管线里的「图文发布」节点（origin=pipe:<id>）。
+    发布由宿主机的工作台助手（ops_runner 的 article_publish 动作）去做：账号的登录态在宿主机的
+    social-auto-upload/cookies 里，发文章的代码在 pipeline/articles。
+    targets = [{platform, account}]（account 是具体 key，已经挑好）；results 每个目标一条。
+    """
+
+    __tablename__ = "article_posts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    title: Mapped[str] = mapped_column(String(200))
+    markdown: Mapped[str] = mapped_column(Text, default="")
+    tags: Mapped[str] = mapped_column(Text, default="[]")
+    summary: Mapped[str] = mapped_column(Text, default="")
+    cover: Mapped[str] = mapped_column(String(1000), default="")
+    # 宿主机上 Markdown 里相对路径的图片所在目录（管线来的文章用；手写的没有，只能用图片网址）。
+    assets_dir: Mapped[str] = mapped_column(String(1000), default="")
+    # draft | publish：创建那一刻按设置（article_publish_mode）或调用方指定的定下来。
+    mode: Mapped[str] = mapped_column(String(10), default="draft")
+    targets: Mapped[str] = mapped_column(Text, default="[]")
+    # pending -> running -> done | partial | failed
+    status: Mapped[str] = mapped_column(String(10), default="pending", index=True)
+    results: Mapped[str] = mapped_column(Text, default="[]")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    origin: Mapped[str] = mapped_column(String(40), default="manual", index=True)
+    # 管线去重用：同一个来源（比如同一篇日报条目）只排一次。手写的为空。
+    slug: Mapped[str] = mapped_column(String(120), default="", index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

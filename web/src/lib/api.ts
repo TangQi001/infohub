@@ -639,7 +639,7 @@ export const api = {
   /** 自媒体账号（只取稿件台选号要用的那点）。完整的管理在设置里。 */
   publishAccounts: () =>
     request<{
-      platforms: { id: string; label: string }[]
+      platforms: { id: string; label: string; media?: 'video' | 'article' }[]
       accounts: { id: number; platform: string; key: string; name: string; is_default: boolean; logged_in: boolean | null; note: string }[]
     }>('/accounts'),
   routeAccounts: (body: { title: string; summary?: string; kind?: string; platforms: string[]; mode?: 'default' | 'ai' }) =>

@@ -44,7 +44,7 @@ def list_accounts(db: Session = Depends(get_db)) -> dict:
     rows = db.execute(select(SocialAccount).order_by(SocialAccount.platform, SocialAccount.id)).scalars()
     conf = runtime_settings.load(db)
     return {
-        "platforms": [{"id": k, "label": v} for k, v in svc.PLATFORMS.items()],
+        "platforms": [{"id": k, "label": v, "media": "video" if k in svc.PLATFORMS else "article"} for k, v in svc.ALL_PLATFORMS.items()],
         "kinds": [{"id": k, "label": v} for k, v in svc.KINDS.items()],
         "route_mode": str(conf.get("createhub_account_route") or "default"),
         "accounts": [svc.account_out(a) for a in rows],
@@ -84,8 +84,8 @@ def _apply(db: Session, a: SocialAccount, body: AccountIn) -> None:
 
 @router.post("", status_code=201)
 def create_account(body: AccountIn, db: Session = Depends(get_db)) -> dict:
-    if body.platform not in svc.PLATFORMS:
-        raise HTTPException(400, f"平台只能是：{'、'.join(svc.PLATFORMS)}")
+    if body.platform not in svc.ALL_PLATFORMS:
+        raise HTTPException(400, f"平台只能是：{'、'.join(svc.ALL_PLATFORMS)}")
     key = (body.key or "").strip().lower()
     if not key:
         # 没给 key 就编一个：a1、a2……同一个平台里不重复。
@@ -238,7 +238,7 @@ def route_accounts(body: RouteIn, db: Session = Depends(get_db)) -> dict:
     """这条视频在每个平台发哪个号。稿件台「AI 推荐」传 mode=ai；自动发布不传，按设置走。"""
     svc.ensure_seeded(db)
     db.commit()
-    plats = [p for p in body.platforms if p in svc.PLATFORMS]
+    plats = [p for p in body.platforms if p in svc.ALL_PLATFORMS]
     conf = runtime_settings.load(db)
     return {
         "mode": body.mode or str(conf.get("createhub_account_route") or "default"),

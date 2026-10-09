@@ -19,6 +19,7 @@ import {
 } from '../lib/api'
 import PipelinesPage from './Pipelines'
 import ArchivePage from './Archive'
+import ArticlesPage from './Articles'
 
 /**
  * CreateHub 工作台（2026-10-03）：产线的素材、稿件和引擎都在这里看、在这里点。
@@ -29,7 +30,7 @@ import ArchivePage from './Archive'
  * 所以按钮点下去是「已提交」，几秒后刷新才看到结果。
  */
 
-export type WorkbenchPage = 'files' | 'pipelines' | 'archive' | 'uploads' | 'library' | 'factory' | 'engine'
+export type WorkbenchPage = 'articles' | 'files' | 'pipelines' | 'archive' | 'uploads' | 'library' | 'factory' | 'engine'
 
 const TASK_STATUS: Record<CreateTaskStatus, string> = {
   pending: '排队中',
@@ -646,14 +647,15 @@ function ApproveDialog({
       try {
         const [acc, fields] = await Promise.all([api.publishAccounts(), api.settings()])
         if (!alive) return
-        setPlatforms(acc.platforms)
+        const videoPlatforms = acc.platforms.filter((p) => p.media !== 'article')
+        setPlatforms(videoPlatforms)
         setAccounts(acc.accounts)
         const byKey = new Map(fields.map((f) => [f.key, f.value]))
-        const wanted = acc.platforms.map((p) => p.id).filter((p) => byKey.get(`createhub_upload_${p}`) !== false)
+        const wanted = videoPlatforms.map((p) => p.id).filter((p) => byKey.get(`createhub_upload_${p}`) !== false)
         // 教程片只发抖音和快手（2026-09-21 定的），和自动出片一致。
         const initial = kind === 'tutorial' ? wanted.filter((p) => p === 'douyin' || p === 'kuaishou') : wanted
         setOn(new Set(initial))
-        const r = await api.routeAccounts({ title: item.title, kind, platforms: acc.platforms.map((p) => p.id), mode: 'default' })
+        const r = await api.routeAccounts({ title: item.title, kind, platforms: videoPlatforms.map((p) => p.id), mode: 'default' })
         if (!alive) return
         setPick(Object.fromEntries(Object.entries(r.accounts).map(([p, a]) => [p, a.key])))
       } catch (err) {
@@ -2028,6 +2030,7 @@ export default function Workbench({
   }
   if (page === 'pipelines') return <PipelinesPage onQueued={onQueued} />
   if (page === 'factory') return <FactoryPage />
+  if (page === 'articles') return <ArticlesPage />
   // 「出片引擎」2026-10-05 搬进了设置中心；老链接点进来还能看到同一页。
   return <EnginePage />
 }

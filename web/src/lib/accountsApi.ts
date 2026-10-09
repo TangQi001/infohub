@@ -54,7 +54,7 @@ export interface Account {
 }
 
 export interface AccountsList {
-  platforms: { id: string; label: string }[]
+  platforms: { id: string; label: string; media?: 'video' | 'article' }[]
   kinds: { id: string; label: string }[]
   route_mode: RouteMode
   accounts: Account[]

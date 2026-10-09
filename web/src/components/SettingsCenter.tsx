@@ -143,6 +143,12 @@ const MODULES: ModuleDef[] = [
         hint: '素材是 WorkBuddy 实战蓝皮书和社区案例里带截图的小节，一个小节一条，排过的不再排。到日报的钟点之后排。',
       },
       {
+        id: 'articles',
+        label: '图文发布',
+        group: 'articles',
+        hint: '知乎、CSDN 等图文平台。账号在「出片引擎与模型 → 自媒体账号」里添加、扫码登录。',
+      },
+      {
         id: 'upload',
         label: '画面与上传',
         keys: ['createhub_screenshots', 'createhub_auto_upload', ...UPLOAD_PLATFORMS],
