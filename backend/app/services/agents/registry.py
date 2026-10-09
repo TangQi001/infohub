@@ -108,21 +108,50 @@ def run_agent(
     if not prov.api_key:
         raise ModelUnavailable(f"供应商 {s.provider} 没填 API key")
     proxy = settings.proxy_or_none if prov.use_proxy else None
+    counted = _RawUsage()
 
     async def _go():
-        async with httpx.AsyncClient(proxy=proxy, timeout=httpx.Timeout(timeout, connect=30.0)) as client:
+        async with httpx.AsyncClient(
+            proxy=proxy, timeout=httpx.Timeout(timeout, connect=30.0),
+            event_hooks={"response": [counted.hook]},
+        ) as client:
             return await agent.run(prompt, model=_build(prov, s.model, client), model_settings=model_settings)
 
     started = time.monotonic()
     try:
         result = asyncio.run(_go())
     except Exception as exc:
-        record_usage(purpose=purpose, model=str(s), owner_id=owner_id, ok=False,
+        record_usage(purpose=purpose, model=str(s), owner_id=owner_id, usage=counted, ok=False,
                      seconds=time.monotonic() - started, error=f"{type(exc).__name__}: {exc}")
         raise ModelUnavailable(f"{s} 调用失败：{type(exc).__name__}: {str(exc)[:600]}") from exc
-    record_usage(purpose=purpose, model=str(s), owner_id=owner_id, usage=result.usage(),
+    lib = result.usage()
+    # 优先用自己从响应里数的：中转网关的 usage 字段五花八门（2026-10-09 实测 nai-chat 同时带
+    # OpenAI 和 Anthropic 两套字段），PydanticAI 1.60 读它时把 prompt_tokens / completion_tokens 丢成了 0。
+    usage = counted if (counted.input_tokens or counted.output_tokens) else lib
+    record_usage(purpose=purpose, model=str(s), owner_id=owner_id, usage=usage,
                  seconds=time.monotonic() - started)
     return result
+
+
+class _RawUsage:
+    """从每个 HTTP 响应体里自己数 token（chat 接口的 prompt/completion_tokens，responses 接口的 input/output_tokens）。"""
+
+    def __init__(self) -> None:
+        self.input_tokens = 0
+        self.output_tokens = 0
+        self.requests = 0
+
+    async def hook(self, response: httpx.Response) -> None:
+        if response.request.method != "POST" or response.status_code >= 400:
+            return
+        try:
+            await response.aread()  # 读进缓存；SDK 之后再读拿的是同一份
+            u = response.json().get("usage") or {}
+        except Exception:  # noqa: BLE001 - 流式、非 JSON 都不算
+            return
+        self.requests += 1
+        self.input_tokens += int(u.get("prompt_tokens") or u.get("input_tokens") or 0)
+        self.output_tokens += int(u.get("completion_tokens") or u.get("output_tokens") or 0)
 
 
 # ------------------------------------------------------------------ 从 pi 导入
