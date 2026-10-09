@@ -145,10 +145,9 @@ def _ai_pick(conf: dict, *, title: str, summary: str, kind: str, ask: dict[str, 
             tags = "，".join(f"{k}={v}" if v else k for k, v in loads(a.tags, []))
             lines.append(f"- key={a.key} 名字={a.name} 定位={a.note or '（没写）'}{f' 属性：{tags}' if tags else ''}")
     try:
-        # 用痛点打分那个模型：便宜、确认能通（默认 ai_model 在 nai 网关上没渠道，见 api/pipelines.py）。
         raw = llm.chat(
             [{"role": "system", "content": AI_SYSTEM}, {"role": "user", "content": "\n".join(lines)}],
-            conf, model_key="pain_model", temperature=0.1, timeout=90.0,
+            conf, model_key="pain_model", purpose="account_route", temperature=0.1, timeout=90.0,
         )
         data = llm.parse_json(raw)
     except llm.LLMUnavailable as exc:

@@ -43,7 +43,10 @@ const input = 'w-full rounded-md border border-line bg-surface px-2 py-1.5 text-
 const btn = 'rounded-md border border-line px-2.5 py-1 text-xs hover:bg-surface-alt disabled:opacity-40'
 const btnPrimary = 'rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40'
 
-const PURPOSE: Record<string, string> = { report: '日报', test: '连通测试', summary: '摘要', pain: '痛点打分', pick: 'AI 挑选', article: '写文章' }
+const PURPOSE: Record<string, string> = {
+  report: '日报', test: '连通测试', summary: '摘要', pain: '痛点打分', pick: 'AI 挑选', article: '写文章',
+  draft: '起草管线', plan: '规划视频', account_route: '挑发布账号',
+}
 const k = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(0)}k` : String(n))
 
 export default function AIProviders() {

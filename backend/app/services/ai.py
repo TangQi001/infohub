@@ -47,6 +47,7 @@ def summarise(title: str, body: str, conf: dict | None = None) -> str:
                 {"role": "user", "content": content},
             ],
             conf,
+            purpose="summary",
             temperature=0.2,
             timeout=60.0,
         )

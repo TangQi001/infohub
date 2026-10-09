@@ -133,7 +133,8 @@ def ai_write(conf: dict, mat: dict, instruction: str) -> tuple[str, str, list[st
     user = f"素材标题：{mat['title']}\n来源：{mat['source'] or '未知'}\n\n素材正文：\n{mat['text']}"
     raw = llm.chat(
         [{"role": "system", "content": system}, {"role": "user", "content": user}],
-        conf, model_key="pain_model", temperature=0.5, timeout=240.0, max_tokens=4000,
+        # 不设 max_tokens：思考型模型会把额度吃光、返回空（2026-10-09 beatreel 横测）。
+        conf, model_key="pain_model", purpose="article", temperature=0.5, timeout=240.0,
     ).strip()
     tags: list[str] = []
     m = re.search(r"^\s*标签[:：]\s*(.+?)\s*$", raw, re.M)

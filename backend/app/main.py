@@ -17,6 +17,7 @@ from .api.ai import router as ai_router
 from .api.desk import router as desk_router
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
+from .services.agents.migrate import migrate_legacy_settings
 from .services.auth import bootstrap_admin
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -31,6 +32,8 @@ async def lifespan(_app: FastAPI):
         # upgraded deployment can reorder the groups it already has.
         backfill_folders(db)
         bootstrap_admin(db)
+        # M4 收尾（2026-10-10）：老的「AI 通路」地址和 key 迁成一家 AI 供应商，模型改写成「供应商/模型」。只跑一次。
+        migrate_legacy_settings(db)
     yield
 
 

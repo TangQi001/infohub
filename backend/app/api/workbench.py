@@ -896,15 +896,13 @@ def plan_videos(body: PlanIn, db: Session = Depends(get_db)) -> dict:
         f"### 单元 {i}：{u['path'] or u['root']}\n{_peek(u['p'], budget)}" for i, u in enumerate(units)
     )
     conf = runtime_settings.load(db)
-    _b, api_key, _m = llm.resolve(conf, model_key="pain_model")
-    if not api_key:
-        raise HTTPException(409, "没配 AI 密钥（设置 → 内容处理 → AI 通路）")
+    if not llm.available(conf, "pain_model", db):
+        raise HTTPException(409, "没配可用的模型（设置 → 出片引擎与模型 → AI 供应商）")
     user = f"用户想要：{body.instruction.strip()}\n最多做 {body.max_videos} 条。\n\n素材单元：\n{listing}"
     try:
-        # 用痛点打分那个模型：确认能通、便宜；默认模型 ai_model 在 nai 网关上没有渠道（见 pipelines.py）。
         raw = llm.chat(
             [{"role": "system", "content": PLAN_SYSTEM}, {"role": "user", "content": user}],
-            conf, model_key="pain_model", temperature=0.3, timeout=150.0,
+            conf, model_key="pain_model", purpose="plan", temperature=0.3, timeout=150.0,
         )
         data = llm.parse_json(raw)
     except llm.LLMUnavailable as exc:

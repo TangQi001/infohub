@@ -372,7 +372,7 @@ export interface SettingField {
 
 export const GROUP_LABEL: Record<string, string> = {
   translation: '翻译',
-  ai: 'AI 通路',
+  ai: 'AI 摘要',
   pain: '痛点雷达',
   report: '每日日报',
   createhub: 'CreateHub 视频',

@@ -77,7 +77,7 @@ const MODULES: ModuleDef[] = [
     desc: '抓回来之后的提取：翻译、摘要、痛点打分，以及各环节用哪个模型。',
     tabs: [
       { id: 'translation', label: '翻译', group: 'translation' },
-      { id: 'ai', label: 'AI 通路', group: 'ai', hint: '用哪个模型在「🧠 模型设置 → 日报与 AI」里选。' },
+      { id: 'ai', label: 'AI 摘要', group: 'ai', hint: '模型都写成「供应商/模型」，网关和 key 在「出片引擎与模型 → AI 供应商」里。' },
       { id: 'pain', label: '痛点雷达', group: 'pain', hint: '打分模型在「🧠 模型设置 → 日报与 AI」里选。' },
     ],
   },
@@ -104,8 +104,8 @@ const MODULES: ModuleDef[] = [
       {
         id: 'info',
         label: '日报与 AI',
-        keys: ['model_infohub_report', 'report_generator', 'ai_model', 'pain_model'],
-        hint: '日报默认由 InfoHub 自己写（「日报由谁写」选 agent），模型的网关和 key 在「AI 供应商」里；选 pi 是退回旧路。AI 摘要和痛点打分暂时还走「内容处理 → AI 通路」那个接口。',
+        keys: ['model_infohub_report', 'ai_model', 'pain_model'],
+        hint: '日报、摘要、痛点打分、AI 挑选、写文章、挑号都由 InfoHub 的 AI 代理层（PydanticAI）调用，模型的网关和 key 在「AI 供应商」里，每次调用的用量也记在那一页。',
       },
     ],
   },

@@ -106,6 +106,7 @@ def score_batch(rows: list[tuple[Entry, str]], conf: dict) -> dict[int, dict]:
         ],
         conf,
         model_key="pain_model",
+        purpose="pain",
         temperature=0.1,
         timeout=180.0,
     )

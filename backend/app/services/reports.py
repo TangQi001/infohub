@@ -1,15 +1,12 @@
 """Daily report: the corpus it reads, the shape it produces, the queue between.
 
-Generation itself does not happen here. The report is written by the `pi` agent,
-which is a binary on the host, while the API and worker are containers -- so the
-work is split three ways:
+Generation itself does not happen here: the worker enqueues a pending row at the
+configured hour, then its report pass claims the row and has the PydanticAI report
+agent (services/agents/report.py) write it -- all inside the worker container. The
+host-side `pi` runner that used to do this was removed on 2026-10-10.
 
-    worker  enqueues a pending row at the configured hour
-    api     serves the day's corpus and accepts the finished payload
-    runner  (ops/report_runner.py, on the host) claims the row and calls pi
-
-This module owns the two contracts that split depends on: what the corpus looks
-like going out, and what a valid payload looks like coming back. Both are
+This module owns the two contracts that depend on: what the corpus looks like going
+out to the model, and what a valid payload looks like coming back. Both are
 validated here rather than trusted, because the thing on the other side is a
 language model and the failure mode of trusting one is a blank page in the UI
 three days later.

@@ -33,7 +33,7 @@ from ..models import (
     User,
 )
 from ..services import auth as authsvc
-from ..services import createhub, desk, flows, pipelines, presets, report_pdf, reports, runtime_settings
+from ..services import createhub, desk, flows, llm, pipelines, presets, report_pdf, reports, runtime_settings
 from .auth import principal_of
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
@@ -781,40 +781,6 @@ def list_reports(
     return [_report_out(r, full=False) for r in rows]
 
 
-@router.get("/reports/jobs/next")
-def claim_report_job(db: Session = Depends(get_db)) -> dict[str, object]:
-    """Hand the host-side runner one day to generate, or nothing.
-
-    Declared above `/reports/{day}`: FastAPI matches in declaration order, and
-    the parameterised route would otherwise swallow "jobs" and reject it as a
-    malformed date.
-    """
-    conf = runtime_settings.load(db)
-    if not conf.get("report_enabled"):
-        return {"job": None}
-    # 日报改由 worker 里的代理写（M4）时，宿主机 runner 一条也拿不到——两边不会抢同一天。
-    if str(conf.get("report_generator") or "agent") != "pi":
-        return {"job": None}
-
-    report = reports.claim_next(db)
-    if report is None:
-        db.commit()
-        return {"job": None}
-
-    tz = reports.get_tz(str(conf.get("report_timezone") or ""))
-    report.entry_count = reports.entry_count_for(db, report.report_date, tz)
-    db.commit()
-    return {
-        "job": {
-            "date": report.report_date.isoformat(),
-            "entry_count": report.entry_count,
-            "provider": conf.get("report_provider"),
-            "model": conf.get("report_model"),
-            "timezone": str(tz),
-        }
-    }
-
-
 def _report_or_404(db: Session, day: date) -> DailyReport:
     report = db.execute(
         select(DailyReport).where(DailyReport.report_date == day)
@@ -885,40 +851,6 @@ def report_pdf_download(day: date, db: Session = Depends(get_db)) -> Response:
 
 
 # ------------------------------------------------- reports: the runner's side
-# What the host-side agent runner uses, alongside /reports/jobs/next above.
-# Ordinary authenticated endpoints rather than a separate channel: the runner
-# already needs the API to read the corpus, and one door is easier to reason
-# about than two.
-@router.get("/reports/{day}/corpus")
-def report_corpus(day: date, db: Session = Depends(get_db)) -> dict:
-    conf = runtime_settings.load(db)
-    tz = reports.get_tz(str(conf.get("report_timezone") or ""))
-    return reports.build_corpus(db, day, tz)
-
-
-class ReportResult(BaseModel):
-    payload: dict | None = None
-    model: str | None = None
-    error: str | None = None
-
-
-@router.post("/reports/{day}/result", response_model=ReportOut)
-def submit_report(day: date, body: ReportResult, db: Session = Depends(get_db)) -> ReportOut:
-    report = _report_or_404(db, day)
-    # 校验、存、触发下游，和 worker 里的日报代理同一个函数（services/reports.apply_result）。
-    task_created = reports.apply_result(
-        db, report, payload=body.payload, model=body.model,
-        error=body.error if (body.error or body.payload is not None) else "runner 没有返回内容",
-    )
-    db.commit()
-    db.refresh(report)
-    if report.status is not ReportStatus.ready:
-        return _report_out(report, full=False)
-    out = _report_out(report, full=True)
-    out.create_task_created = task_created
-    return out
-
-
 # ------------------------------------------------------------------ createhub
 # The video queue behind CreateHub. Same shape as the reports section on
 # purpose: one public list/enqueue face for the UI, plus a claim/result pair
@@ -1179,14 +1111,15 @@ def write_settings(payload: dict[str, object], db: Session = Depends(get_db)) ->
 def client_config(db: Session = Depends(get_db)) -> dict[str, object]:
     """What the UI needs to know about which optional features are on."""
     conf = runtime_settings.load(db)
-    has_key = bool(conf.get("ai_api_key"))
+    has_key = llm.available(conf, "ai_model", db)
+    pain_ok = llm.available(conf, "pain_model", db)
     return {
         "ai_enabled": bool(conf.get("ai_enabled") and has_key),
         "translate_enabled": str(conf.get("translate_provider") or "none").lower() != "none",
         "translate_target_lang": conf.get("translate_target_lang"),
         "telegram_enabled": settings.telegram_enabled,
         "report_enabled": bool(conf.get("report_enabled")),
-        "pain_enabled": bool(conf.get("pain_enabled") and has_key),
+        "pain_enabled": bool(conf.get("pain_enabled") and pain_ok),
         "pain_min_score": int(conf.get("pain_min_score") or 0),
         "mediacrawler_enabled": bool(str(conf.get("mediacrawler_url") or "").strip()),
         # 需求雷达里要先配置才会抓的两类，侧栏加源时据此提示

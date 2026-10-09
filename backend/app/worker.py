@@ -198,11 +198,10 @@ def report_pass() -> None:
 
 
 def report_write_pass() -> None:
-    """M4（2026-10-09）：日报由这里的 PydanticAI 代理写，不再等宿主机上的 pi。
+    """日报由这里的 PydanticAI 代理写（M4，2026-10-09 起；宿主机上 pi 那条路 10-10 删了）。
 
     三段各用各的事务：认领（改成 running，立刻提交，别人看得到）→ 调模型（几分钟，不占数据库连接）
-    → 落结果。模型调用失败也照样落一个 failed，界面上能看到原因。设置 report_generator=pi 时什么都不做，
-    交回宿主机 runner（回退用）。
+    → 落结果。模型调用失败也照样落一个 failed，界面上能看到原因。
     """
     from .services.agents.registry import ModelUnavailable
     from .services.agents.report import write_report
@@ -211,7 +210,7 @@ def report_write_pass() -> None:
         try:
             with session_scope() as db:
                 conf = runtime_settings.load(db, fresh=True)
-                if not conf.get("report_enabled") or str(conf.get("report_generator") or "agent") != "agent":
+                if not conf.get("report_enabled"):
                     return
                 report = reports.claim_next(db)
                 if report is None:

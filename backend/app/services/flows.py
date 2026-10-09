@@ -676,10 +676,9 @@ def _f_ai_pick(ctx: _Ctx, cfg: dict, items: list[dict], msgs: list[str]) -> list
     for i, it in enumerate(cands, 1):
         note = str(it.get("note") or "").replace("\n", " ")[:200]
         lines.append(f"{i}. {it.get('title') or ''}（{it.get('source') or ''}）{(' —— ' + note) if note else ''}")
-    # 用痛点打分那个模型：便宜、确认能通（默认 ai_model 在 nai 网关上没渠道，见 api/pipelines.py）。
     raw = llm.chat(
         [{"role": "system", "content": AI_PICK_SYSTEM}, {"role": "user", "content": "\n".join(lines)}],
-        ctx.conf, model_key="pain_model", temperature=0.1, timeout=120.0,
+        ctx.conf, model_key="pain_model", purpose="pick", temperature=0.1, timeout=120.0,
     )
     data = llm.parse_json(raw)
     picks = data.get("pick") if isinstance(data, dict) else data

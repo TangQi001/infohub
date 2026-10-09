@@ -44,7 +44,7 @@ class Field:
 # 这里只放一个兜底，表还空着的时候页面上至少有当前值和它。
 MODEL_CHOICES: tuple[str, ...] = ("nai-chat/deepseek-v4.1-flash",)
 # 下拉选项从 ai_providers 来的那几项。
-PROVIDER_MODEL_KEYS = ("model_infohub_report",)
+PROVIDER_MODEL_KEYS = ("model_infohub_report", "ai_model", "pain_model")
 
 EDITABLE: tuple[Field, ...] = (
     # -- translation --------------------------------------------------------
@@ -64,22 +64,19 @@ EDITABLE: tuple[Field, ...] = (
           "正文翻译长度上限", (), "超长文章只翻前这么多字符，避免单篇消耗过大。"),
 
     # -- ai -----------------------------------------------------------------
-    # One endpoint and one key, shared by every model-using feature. Each
-    # feature may override the model, which is how a cheap model can do the
-    # per-post scoring while a stronger one writes the digest.
+    # 模型一律写成「供应商名/模型名」，地址和 key 在「AI 供应商」里（M4，2026-10-10）。
+    # 每个功能可以挂自己的模型：便宜的给逐条打分，强的写日报。
     Field("ai_enabled", "bool", env.ai_enabled, "ai", "启用 AI 摘要"),
-    Field("ai_base_url", "str", env.ai_base_url, "ai", "API 地址", (),
-          "任何兼容 OpenAI 协议的接口都可以。当前用的是 https://nai.artai.cfd/v1。"
-          "注意结尾的 /v1 不能省——省掉后网关会返回 200 加一个 HTML 首页，"
-          "只看状态码的检查会误判成通了。"),
-    Field("ai_api_key", "secret", env.ai_api_key, "ai", "API 密钥"),
-    Field("ai_model", "str", env.ai_model, "ai", "默认模型"),
+    Field("ai_model", "choice", "", "ai", "默认模型", MODEL_CHOICES,
+          "摘要、AI 挑选、写文章、挑号没单独设模型时都用它。下拉里是「AI 供应商」里登记的模型。"),
+    Field("ai_settings_migrated", "bool", False, "ai", "老 AI 通路设置已迁移", (),
+          "内部标记：原来单独的 API 地址和密钥已经迁成「AI 供应商」里的一家。一般不用动。"),
 
     # -- pain radar ---------------------------------------------------------
     Field("pain_enabled", "bool", False, "pain", "启用痛点打分", (),
           "只对勾了「痛点扫描」的源生效，不会去扫整条时间线。"),
-    Field("pain_model", "str", "", "pain", "打分模型", (),
-          "留空则用上面的默认模型。这一步调用量最大，适合挂便宜的模型。"),
+    Field("pain_model", "choice", "", "pain", "打分模型", MODEL_CHOICES,
+          "留空则用默认模型。这一步调用量最大，适合挂便宜的模型。"),
     Field("pain_interval_minutes", "int", 10, "pain", "打分轮次间隔（分钟）"),
     Field("pain_batch", "int", 6, "pain", "每次请求几条", (),
           "一次塞太多，模型容易漏条或串号；漏掉的会被记为「未返回判定」。"),
@@ -95,12 +92,6 @@ EDITABLE: tuple[Field, ...] = (
     Field("report_timezone", "str", "Asia/Shanghai", "report", "日报时区", (),
           "决定「一天」从几点到几点。服务器时钟是 UTC，这里不填对会整体偏 8 小时。"),
     Field("report_retention_days", "int", 120, "report", "日报保留天数", (), "填 0 表示永久保留。"),
-    # M4 AI 代理层（2026-10-09，docs/modules.md）：日报改由 worker 容器里的 PydanticAI 代理写，
-    # 模型和 key 来自「AI 供应商」。pi 那条路（宿主机 report_runner + infohub-report.timer）只留作回退，
-    # 两条路不会抢同一天：选 agent 时 /reports/jobs/next 不再给 runner 发活。
-    Field("report_generator", "choice", "agent", "report", "日报由谁写", ("agent", "pi"),
-          "agent：InfoHub 自己写（用「日报写稿模型」，模型和 key 在「AI 供应商」里）。"
-          "pi：旧路，宿主机上的 pi 写。新路出问题时切回 pi 就行，不用改代码。"),
 
     # -- createhub ----------------------------------------------------------
     # 视频线的开关。每一个都是系统总览页上的一条「连线」：关掉就是把两个模块断开，
@@ -156,7 +147,7 @@ EDITABLE: tuple[Field, ...] = (
     #
     # 键名和 models.yaml 里的渠道名是**一一对应的**：`model_` + 渠道名（横杠换下划线）。
     # 宿主机上的工作台助手（ops_runner.py）每分钟按这个约定把值写回 models.yaml，再渲染成
-    # systemd 读的 models.env（tools/content-pipeline/apply.mjs）。所以改模型在网页上改就行，
+    # systemd 读的 models.env（这套 2026-10-10 删了：模型全走「AI 供应商」，网页上改就生效）。所以改模型在网页上改就行，
     # 不用 ssh 上去改文件；下一次跑的那个单元就用新值。
     Field("model_infohub_report", "choice", "nai-chat/deepseek-v4.1-flash", "models",
           "日报写稿模型", MODEL_CHOICES,
@@ -282,7 +273,7 @@ def save(db: Session, updates: dict[str, Any]) -> dict[str, Any]:
     return load(db, fresh=True)
 
 
-def _provider_choices(db: Session, current: Any) -> list[str]:
+def _provider_choices(db: Session, current: Any, *, allow_empty: bool = False) -> list[str]:
     """「AI 供应商」里启用的每个模型一项（供应商名/模型名）；当前值不在里面也放进去，免得页面上显示成空。"""
     import json
 
@@ -298,7 +289,8 @@ def _provider_choices(db: Session, current: Any) -> list[str]:
     cur = str(current or "").strip()
     if cur and cur not in out:
         out.insert(0, cur)
-    return out or list(MODEL_CHOICES)
+    out = out or list(MODEL_CHOICES)
+    return [""] + out if allow_empty else out
 
 
 def describe(db: Session) -> list[dict[str, Any]]:
@@ -313,7 +305,7 @@ def describe(db: Session) -> list[dict[str, Any]]:
                 "kind": f.kind,
                 "group": f.group,
                 "label": f.label,
-                "choices": _provider_choices(db, value) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
+                "choices": _provider_choices(db, value, allow_empty=f.key == "pain_model") if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
                 "help": f.help,
                 # Never send a stored secret back to the browser; just say whether one is set.
                 "value": "" if f.kind == "secret" else value,

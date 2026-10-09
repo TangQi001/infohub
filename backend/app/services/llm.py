@@ -1,13 +1,14 @@
-"""The one place that talks to a chat model.
+"""The one place that talks to a chat model -- now a thin layer over the M4 agent
+registry (services/agents/registry.py, PydanticAI).
 
-Summaries, pain-point scoring and the report fallback all want the same thing:
-an OpenAI-compatible endpoint, the key and model from runtime settings, and a
-string back. They used to want it in three slightly different ways, which is how
-a project ends up with three different timeouts and two different ideas of what
-an error looks like.
+Summaries, pain-point scoring, AI picking, article writing and account routing all
+want the same thing: a model named in runtime settings, a string back. The model is
+always written `<provider>/<model>`, where the provider is a row in 「AI 供应商」
+(ai_providers); keys and endpoints live there, not in these settings. Every call is
+recorded in ai_usage with its purpose, so cost can be read per feature and per user.
 
-Endpoint choice stays the user's: any OpenAI-compatible base URL works, so this
-runs against the ymo gateway, DeepSeek, OpenAI or something local unchanged.
+2026-10-10: the separate ai_base_url / ai_api_key settings are gone (migrated once
+into a provider by migrate_legacy_settings); pi is no longer used anywhere in InfoHub.
 """
 from __future__ import annotations
 
@@ -16,29 +17,41 @@ import logging
 import re
 from typing import Any
 
-import httpx
+from pydantic_ai import Agent
+from sqlalchemy.orm import Session
 
-from ..config import settings
+from ..db import session_scope
+from .agents import registry
 
 logger = logging.getLogger(__name__)
 
 
 class LLMUnavailable(RuntimeError):
-    """No usable endpoint, or the endpoint refused."""
+    """No usable model configured, or the model call failed."""
 
 
-def resolve(conf: dict | None, *, model_key: str = "ai_model") -> tuple[str, str, str]:
-    """(base_url, api_key, model) from runtime settings, falling back to env.
-
-    `model_key` lets a caller prefer a purpose-specific model -- pain scoring on
-    a cheap one, the daily report on a stronger one -- while sharing the single
-    endpoint and key. A blank override means "use the default model".
-    """
+def spec_for(conf: dict | None, model_key: str = "ai_model") -> str:
+    """The `<provider>/<model>` to use: the purpose-specific setting, else the default model."""
     conf = conf or {}
-    base_url = str(conf.get("ai_base_url") or settings.ai_base_url)
-    api_key = str(conf.get("ai_api_key") or settings.ai_api_key)
-    model = str(conf.get(model_key) or "").strip() or str(conf.get("ai_model") or settings.ai_model)
-    return base_url.rstrip("/"), api_key, model
+    return str(conf.get(model_key) or "").strip() or str(conf.get("ai_model") or "").strip()
+
+
+def available(conf: dict | None, model_key: str = "ai_model", db: Session | None = None) -> bool:
+    """Is there a model for this purpose whose provider exists, is enabled and has a key?"""
+    spec = spec_for(conf, model_key)
+    try:
+        s = registry.parse_spec(spec)
+    except registry.ModelUnavailable:
+        return False
+
+    def check(sess: Session) -> bool:
+        p = registry.provider_by_name(sess, s.provider)
+        return bool(p and p.enabled and p.api_key)
+
+    if db is not None:
+        return check(db)
+    with session_scope() as sess:
+        return check(sess)
 
 
 def chat(
@@ -46,42 +59,31 @@ def chat(
     conf: dict | None = None,
     *,
     model_key: str = "ai_model",
+    purpose: str = "chat",
+    owner_id: int | None = None,
     temperature: float = 0.2,
     timeout: float = 90.0,
     max_tokens: int | None = None,
 ) -> str:
-    base_url, api_key, model = resolve(conf, model_key=model_key)
-    if not api_key:
-        raise LLMUnavailable("没有配置 API 密钥（设置 → AI）")
-
-    body: dict[str, Any] = {"model": model, "messages": messages, "temperature": temperature}
+    """System messages become the agent's instructions, the rest the prompt. Returns the text."""
+    spec = spec_for(conf, model_key)
+    if not spec:
+        raise LLMUnavailable("没有配置模型（设置 → 出片引擎与模型 → 日报与 AI）")
+    system = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")
+    prompt = "\n\n".join(m["content"] for m in messages if m.get("role") != "system")
+    agent = Agent(instructions=system or None)
+    settings: dict[str, Any] = {"temperature": temperature}
     if max_tokens:
-        body["max_tokens"] = max_tokens
-
+        settings["max_tokens"] = max_tokens
     try:
-        with httpx.Client(timeout=timeout, proxy=settings.proxy_or_none) as client:
-            resp = client.post(
-                f"{base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {api_key}"},
-                json=body,
+        with session_scope() as db:
+            result = registry.run_agent(
+                db, agent, prompt, spec=spec, purpose=purpose, owner_id=owner_id,
+                timeout=timeout, model_settings=settings,
             )
-    except httpx.HTTPError as exc:
-        raise LLMUnavailable(f"请求失败：{exc}") from exc
-
-    if resp.status_code >= 400:
-        # Gateways say useful things in the body and nothing in the status line.
-        # Measured: 403 INSUFFICIENT_BALANCE (out of credit) and 404
-        # model_not_found (the gateway quietly dropped that model from its
-        # lineup) are both one-line fixes if you can see the body, and complete
-        # mysteries if all you log is the status code.
-        detail = resp.text[:400].replace("\n", " ")
-        raise LLMUnavailable(f"HTTP {resp.status_code}：{detail}")
-
-    try:
-        data = resp.json()
-        return (data["choices"][0]["message"]["content"] or "").strip()
-    except (ValueError, KeyError, IndexError, TypeError) as exc:
-        raise LLMUnavailable(f"响应结构不认识：{resp.text[:300]}") from exc
+    except registry.ModelUnavailable as exc:
+        raise LLMUnavailable(str(exc)) from exc
+    return str(result.output or "").strip()
 
 
 _FENCE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$", re.I)

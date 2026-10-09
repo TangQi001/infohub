@@ -11,8 +11,6 @@ the work on the host:
                  POST /api/workbench/ops/<id>/result
     every 10 min refresh the beatreel status/template list/model config, so the
                  pages are never stale even when nobody clicks anything
-    every 60 s   copy the daily-report model chosen on the web page into
-                 models.yaml / models.env (apply.mjs --set) for the pi fallback
 
 2026-10-09: the old content-factory state machine and the WorkBuddy tutorial
 actions are gone (the stage desk is in the database now, api/desk.py).
@@ -20,7 +18,7 @@ actions are gone (the stage desk is in the database now, api/desk.py).
 Nothing here spends money: no model calls, no rendering. (Listing a
 gateway's models and editing beatreel's config are free.) The paid work stays
 behind infohub-create (the video runner), which the user switches on and off.
-Standard library only, same as report_runner.py / create_runner.py.
+Standard library only, same as create_runner.py.
 """
 from __future__ import annotations
 
@@ -195,66 +193,6 @@ def beatreel_models(p: dict) -> tuple[bool, str]:
         out["models"] = out["models"][:-20]
         out["truncated"] = True
     return True, json.dumps(out, ensure_ascii=False)
-
-
-MODELS_TOOL = PIPELINE / "content-pipeline" / "apply.mjs"
-# 生效的那份在 ~/.config 下（apply.mjs --set 改的就是它），仓库里的只是默认值。
-MODELS_YAML = next(
-    (p for p in (Path.home() / ".config/content-pipeline/models.yaml",
-                 PIPELINE / "content-pipeline" / "models.yaml") if p.exists()),
-    Path.home() / ".config/content-pipeline/models.yaml",
-)
-# 2026-10-09：只剩日报这一路还读 models.env（pi 回退用，report_runner.py）；老引擎那三路删了。
-MODEL_CHANNELS = ("infohub-report",)
-MODEL_SYNC_EVERY = 60
-
-
-def _yaml_models() -> dict[str, str]:
-    """models.yaml 里每个渠道现在写的是什么。只有「键: 值」一种行，不引 yaml 库（理由见 models.mjs）。"""
-    out: dict[str, str] = {}
-    try:
-        for line in MODELS_YAML.read_text(encoding="utf-8").splitlines():
-            body = line.split("#", 1)[0].rstrip()
-            if not body.startswith(" ") or ":" not in body:
-                continue
-            key, _, val = body.partition(":")
-            if val.strip():
-                out[key.strip()] = val.strip()
-    except OSError:
-        pass
-    return out
-
-
-def sync_models() -> None:
-    if not MODELS_TOOL.exists():
-        return
-    try:
-        raw = api("/settings")
-    except (urllib.error.URLError, OSError, ValueError) as exc:
-        log(f"模型同步：读设置失败 {exc}")
-        return
-    fields = raw if isinstance(raw, list) else (raw.get("fields") or [])
-    chosen = {f["key"]: f.get("value") for f in fields if isinstance(f, dict) and f.get("key")}
-    current = _yaml_models()
-    args: list[str] = []
-    for channel in MODEL_CHANNELS:
-        want = str(chosen.get("model_" + channel.replace("-", "_")) or "").strip()
-        # 设置里没有、或者写得不像 provider/model 的一律不动文件：宁可保持现状，
-        # 也不要把一个跑不通的模型写进产线。
-        if want and "/" in want and want != current.get(channel):
-            args += ["--set", f"{channel}={want}"]
-    if not args:
-        return
-    try:
-        proc = subprocess.run(["node", str(MODELS_TOOL), *args], capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        log(f"模型同步失败：{exc}")
-        return
-    if proc.returncode:
-        log(f"模型同步失败（退出码 {proc.returncode}）：{(proc.stderr or proc.stdout).strip()[:300]}")
-    else:
-        log("模型已按网页上的设置更新：" + "、".join(a for a in args if a != "--set"))
-
 
 
 MODULES_JSON = PIPELINE / "system" / "modules.json"
@@ -586,11 +524,8 @@ def handle(job: dict) -> None:
 
 def main() -> int:
     log(f"started (api {API}, beatreel {BEATREEL}, store {STORE})")
-    last_refresh = last_models = 0.0
+    last_refresh = 0.0
     while True:
-        if time.monotonic() - last_models > MODEL_SYNC_EVERY:
-            last_models = time.monotonic()
-            sync_models()
         if time.monotonic() - last_refresh > REFRESH_EVERY:
             last_refresh = time.monotonic()
             for name, fn in (("beatreel", beatreel_status),):

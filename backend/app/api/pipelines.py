@@ -359,10 +359,9 @@ def draft_pipeline(body: DraftIn, db: Session = Depends(get_db)) -> dict:
     errors 是这张图过不了校验的地方（和 PUT 图时一样的格式）；空列表就是能直接存。
     """
     conf = runtime_settings.load(db)
-    _base_url, api_key, _model = llm.resolve(conf)
-    # 只要有密钥就能用：「启用 AI 摘要」管的是阅读器里的摘要按钮，痛点打分也不看它（pain.py）。
-    if not api_key:
-        raise HTTPException(409, "没配 AI 密钥（设置 → 内容处理 → AI 通路）；也可以不用 AI，直接在流程图上加节点")
+    # 只要模型能用就行：「启用 AI 摘要」管的是阅读器里的摘要按钮，痛点打分也不看它（pain.py）。
+    if not llm.available(conf, "pain_model", db):
+        raise HTTPException(409, "没配可用的模型（设置 → 出片引擎与模型 → AI 供应商 / 日报与 AI）；也可以不用 AI，直接在流程图上加节点")
 
     user = "\n\n".join([
         f"用户的描述：\n{body.description.strip()}",
@@ -374,9 +373,8 @@ def draft_pipeline(body: DraftIn, db: Session = Depends(get_db)) -> dict:
         raw = llm.chat(
             [{"role": "system", "content": DRAFT_SYSTEM}, {"role": "user", "content": user}],
             conf,
-            # 用痛点打分那个模型：起草一条管线是一次性的小活，便宜的够用；而且它是一直在跑、确认能通的那个。
-            # 默认模型（ai_model）2026-10-03 还是 gpt-4o-mini，nai 网关上没有渠道。打分模型留空时 resolve 会退回默认模型。
-            model_key="pain_model",
+            # 用痛点打分那个模型：起草一条管线是一次性的小活，便宜的够用；留空时退回默认模型。
+            model_key="pain_model", purpose="draft",
             temperature=0.2,
             timeout=120.0,
         )
