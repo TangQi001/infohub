@@ -50,9 +50,10 @@ watch.mjs → 分发器）不变，只是多认几个 options。
 | generate.video | generate | items → videos | engine(choice: follow/legacy/beatreel), template(template), aspect(choice: ""/9:16/16:9), brief(text), screenshots(bool)；老引擎（when engine∈follow/legacy）：write_model、render_model、image_model(choice: "" + 设置里对应那项的选项)；beatreel（when engine∈follow/beatreel）：beatreel_llm、beatreel_image、beatreel_voice(str) | 排进视频队列出片；模型留空 = 跟设置走 |
 | review.gate | review | videos → videos | mode(choice: auto/manual，默认 auto) | auto：出完直接发；manual：停在稿件台「待确认」 |
 | publish.accounts | publish | videos → – | targets(platform_accounts) | 发到哪些平台、哪个号 |
+| publish.article | publish | items → – | targets(article_accounts), write(choice: ai/as_is), instruction(text), mode(choice: follow/draft/publish), tags(str) | 图文发布：把素材写成文章（或原样）排进 article_posts，发到知乎、CSDN；不经过视频队列，详见 docs/articles.md |
 
 字段（fields 里每项）：`{key, kind, label, help, default, choices?, when?}`，kind 是：
-`str` `text` `int` `bool` `choice` `time` `folder` `template` `platform_accounts`。
+`str` `text` `int` `bool` `choice` `time` `folder` `template` `platform_accounts` `article_accounts`（值同 platform_accounts，平台只能是知乎、CSDN）。
 
 - `when`（可选）：`{"field": "engine", "in": ["follow", "legacy"]}`——同一个节点里 `field` 那一项的值在 `in` 里才显示这一项。
   只管表单显示：藏起来的字段照样校验、照样存、照样进快照（换回那个引擎时原来的值还在）。
