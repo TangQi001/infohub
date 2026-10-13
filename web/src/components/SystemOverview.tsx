@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState } from 'react'
 import { api, type ModuleState, type SystemModule, type SystemOverview as Overview } from '../lib/api'
-import { Toggle } from './Settings'
+import OperationsPage from './Operations'
+import { settingsTarget, type OpenSettings } from '../lib/settingsTargets'
 
 /**
  * 系统总览：服务器上的服务分成几条线，每个模块现在怎么样、彼此怎么连。
@@ -126,7 +127,7 @@ function ModuleCard({
   )
 }
 
-export default function SystemOverview() {
+export default function SystemOverview({ onOpenSettings }: { onOpenSettings: OpenSettings }) {
   const [data, setData] = useState<Overview | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [open, setOpen] = useState<string | null>(null)
@@ -155,25 +156,6 @@ export default function SystemOverview() {
     return c
   }, [modules])
 
-  const flip = async (key: string, value: boolean) => {
-    if (
-      key === 'publish_enabled' &&
-      value &&
-      !window.confirm('打开发布队列后，稿件台里排进队列的片子会按节奏真的发到平台上，发出去就收不回。确定打开？')
-    ) {
-      return
-    }
-    setBusyKey(key)
-    try {
-      await api.saveSettings({ [key]: value })
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusyKey(null)
-    }
-  }
-
   const edges = data?.edges ?? []
 
   return (
@@ -182,7 +164,7 @@ export default function SystemOverview() {
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">🗺️ 系统总览</h2>
           <p className="mt-0.5 text-xs text-ink-soft">
-            服务器上的服务分成几条线。点模块看详情；连线上的开关就是设置里的同名开关，关掉就是把两个模块断开。
+            服务器上的服务分成几条线。点模块看详情；这里查看模块状态和连接；修改配置请进入设置中心。
           </p>
         </div>
         {data?.generated_at && (
@@ -272,20 +254,16 @@ export default function SystemOverview() {
                     <span className="ml-2 text-ink-soft">{e.label}</span>
                   </span>
                   {e.setting ? (
-                    busyKey === e.setting ? (
-                      <span className="text-ink-soft">保存中…</span>
-                    ) : (
-                      <Toggle on={on} onChange={(v) => void flip(e.setting!, e.invert ? !v : v)} />
-                    )
-                  ) : (
-                    <span className="text-[11px] text-ink-soft">固定</span>
-                  )}
+                    <button className="shrink-0 text-xs text-accent hover:underline"
+                      onClick={() => onOpenSettings(...settingsTarget(e.setting))}>去设置 →</button>
+                  ) : <span className="text-[11px] text-ink-soft">固定</span>}
                 </div>
               )
             })}
           </div>
         </section>
       )}
+      <OperationsPage embedded onOpenSettings={onOpenSettings} />
     </section>
   )
 }

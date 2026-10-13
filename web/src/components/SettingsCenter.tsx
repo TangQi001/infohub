@@ -8,10 +8,9 @@ import FeedIcon from './FeedIcon'
 import BeatreelModels from './BeatreelModels'
 import AIProviders from './AIProviders'
 import Personal from './Personal'
-import { EnginePage } from './Workbench'
+import EngineSettings from './EngineSettings'
 import AccountsPage from './Accounts'
 import ModulesPage from './Modules'
-import PublishLogPage from './PublishLog'
 import { HOME_CARDS } from './Home'
 import { SIDEBAR_MODULES } from './Sidebar'
 
@@ -25,7 +24,7 @@ import { SIDEBAR_MODULES } from './Sidebar'
 
 type Render =
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
-  | 'modules' | 'publishlog' | 'personal'
+  | 'modules' | 'personal'
 
 interface TabDef {
   id: string
@@ -75,19 +74,19 @@ const MODULES: ModuleDef[] = [
     tabs: [
       { id: 'translation', label: '翻译', group: 'translation' },
       { id: 'ai', label: 'AI 摘要', group: 'ai', hint: '模型都写成「供应商/模型」，网关和 key 在「出片引擎与模型 → AI 供应商」里。' },
-      { id: 'pain', label: '痛点雷达', group: 'pain', hint: '打分模型在「🧠 模型设置 → 日报与 AI」里选。' },
+      { id: 'pain', label: '痛点雷达', group: 'pain', hint: '打分模型在「出片引擎与模型 → 日报与 AI」里选。' },
     ],
   },
   {
     id: 'models',
     icon: '🛠️',
     label: '出片引擎与模型',
-    desc: '先选出片引擎和模板，再给每个引擎配它写稿、生图、配音用的模型。保存后从下一条任务开始生效。',
+    desc: '配置默认模板、画面方向、模型和供应商。任务进度、成片预览与审核在「审核与成片」查看。',
     tabs: [
       {
         id: 'engine',
         label: '出片引擎',
-        // 整页就是原来工作台的「出片引擎」页（选引擎、选模板、beatreel 状态、助手记录），
+        // 默认模板和画面方向使用设置中心统一草稿与保存按钮。
         // keys 只是认领这三个键，免得它们掉进「其他」。
         render: 'engine',
         keys: ['createhub_beatreel_template', 'createhub_beatreel_aspect'],
@@ -136,7 +135,7 @@ const MODULES: ModuleDef[] = [
     id: 'publish',
     icon: '🚀',
     label: '发布',
-    desc: '稿件台通过的片子怎么发：发不发、几点发、多久发一条；各平台的账号和扫码登录；每次发布的记录。',
+    desc: '配置发布开关、时间窗口、间隔与平台账号。发布队列和结果在「发布记录」查看。',
     tabs: [
       {
         id: 'queue',
@@ -152,7 +151,6 @@ const MODULES: ModuleDef[] = [
         group: 'articles',
         hint: '知乎、CSDN 等图文平台。账号在「自媒体账号」这一页添加、扫码登录。',
       },
-      { id: 'log', label: '发布记录', render: 'publishlog' },
     ],
   },
   {
@@ -160,7 +158,7 @@ const MODULES: ModuleDef[] = [
     icon: '🧱',
     label: '平台',
     desc: 'CreateHub 由哪些模块拼成、每个跑在哪、现在好不好。',
-    tabs: [{ id: 'modules', label: '模块', render: 'modules' }],
+    tabs: [{ id: 'modules', label: '模块状态', render: 'modules' }],
   },
   {
     id: 'ui',
@@ -285,7 +283,7 @@ export default function SettingsCenter({
     if (
       turningOn('publish_enabled') &&
       !window.confirm(
-        `打开发布队列后，稿件台里排进队列的片子会按节奏真的发到平台上${draft.publish_private ? '（测试模式：仅自己可见）' : '，公开可见'}。确定打开？`,
+        `打开发布队列后，审核与成片里排进队列的片子会按节奏真的发到平台上${draft.publish_private ? '（测试模式：仅自己可见）' : '，公开可见'}。确定打开？`,
       )
     ) {
       return
@@ -337,7 +335,7 @@ export default function SettingsCenter({
           )
         })}
         <p className="mt-auto px-4 pt-4 text-[11px] leading-relaxed text-ink-soft">
-          「界面模块」只存在当前浏览器；其余各页对整个服务端生效。
+          「我的偏好」只影响自己，「界面模块」只影响当前浏览器；其余配置对全局生效。
         </p>
       </aside>
 
@@ -423,13 +421,13 @@ export default function SettingsCenter({
 
           {render === 'engine' && (
             <div className="flex min-h-full">
-              <EnginePage />
+              <EngineSettings template={String(draft.createhub_beatreel_template ?? 'auto')}
+                aspect={String(draft.createhub_beatreel_aspect ?? '')}
+                onChange={(key, value) => setDraft((d) => ({ ...d, [key]: value }))} />
             </div>
           )}
 
           {render === 'accounts' && <AccountsPage />}
-
-          {render === 'publishlog' && <PublishLogPage />}
 
           {render === 'modules' && (
             <ModulesPage
@@ -446,7 +444,7 @@ export default function SettingsCenter({
           {render === 'beatreel' && (
             <div className="mx-auto w-full max-w-2xl px-5 py-4 pb-10">
               <p className="mb-3 text-xs leading-relaxed text-ink-soft">
-                这一页每一项单独保存（顶上的「保存」管不到这里）：beatreel 是独立服务，改动由服务器上的工作台助手转交给它，几秒后生效。
+                以下模型按环节保存；默认模板和画面方向使用设置中心顶部的保存按钮。改动从下一条任务开始生效。
               </p>
               <BeatreelModels />
             </div>

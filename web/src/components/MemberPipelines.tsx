@@ -39,7 +39,7 @@ export default function MemberPipelines() {
   const button = 'rounded-md border border-line px-3 py-1.5 text-sm hover:bg-surface-alt disabled:opacity-40'
   return <div className="mx-auto max-w-3xl space-y-5 p-6">
     <h2 className="font-semibold">我的视频管线</h2>
-    <p className="text-sm text-ink-soft">每次从自己的素材包取一份尚未排片的内容。出好后到「我的稿件」审核，出片受每日额度限制。</p>
+    <p className="text-sm text-ink-soft">每次从自己的素材包取一份尚未排片的内容。出好后到「审核与成片」审核，出片受每日额度限制。</p>
     {message && <p role="status" className="text-sm text-accent">{message}</p>}
     <div className="space-y-3">{pipes.map((p) => <article key={p.id} className="space-y-2 rounded-lg border border-line p-4">
       <div className="flex items-center gap-3"><h3 className="mr-auto font-medium">{p.name}</h3>

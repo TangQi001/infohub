@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   api,
   type CreateTaskStatus,
-  type EngineInfo,
   type AssetGroup,
   type FileItem,
   type FileListing,
@@ -16,6 +15,9 @@ import PipelinesPage from './Pipelines'
 import ArchivePage from './Archive'
 import ArticlesPage from './Articles'
 import DeskPage from './Desk'
+import PublishLogPage from './PublishLog'
+import OperationsPage from './Operations'
+import type { OpenSettings } from '../lib/settingsTargets'
 
 /**
  * CreateHub 工作台（2026-10-03）：产线的素材、稿件和引擎都在这里看、在这里点。
@@ -26,7 +28,7 @@ import DeskPage from './Desk'
  * 所以按钮点下去是「已提交」，几秒后刷新才看到结果。
  */
 
-export type WorkbenchPage = 'articles' | 'files' | 'pipelines' | 'archive' | 'uploads' | 'factory' | 'engine'
+export type WorkbenchPage = 'articles' | 'files' | 'pipelines' | 'archive' | 'uploads' | 'factory' | 'engine' | 'publish-log'
 
 const TASK_STATUS: Record<CreateTaskStatus, string> = {
   pending: '排队中',
@@ -280,7 +282,7 @@ export function UploadsPage({ onQueued, hint }: { onQueued: () => void; hint?: R
       title="📥 上传素材"
       hint={
         hint ??
-        '把一份图文素材（Markdown / 文本 + 截图，可以是你自己写的教程、产品说明、操作记录）传上来，做成一条视频。素材包一律交给 beatreel 引擎：文字当正文，图片按说明配到讲它的那几句。出完进「稿件台 → 待确认」等你看。'
+        '把一份图文素材（Markdown / 文本 + 截图，可以是你自己写的教程、产品说明、操作记录）传上来，做成一条视频。素材包一律交给 beatreel 引擎：文字当正文，图片按说明配到讲它的那几句。出完进「审核与成片 → 待确认」等你看。'
       }
     >
       <div
@@ -405,147 +407,6 @@ export function UploadsPage({ onQueued, hint }: { onQueued: () => void; hint?: R
           </article>
         ))}
       </div>
-    </Page>
-  )
-}
-
-// ============================================================== 出片引擎
-export function EnginePage() {
-  const [info, setInfo] = useState<EngineInfo | null>(null)
-  const [log, setLog] = useState<OpsRequest[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  const [tplFilter, setTplFilter] = useState('')
-
-  const load = useCallback(() => {
-    api.engine().then(setInfo).catch((err) => setError(errText(err)))
-    api.ops().then(setLog).catch(() => undefined)
-  }, [])
-  const ops = useOps(load)
-  useEffect(() => {
-    load()
-  }, [load])
-
-  const save = async (patch: Record<string, string>) => {
-    setMsg(null)
-    try {
-      await api.saveSettings(patch)
-      setMsg({ ok: true, text: '已保存：之后才认领的任务按新设置出片' })
-      load()
-    } catch (err) {
-      setMsg({ ok: false, text: errText(err) })
-    }
-  }
-
-  const b = info?.beatreel
-  const templates = (b?.templates || []).filter(
-    (t) => !tplFilter || `${t.id}${t.name}${t.tagline}${t.category}`.toLowerCase().includes(tplFilter.toLowerCase()),
-  )
-
-  return (
-    <Page
-      title="🛠️ 出片引擎"
-      hint="出片引擎是 beatreel（独立的开源引擎 TangQi001/beatreel）：AI 选模板、写分镜、配音、渲染。出来的片子进稿件台「待确认」。2026-10-09 老引擎（pi + tuoken）删了。"
-      actions={
-        <button disabled={!!ops.busy} onClick={() => void ops.run('st', () => api.runOps('beatreel_status'))} className={btn}>
-          {ops.busy ? '检查中…' : '检查 beatreel'}
-        </button>
-      }
-    >
-      {error && <p className="text-xs text-accent">{error}</p>}
-      <Msg msg={ops.msg} />
-      <Msg msg={msg} />
-
-      <h3 className="mt-6 mb-2 text-xs font-semibold text-ink-soft">beatreel</h3>
-      {!b ? (
-        <p className="text-xs text-ink-soft">还没有状态：点右上角「检查 beatreel」。</p>
-      ) : (
-        <div className="space-y-3 text-xs">
-          <p className={b.error ? 'text-accent' : 'text-ok'}>
-            {b.error || `运行中 · 版本 ${b.health?.version} · ${b.templates?.length ?? 0} 个模板`}
-            <span className="text-ink-soft"> · 检查于 {timeLabel(b.checked_at)}</span>
-          </p>
-          {info && (
-            <div className="flex flex-wrap items-center gap-2">
-              <span>模板</span>
-              <select
-                value={info.template}
-                onChange={(e) => void save({ createhub_beatreel_template: e.target.value })}
-                className="max-w-[24rem] rounded-md border border-line bg-surface px-2 py-1"
-              >
-                <option value="auto">auto（AI 按素材挑）</option>
-                {(b.templates || []).map((t) => (
-                  <option key={t.id} value={t.id}>
-                    {t.category} · {t.name}（{t.aspect}）
-                  </option>
-                ))}
-              </select>
-              <span className="ml-3">画面方向</span>
-              <select
-                value={info.aspect}
-                onChange={(e) => void save({ createhub_beatreel_aspect: e.target.value })}
-                className="rounded-md border border-line bg-surface px-2 py-1"
-              >
-                <option value="">模板 / AI 决定</option>
-                <option value="9:16">竖屏 9:16</option>
-                <option value="16:9">横屏 16:9</option>
-              </select>
-            </div>
-          )}
-          {(b.jobs || []).length > 0 && (
-            <div>
-              <p className="mb-1 font-medium text-ink-soft">最近的 beatreel 任务</p>
-              <ul className="space-y-0.5">
-                {(b.jobs || []).map((j) => (
-                  <li key={j.id} className="flex gap-2">
-                    <span className="font-mono text-ink-soft">{j.id}</span>
-                    <span className="truncate">{j.title || j.topic}</span>
-                    <span className="ml-auto">{j.state}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
-          )}
-          <details>
-            <summary className="cursor-pointer text-ink-soft">浏览全部模板</summary>
-            <input
-              value={tplFilter}
-              onChange={(e) => setTplFilter(e.target.value)}
-              placeholder="搜模板：读书、科技、教程……"
-              className="mt-2 w-full rounded-md border border-line bg-surface px-2 py-1"
-            />
-            <ul className="mt-2 grid gap-1.5 md:grid-cols-2">
-              {templates.map((t) => (
-                <li key={t.id} className="rounded border border-line p-2">
-                  <p className="font-medium">
-                    {t.name} <span className="font-mono text-[10px] text-ink-soft">{t.id}</span>
-                  </p>
-                  <p className="text-ink-soft">
-                    {t.category} · {t.aspect} · {t.tagline}
-                  </p>
-                </li>
-              ))}
-            </ul>
-          </details>
-        </div>
-      )}
-
-      <h3 className="mt-6 mb-2 text-xs font-semibold text-ink-soft">工作台助手最近做的事</h3>
-      <ul className="space-y-1 text-xs">
-        {log.map((r) => (
-          <li key={r.id} className="flex gap-2">
-            <span className="shrink-0 text-ink-soft">{timeLabel(r.created_at)}</span>
-            <span className="shrink-0">{r.label}</span>
-            <span className="truncate text-ink-soft" title={r.result || ''}>
-              {r.result || ''}
-            </span>
-            <span className={`ml-auto shrink-0 ${r.status === 'failed' ? 'text-accent' : r.status === 'done' ? 'text-ok' : 'text-ink-soft'}`}>
-              {r.status === 'pending' ? '排队' : r.status === 'running' ? '在做' : r.status === 'done' ? '完成' : '失败'}
-            </span>
-          </li>
-        ))}
-        {log.length === 0 && <li className="text-ink-soft">还没有记录</li>}
-      </ul>
     </Page>
   )
 }
@@ -1449,8 +1310,10 @@ function DataTabs({ page, onPage, children }: { page: WorkbenchPage; onPage: (p:
 }
 
 export default function Workbench({
-  page, onQueued, onPage,
+  page, onQueued, onPage, onOpenSettings, taskId,
 }: {
+  taskId?: number
+  onOpenSettings: OpenSettings
   page: WorkbenchPage
   onQueued: () => void
   onPage: (p: WorkbenchPage) => void
@@ -1469,9 +1332,15 @@ export default function Workbench({
     )
   }
   if (page === 'pipelines') return <PipelinesPage onQueued={onQueued} />
-  // 稿件台（M6，2026-10-09 起在数据库里）。页面 id 还叫 factory，老书签照样能进。
-  if (page === 'factory') return <DeskPage />
+  // 审核与成片（M6，2026-10-09 起在数据库里）。页面 id 还叫 factory，老书签照样能进。
+  if (page === 'factory') return <DeskPage initialTaskId={taskId} />
   if (page === 'articles') return <ArticlesPage />
+  if (page === 'publish-log') return (
+    <Page title="🚀 发布记录" hint="查看发布队列和各平台结果。账号、发布开关与时间规则统一在设置中心管理。"
+      actions={<button className={btn} onClick={() => onOpenSettings('publish', 'queue')}>发布设置 →</button>}>
+      <PublishLogPage />
+    </Page>
+  )
   // 「出片引擎」2026-10-05 搬进了设置中心；老链接点进来还能看到同一页。
-  return <EnginePage />
+  return <OperationsPage onOpenSettings={onOpenSettings} />
 }

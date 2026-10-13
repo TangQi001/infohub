@@ -96,13 +96,13 @@ export default function StageOverview({ onSelect }: { onSelect: (s: Selection) =
           tone: (c?.failed ?? 0) > 0 ? 'warn' : undefined,
           go: { type: 'workbench', page: 'factory' },
         },
-        { label: '出片引擎', value: 'beatreel', go: { type: 'create-settings', module: 'models' } },
+        { label: '成片查看', value: '打开', go: { type: 'workbench', page: 'factory' } },
       ],
     },
     {
       no: '④',
       title: '发布',
-      desc: '出好的片子在稿件台过一眼，通过后发到各平台；图文发到知乎、CSDN。',
+      desc: '出好的片子在审核与成片过一眼，通过后发到各平台；图文发到知乎、CSDN。',
       cells: [
         {
           label: '待确认',

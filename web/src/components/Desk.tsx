@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, waitOps, type DeskItem, type DeskItemFull, type DeskList, type DeskView, type PublishResult } from '../lib/api'
 import { useAuth } from './Auth'
 
 /**
- * 稿件台（M6，2026-10-09）：一条内容从出片、成稿、审核到发布都在这一页。
+ * 审核与成片（M6，2026-10-09）：一条内容从出片、成稿、审核到发布都在这一页。
  * 数据在 InfoHub 数据库里（create_tasks 的审核和发布字段），网页直接改，不再经宿主机改 index.md。
  * 成员也用这一页，只看得到自己的；通过时选的发布账号只会是内容主人自己的号（发布队列按主人选号，2026-10-10）。
  */
@@ -46,17 +46,21 @@ function stateLabel(it: DeskItem): { text: string; tone: 'ok' | 'bad' | 'soft' }
   if (it.publish_status === 'failed') return { text: '发布失败', tone: 'bad' }
   if (it.review_status === 'approved') return { text: '已通过', tone: 'ok' }
   if (it.review_status === 'rejected') return { text: '已退回', tone: 'bad' }
-  if (it.review_status === 'archived') return { text: '老片子', tone: 'soft' }
-  return { text: '待确认', tone: 'soft' }
+  if (it.review_status === 'archived') return { text: '历史成片', tone: 'soft' }
+  return { text: '待审核', tone: 'soft' }
 }
 
-export default function DeskPage() {
+export default function DeskPage({ initialTaskId }: { initialTaskId?: number } = {}) {
   const { me } = useAuth()
   const admin = me.role === 'admin'
-  const [view, setView] = useState<DeskView>('review')
+  const [view, setView] = useState<DeskView>(initialTaskId ? 'all' : 'review')
   const [list, setList] = useState<DeskList | null>(null)
-  const [openId, setOpenId] = useState<number | null>(null)
+  const [openId, setOpenId] = useState<number | null>(initialTaskId ?? null)
   const [error, setError] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
+  const [feedback, setFeedback] = useState<string | null>(null)
+  const detailPane = useRef<HTMLDivElement>(null)
+  useEffect(() => { if (detailPane.current) detailPane.current.scrollTop = 0 }, [openId])
 
   const load = useCallback(
     () =>
@@ -75,17 +79,26 @@ export default function DeskPage() {
     return () => window.clearInterval(t)
   }, [load])
 
+  const visible = useMemo(() => (list?.items ?? []).filter((item) =>
+    !query.trim() || [item.title, item.source_title, item.owner].filter(Boolean).join(' ').toLowerCase().includes(query.trim().toLowerCase())
+  ), [list, query])
+  useEffect(() => {
+    if (!list) return
+    setOpenId((current) => visible.some((item) => item.id === current) || (!query && current === initialTaskId) ? current : visible[0]?.id ?? null)
+  }, [visible, list, initialTaskId, query])
+  const labels: Record<DeskView, string> = { making: '制作进度', review: '待审核', approved: '已通过', published: '已发布', rejected: '已退回', all: '全部成片' }
+
   return (
-    <section className="flex min-w-[24rem] flex-1 flex-col overflow-y-auto">
+    <section className="flex min-w-0 flex-1 flex-col overflow-y-auto">
       <header className="sticky top-0 z-10 border-b border-line bg-surface/95 px-5 py-3">
         <div className="flex items-center gap-3">
-          <h2 className="text-sm font-semibold">🗂️ 稿件台</h2>
+          <h2 className="text-sm font-semibold">🗂️ 审核与成片</h2>
           <button onClick={() => void load()} className={`${btn} ml-auto`}>
             刷新
           </button>
         </div>
         <p className="mt-0.5 text-xs text-ink-soft">
-          出好的片子在这里看、改标题话题、通过或退回。{admin ? '' : '你只看得到自己的稿件。'}
+          先看片和核对文案，再通过或退回；重做要求只影响这一条稿件。{admin ? '' : '你只看得到自己的稿件。'}
         </p>
         <nav className="mt-2 flex flex-wrap gap-1.5 text-xs">
           {(list?.views || []).map((v) => (
@@ -97,7 +110,7 @@ export default function DeskPage() {
               }}
               className={`rounded-md border px-2.5 py-1 ${view === v.id ? 'border-accent bg-accent/12 text-accent' : 'border-line hover:bg-surface-alt'}`}
             >
-              {v.label} <span className="text-ink-soft">{v.count}</span>
+              {labels[v.id]} <span className="text-ink-soft">{v.count}</span>
             </button>
           ))}
         </nav>
@@ -105,16 +118,21 @@ export default function DeskPage() {
       <div className="px-5 py-3">
         <p className="mb-2 text-[11px] text-ink-soft">{VIEW_HINT[view]}</p>
         {error && <p className="mb-2 text-xs text-accent">{error}</p>}
-        <div className="flex gap-4">
-          <ul className="w-2/5 min-w-[16rem] space-y-1.5">
-            {(list?.items || []).map((it) => {
+        {feedback && <p role="status" className="mb-3 rounded-md bg-ok/10 px-3 py-2 text-sm text-ok">{feedback}</p>}
+        <label className="mb-4 flex items-center gap-3 text-xs text-ink-soft">
+          <span className="shrink-0">查找稿件</span><input value={query} onChange={(e) => setQuery(e.target.value)}
+            placeholder="搜索标题、素材或作者" className="w-full max-w-md rounded-md border border-line bg-surface px-3 py-2 text-sm" />
+        </label>
+        <div className="grid items-start gap-5 lg:grid-cols-[minmax(15rem,0.85fr)_minmax(0,1.6fr)]">
+          <ul className="min-w-0 space-y-2">
+            {visible.map((it) => {
               const st = stateLabel(it)
               return (
                 <li
                   key={it.id}
-                  onClick={() => setOpenId(it.id)}
                   className={`cursor-pointer rounded-lg border p-2.5 text-xs ${openId === it.id ? 'border-accent bg-accent/5' : 'border-line bg-surface hover:bg-surface-alt/60'}`}
                 >
+                  <button type="button" aria-pressed={openId === it.id} onClick={() => setOpenId(it.id)} className="w-full text-left outline-none focus-visible:ring-2 focus-visible:ring-accent">
                   <div className="flex items-center gap-1.5 text-[11px] text-ink-soft">
                     <span>{KIND[it.kind] ?? it.kind}</span>
                     {it.has_video && <span>🎬</span>}
@@ -123,16 +141,17 @@ export default function DeskPage() {
                   </div>
                   <p className="mt-0.5 font-medium leading-snug">{it.title}</p>
                   <p className="text-[11px] text-ink-soft">{when(it.finished_at || it.requested_at)}</p>
+                  </button>
                 </li>
               )
             })}
-            {list && list.items.length === 0 && <p className="py-6 text-center text-xs text-ink-soft">这一栏是空的</p>}
+            {list && visible.length === 0 && <p className="py-6 text-center text-xs text-ink-soft">{query ? '没有找到匹配的稿件' : '暂无这一状态的稿件'}</p>}
           </ul>
-          <div className="sticky top-32 max-h-[calc(100vh-10rem)] min-w-0 flex-1 overflow-y-auto rounded-lg border border-line bg-surface p-4 text-xs">
+          <div ref={detailPane} className="min-w-0 rounded-lg border border-line bg-surface p-5 text-sm lg:sticky lg:top-36 lg:max-h-[calc(100dvh-12rem)] lg:overflow-y-auto">
             {openId === null ? (
-              <p className="text-ink-soft">点左边一条看详情。</p>
+              <p className="text-ink-soft">选择稿件后，在这里预览视频、核对文案和审核。</p>
             ) : (
-              <DeskDetail key={openId} id={openId} admin={admin} onChanged={() => void load()} />
+              <DeskDetail key={openId} id={openId} admin={admin} onFeedback={setFeedback} onChanged={() => void load()} />
             )}
           </div>
         </div>
@@ -141,7 +160,7 @@ export default function DeskPage() {
   )
 }
 
-function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onChanged: () => void }) {
+function DeskDetail({ id, admin, onChanged, onFeedback }: { id: number; admin: boolean; onChanged: () => void; onFeedback: (message: string) => void }) {
   const [it, setIt] = useState<DeskItemFull | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, setBusy] = useState(false)
@@ -150,7 +169,12 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
   const [redoNote, setRedoNote] = useState<string | null>(null)
 
   useEffect(() => {
-    api.deskItem(id).then(setIt).catch((err) => setMsg({ ok: false, text: errText(err) }))
+    let alive = true
+    const load = () => api.deskItem(id).then((item) => { if (alive) setIt(item) })
+      .catch((err) => { if (alive) setMsg({ ok: false, text: errText(err) }) })
+    void load()
+    const timer = window.setInterval(() => void load(), 30_000)
+    return () => { alive = false; window.clearInterval(timer) }
   }, [id])
 
   const act = async (fn: () => Promise<DeskItemFull | void>, ok: string) => {
@@ -160,6 +184,7 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
       const next = await fn()
       if (next) setIt(next)
       setMsg({ ok: true, text: ok })
+      onFeedback(ok)
       onChanged()
       return true
     } catch (err) {
@@ -194,7 +219,11 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
       </p>
       {it.source_title && it.source_title !== it.title && <p className="mt-1 text-[11px] text-ink-soft">素材：{it.source_title}</p>}
 
-      {it.has_video && <video controls preload="metadata" src={api.createVideoUrl(it.id)} className="mt-3 max-h-[28rem] w-full rounded-md bg-black" />}
+      {it.has_video && <div className="mt-3 flex items-center justify-between text-xs">
+        <span className="font-medium text-ink-soft">成片预览</span>
+        <a href={api.createVideoUrl(it.id)} target="_blank" rel="noreferrer" className="text-accent hover:underline">在新窗口观看 ↗</a>
+      </div>}
+      {it.has_video && <video controls preload="metadata" src={api.createVideoUrl(it.id)} className="mt-3 max-h-[32rem] w-full rounded-md bg-black" />}
       {it.status === 'failed' && it.error && <p className="mt-3 rounded bg-surface-alt p-2 text-accent">{it.error}</p>}
       {it.unsourced.length > 0 && (
         <p className="mt-3 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2">
@@ -241,12 +270,12 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
             onClick={() => setApproving(true)}
             className={btnPrimary}
           >
-            通过
+            通过审核
           </button>
         )}
         {ready && !published && it.review_status === 'approved' && (
-          <button disabled={busy} onClick={() => void act(() => api.deskUnapprove(it.id), '已撤回到待确认')} className={btn}>
-            撤回到待确认
+          <button disabled={busy} onClick={() => void act(() => api.deskUnapprove(it.id), '已撤回到待审核')} className={btn}>
+            撤回到待审核
           </button>
         )}
         {(it.publish_status === 'failed' || it.publish_status === 'partial') && (
@@ -289,7 +318,7 @@ function DeskDetail({ id, admin, onChanged }: { id: number; admin: boolean; onCh
             value={redoNote}
             onChange={(e) => setRedoNote(e.target.value)}
             rows={3}
-            placeholder="这次要改什么（可选）：比如「开头更直接」「别提价格」「换个竖屏模板」"
+            placeholder="本次重做要求（可选）：比如「开头更直接」「别提价格」"
             className={input}
           />
           <p className="text-[11px] text-ink-soft">重做是再出一次片，要再花一次钱{admin ? '' : '，占你今天的出片额度'}。</p>
@@ -363,10 +392,10 @@ function MetaEditor({
   const [tags, setTags] = useState(item.tags.join(' '))
   return (
     <div className="mt-3 space-y-2 rounded-lg border border-line p-3">
-      <input className={input} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="发布标题" />
-      <input className={input} value={short} onChange={(e) => setShort(e.target.value)} placeholder="短标题（封面上的字，可选）" />
-      <textarea className={input} rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="简介" />
-      <input className={input} value={tags} onChange={(e) => setTags(e.target.value)} placeholder="话题，空格隔开（不用写 #）" />
+      <input aria-label="发布标题" className={input} value={title} onChange={(e) => setTitle(e.target.value)} placeholder="发布标题" />
+      <input aria-label="封面短标题" className={input} value={short} onChange={(e) => setShort(e.target.value)} placeholder="短标题（封面上的字，可选）" />
+      <textarea aria-label="发布简介" className={input} rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder="简介" />
+      <input aria-label="发布话题" className={input} value={tags} onChange={(e) => setTags(e.target.value)} placeholder="话题，空格隔开（不用写 #）" />
       <p className="text-[11px] text-ink-soft">只改发布时用的文字，不重新出片。</p>
       <div className="flex gap-2">
         <button

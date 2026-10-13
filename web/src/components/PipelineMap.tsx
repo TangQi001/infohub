@@ -9,7 +9,7 @@ import {
   type SystemModule,
   type SystemOverview as Overview,
 } from '../lib/api'
-import BeatreelModels from './BeatreelModels'
+import { settingsTarget, type OpenSettings } from '../lib/settingsTargets'
 import {
   CATEGORY_ICON,
   GraphSaveError,
@@ -43,11 +43,8 @@ import { Toggle } from './Settings'
  * 画布能缩放、能拖：滚轮以鼠标位置为中心缩放；左键在空白处拖、右键或中键在任何地方拖都是平移；
  * 触屏两指捏合缩放。视角放在组件状态里，30 秒一次的刷新不会把它打回原样。
  *
- * 点一个模块，右边出它的状态、说明和**能直接改的设置**：
- *   - 设置项来自 modules.json 里这个模块的 settings 列表，就是设置中心里的同名键，改一处两处都变。
- *   - 模型按约定找：模块的 model_channel 加前缀 `model_`、横杠换下划线，就是设置键。
- *   - engine_config: "beatreel" 的模块带上 beatreel 自己的模型设置（写分镜、生图、配音）。
- *   - 箭头上带开关的连线，也在两端模块的面板里列出来。
+ * 全局模块面板只展示状态和当前配置，并链接到设置中心。
+ * 视频管线自己的素材、节点和连线在图上编辑。
  */
 
 const NODE_W = 184
@@ -362,7 +359,7 @@ type Save = (key: string, value: unknown) => Promise<void>
 /** 正在从一个管线节点右边的小圆点往外拖线。x/y 是指针在画布坐标里的位置。 */
 type Connecting = { pid: number; from: string; moduleId: string; x: number; y: number; target: string | null; problem: string | null }
 
-export default function PipelineMap() {
+export default function PipelineMap({ onOpenSettings }: { onOpenSettings: OpenSettings }) {
   const [data, setData] = useState<Overview | null>(null)
   const [fields, setFields] = useState<SettingField[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -1038,31 +1035,8 @@ export default function PipelineMap() {
     e.preventDefault()
   }
 
-  // ------------------------------------------------------------------ 保存
-  const save: Save = async (key, value) => {
-    if (
-      key === 'publish_enabled' &&
-      value &&
-      !window.confirm('打开发布队列后，稿件台里排进队列的片子会按节奏真的发到平台上，发出去就收不回。确定打开？')
-    ) {
-      return
-    }
-    if (
-      key === 'createhub_tutorial_auto_upload' &&
-      value &&
-      !window.confirm('打开后教程片出完不经你确认就发出去。教程片用的是别人写的教程和截图，确定打开？')
-    ) {
-      return
-    }
-    setBusy(key)
-    try {
-      await api.saveSettings({ [key]: value })
-      await load()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(null)
-    }
+  const save: Save = async (key, _value) => {
+    onOpenSettings(...settingsTarget(key, byKey.get(key)?.group))
   }
 
   // ------------------------------------------------------------------ 定时器开关
@@ -1079,28 +1053,8 @@ export default function PipelineMap() {
   const [unitBusy, setUnitBusy] = useState<string | null>(null)
   const [unitMsg, setUnitMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const queued = (data?.live?.['createhub-queue'] ?? []).join('；')
-  const setUnit = async (unit: string, on: boolean) => {
-    if (
-      on &&
-      !window.confirm(
-        unit === 'infohub-create.timer'
-          ? `打开出片总开关：队列里排着的视频会开始一条条出片（每条几十分钟，花写稿、生图、配音的钱），开机也会自己起来。${queued ? `\n\n现在队列：${queued}` : ''}\n\n确定打开？`
-          : `打开定时器 ${unit}：它会按自己的钟点开始跑（可能花钱），开机也会自己起来。确定？`,
-      )
-    ) {
-      return
-    }
-    setUnitBusy(unit)
-    setUnitMsg({ ok: true, text: `${on ? '打开' : '关掉'} ${unit}：已提交，等服务器上的助手…` })
-    try {
-      const r = await waitOps(await api.setUnit(unit, on))
-      setUnitMsg({ ok: r.status === 'done', text: r.result || (r.status === 'done' ? '好了' : '没成功') })
-      await load()
-    } catch (err) {
-      setUnitMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
-    } finally {
-      setUnitBusy(null)
-    }
+  const setUnit = async (_unit: string, _on: boolean) => {
+    onOpenSettings('models', 'engine')
   }
 
   /** 一行的总开关现在是开是关；这一行没有总开关就是 null。 */
@@ -1267,7 +1221,7 @@ export default function PipelineMap() {
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold">🧭 产线流程图</h2>
           <p className="mt-0.5 truncate text-xs text-ink-soft">
-            从上往下：① 素材从哪来 → ② 视频管线 → ③ 出片 → ④ 确认和发布。方块右上角是它的开关；「跟随」= 跟着别的模块跑，「常驻」= 一直开着，「手动」= 你点了才动。卡片之间的线收成小标签，指着方块才画出来。
+            从上往下：① 素材从哪来 → ② 视频管线 → ③ 出片 → ④ 确认和发布。管线节点在图上编辑；全局引擎、模型和发布规则统一在设置中心配置。
           </p>
         </div>
         {masterBand?.unit && (
@@ -1281,7 +1235,7 @@ export default function PipelineMap() {
             <span className={master?.active ? 'text-ok' : 'text-ink-soft'}>
               {unitBusy === masterBand.unit ? '切换中…' : master?.active ? '开着' : '停着'}
             </span>
-            <Toggle on={Boolean(master?.active)} onChange={(v) => void setUnit(masterBand.unit!, v)} />
+            <button className="text-accent hover:underline" onClick={() => onOpenSettings('models', 'engine')}>去设置 →</button>
           </div>
         )}
         <button
@@ -1341,7 +1295,8 @@ export default function PipelineMap() {
                     <span className="px-1 text-ink-soft">…</span>
                   ) : (
                     <span className="origin-right scale-[0.8]">
-                      <Toggle on={on} onChange={() => toggleLane(band)} />
+                      {band.pipeline ? <Toggle on={on} onChange={() => toggleLane(band)} />
+                        : <button className="text-accent hover:underline" onClick={() => toggleLane(band)}>设置 →</button>}
                     </span>
                   )
                 ) : (
@@ -1682,9 +1637,9 @@ export default function PipelineMap() {
                       : model
                         ? `🧠 ${model.split('/').pop()}`
                         : m.engine_config
-                          ? '🧠 引擎模型可设'
+                          ? '🧠 模型在设置中心'
                           : knobs
-                            ? `⚙ ${knobs} 项设置`
+                            ? `⚙ ${knobs} 项配置`
                             : (m.schedule ?? '')
                     // 系统模块的开关：自己的开关（设置键 / 定时器），或者写明它听谁的（跟随 / 常驻 / 手动）。
                     const ctl = ref ? null : controlOf(m)
@@ -1759,17 +1714,9 @@ export default function PipelineMap() {
                           {fitText(ref ? foot || STATE_TEXT[state] : sysFoot, 12.5)}
                         </text>
                         {ctl && switchable && (
-                          <MiniToggle
-                            x={NODE_W - 44}
-                            y={12}
-                            on={(ctl as { on: boolean }).on}
-                            color={color}
-                            busy={
-                              (ctl.kind === 'setting' && busy === ctl.key) || (ctl.kind === 'unit' && unitBusy === ctl.unit)
-                            }
-                            title={`${ctlTitle(m, ctl)}（点一下${(ctl as { on: boolean }).on ? '关掉' : '打开'}）`}
-                            onToggle={() => toggleControl(m, ctl)}
-                          />
+                          <text x={NODE_W - 42} y={22} className="fill-ink-soft text-[10px]">
+                            {(ctl as { on: boolean }).on ? '已开启' : '已关闭'}
+                          </text>
                         )}
                         {ctl && !switchable && (
                           <g
@@ -1992,6 +1939,7 @@ export default function PipelineMap() {
 
             {module && (
               <ModulePanel
+                onOpenSettings={onOpenSettings}
                 module={module}
                 live={data?.live[module.id] ?? []}
                 edges={[...drawn.map(({ e }) => e), ...layout.cross].filter((e) => e.from === module.id || e.to === module.id)}
@@ -2025,9 +1973,10 @@ export default function PipelineMap() {
 // ====================================================================== 右侧面板
 
 function ModulePanel({
-  module, live, edges, byKey, settings, busy, save, unitBusy, setUnit, nameOf, onClose,
+  module, live, edges, byKey, settings, busy, save, unitBusy, setUnit, nameOf, onClose, onOpenSettings,
   control, controlText, onToggleControl, onPickModule,
 }: {
+  onOpenSettings: OpenSettings
   control: Ctl | null
   controlText: string
   onToggleControl: () => void
@@ -2047,8 +1996,6 @@ function ModulePanel({
   const state = stateOf(module)
   const modelKey = modelKeyOf(module)
   const keys = [...new Set([...(modelKey ? [modelKey] : []), ...(module.settings ?? [])])].filter((k) => byKey.has(k))
-  const models = keys.filter((k) => k.startsWith('model_'))
-  const others = keys.filter((k) => !k.startsWith('model_'))
   // 连线上的开关：上面已经列过的键不再列一遍。
   const switches = edges.filter((e) => e.setting && byKey.has(e.setting) && !keys.includes(e.setting))
 
@@ -2077,7 +2024,7 @@ function ModulePanel({
               (busy === (control.kind === 'setting' ? control.key : '') || unitBusy === (control.kind === 'unit' ? control.unit : '') ? (
                 <span className="text-ink-soft">切换中…</span>
               ) : (
-                <Toggle on={control.on} onChange={() => onToggleControl()} />
+                <button className="shrink-0 text-accent hover:underline" onClick={onToggleControl}>去设置 →</button>
               ))}
             {control.kind === 'follows' && (
               <button
@@ -2109,7 +2056,7 @@ function ModulePanel({
                 {unitBusy === t.unit ? (
                   <span className="text-ink-soft">切换中…</span>
                 ) : (
-                  <Toggle on={t.active} onChange={(v) => void setUnit(t.unit, v)} />
+                  <button className="text-accent hover:underline" onClick={() => void setUnit(t.unit, t.active)}>去设置 →</button>
                 )}
               </div>
               <p className="leading-relaxed text-ink-soft">
@@ -2124,44 +2071,26 @@ function ModulePanel({
         </Block>
       )}
 
-      {models.length > 0 && (
-        <Block title="🧠 模型">
-          {models.map((k) => (
-            <PanelField key={k} field={byKey.get(k)!} value={settings[k]} busy={busy === k} save={save} />
+      {keys.length > 0 && (
+        <Block title="当前配置">
+          {keys.map((k) => (
+            <div key={k} className="flex items-start justify-between gap-3 border-b border-line py-2">
+              <span className="text-ink-soft">{byKey.get(k)!.label}</span>
+              <span className="min-w-0 break-all text-right">{byKey.get(k)!.kind === 'secret' ? '在设置中心管理' : typeof settings[k] === 'boolean' ? settings[k] ? '已开启' : '已关闭' : String(settings[k] ?? '未设置')}</span>
+            </div>
           ))}
-          <p className="leading-relaxed text-ink-soft">
-            服务器上的工作台助手每分钟同步一次，之后才开始跑的任务用新模型。
-          </p>
+          <button className="text-accent hover:underline" onClick={() => void save(keys[0], settings[keys[0]] ?? '')}>到设置中心修改 →</button>
         </Block>
       )}
-
-      {others.length > 0 && (
-        <Block title="⚙️ 设置">
-          {others.map((k) => (
-            <PanelField key={k} field={byKey.get(k)!} value={settings[k]} busy={busy === k} save={save} />
-          ))}
-        </Block>
-      )}
-
       {switches.length > 0 && (
-        <Block title="🔌 连接">
-          {switches.map((e) => (
-            <EdgeSwitch
-              key={edgeKey(e)}
-              edge={e}
-              field={byKey.get(e.setting!)!}
-              settings={settings}
-              busy={busy}
-              save={save}
-              caption={`${nameOf(e.from)} → ${nameOf(e.to)}：${e.label}`}
-            />
-          ))}
+        <Block title="连接状态">
+          {switches.map((e) => <EdgeSwitch key={edgeKey(e)} edge={e} field={byKey.get(e.setting!)!} settings={settings} busy={busy} save={save} />)}
         </Block>
       )}
-
       {module.engine_config === 'beatreel' && (
-        <Block title="🧠 beatreel 用的模型">
-          <BeatreelModels compact />
+        <Block title="引擎模型">
+          <p className="text-ink-soft">写分镜、生图、配音和 AI 视频模型在设置中心统一配置。</p>
+          <button className="text-accent hover:underline" onClick={() => onOpenSettings('models', 'beatreel')}>出片引擎与模型 →</button>
         </Block>
       )}
 
@@ -2208,80 +2137,9 @@ function EdgeSwitch({
         {busy === edge.setting ? (
           <span className="text-ink-soft">保存中…</span>
         ) : (
-          <Toggle on={on} onChange={(v) => void save(edge.setting!, edge.invert ? !v : v)} />
+          <button className="text-accent hover:underline" onClick={() => void save(edge.setting!, on)}>去设置 →</button>
         )}
       </div>
-      {field.help && <p className="leading-relaxed text-ink-soft">{field.help}</p>}
-    </div>
-  )
-}
-
-const panelCtrl =
-  'w-full min-w-0 rounded-md border border-line bg-surface px-2 py-1 text-xs outline-none focus:border-accent disabled:opacity-50'
-
-/**
- * 面板里的一项设置。开关、下拉改了就存；文字和数字按回车或移开焦点才存，
- * 免得打一个字存一次。
- */
-function PanelField({ field, value, busy, save }: { field: SettingField; value: unknown; busy: boolean; save: Save }) {
-  const current = value ?? field.value
-  const [text, setText] = useState(String(current ?? ''))
-  useEffect(() => setText(String(current ?? '')), [current])
-  const dirty = text !== String(current ?? '')
-  const commit = () => {
-    if (!dirty) return
-    if (field.kind === 'int') {
-      const n = Number(text)
-      if (!Number.isFinite(n)) return setText(String(current ?? ''))
-      void save(field.key, Math.trunc(n))
-    } else {
-      void save(field.key, text)
-    }
-  }
-
-  return (
-    <div className="space-y-1.5 rounded-md border border-line bg-surface-alt/40 px-3 py-2">
-      {field.kind === 'bool' ? (
-        <div className="flex items-center gap-3">
-          <span className="min-w-0 flex-1 font-medium">{field.label}</span>
-          {busy ? <span className="text-ink-soft">保存中…</span> : <Toggle on={Boolean(current)} onChange={(v) => void save(field.key, v)} />}
-        </div>
-      ) : (
-        <>
-          <p className="flex items-center gap-2 font-medium">
-            <span className="flex-1">{field.label}</span>
-            {busy && <span className="font-normal text-ink-soft">保存中…</span>}
-            {!busy && dirty && <span className="font-normal text-accent">回车保存</span>}
-          </p>
-          {field.kind === 'choice' ? (
-            <select
-              value={String(current ?? '')}
-              disabled={busy}
-              onChange={(e) => void save(field.key, e.target.value)}
-              className={panelCtrl}
-            >
-              {[...new Set([String(current ?? ''), ...field.choices])].map((c) => (
-                <option key={c} value={c}>
-                  {c === '' ? '（留空）' : c}
-                </option>
-              ))}
-            </select>
-          ) : (
-            <input
-              type={field.kind === 'int' ? 'number' : 'text'}
-              value={text}
-              disabled={busy}
-              onChange={(e) => setText(e.target.value)}
-              onBlur={commit}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') commit()
-                if (e.key === 'Escape') setText(String(current ?? ''))
-              }}
-              className={panelCtrl}
-            />
-          )}
-        </>
-      )}
       {field.help && <p className="leading-relaxed text-ink-soft">{field.help}</p>}
     </div>
   )

@@ -180,7 +180,7 @@ export default function AccountsPage({ member = false }: { member?: boolean }) {
     <div className="mx-auto w-full max-w-6xl space-y-5 px-5 py-4 text-xs">
       <div className="space-y-1 leading-relaxed">
         <p>
-          每个平台可以登录好几个号。视频在稿件台点「通过」时可以选发哪个号{member ? '' : '；自动发布按下面的方式挑'}。
+          每个平台可以登录好几个号。视频在审核与成片点「通过」时可以选发哪个号{member ? '' : '；自动发布按下面的方式挑'}。
         </p>
         <p className="text-ink-soft">一条视频在一个平台上只发一个号。</p>
         {loadErr && <p className="text-accent">刷新失败：{loadErr}</p>}
@@ -418,7 +418,7 @@ function AccountCard({
         <div className="flex flex-wrap items-center gap-1">
           <LoginBadge a={a} />
           {!a.auto && (
-            <span className="rounded-full bg-surface-alt px-2 py-0.5 text-ink-soft" title="自动发布不会挑它，只能在稿件台手动选">
+            <span className="rounded-full bg-surface-alt px-2 py-0.5 text-ink-soft" title="自动发布不会挑它，只能在审核与成片手动选">
               只手动发
             </span>
           )}
@@ -676,7 +676,7 @@ function AccountForm({
         <Toggle on={auto} onChange={setAuto} />
         <div>
           <p>参与自动发布</p>
-          <p className="text-[11px] text-ink-soft">关掉后自动发布不会挑它，只能在稿件台手动选。</p>
+          <p className="text-[11px] text-ink-soft">关掉后自动发布不会挑它，只能在审核与成片手动选。</p>
         </div>
       </div>
 

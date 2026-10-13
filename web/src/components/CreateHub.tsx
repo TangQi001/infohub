@@ -43,7 +43,7 @@ interface Props {
   onTab: (tab: VideoTab) => void
   /** 全部任务；按标签页在这里筛。 */
   tasks: CreateTask[]
-  onOpenPage: (page: WorkbenchPage) => void
+  onOpenPage: (page: WorkbenchPage, taskId?: number) => void
   loading: boolean
   error: string | null
   onChanged: () => void
@@ -186,7 +186,7 @@ export default function CreateHub({ tab, onTab, tasks: allTasks, onOpenPage, loa
           />
         ) : (
           <p className="text-xs leading-relaxed text-ink-soft">
-            哪条线自动出片、出片总开关开没开，在「产线流程图」上看和改。看帖子时想到一条，直接点文章右上角的「🎬 做成视频」。
+            模板、模型和出片开关在「设置中心」配置；成片到「审核与成片」里预览和审核。看帖子时想到一条，直接点文章右上角的「🎬 做成视频」。
           </p>
         )}
       </div>
@@ -230,14 +230,12 @@ export default function CreateHub({ tab, onTab, tasks: allTasks, onOpenPage, loa
             </p>
             {task.status === 'ready' && (
               <div className="mt-2 flex items-center gap-3 text-xs">
-                <a
-                  href={api.createVideoUrl(task.id)}
-                  target="_blank"
-                  rel="noreferrer"
+                <button
+                  onClick={() => onOpenPage('factory', task.id)}
                   className="rounded-md bg-accent px-2.5 py-1.5 font-medium text-white hover:opacity-90"
                 >
-                  ▶ 观看成片
-                </a>
+                  查看与审核 →
+                </button>
                 {task.url && (
                   <a href={task.url} target="_blank" rel="noreferrer" className="text-ink-soft hover:text-ink">
                     原文链接 ↗

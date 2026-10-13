@@ -16,8 +16,8 @@ export type Selection =
   | { type: 'pain' }
   /** CreateHub 的视频页：素材、日报、教程、上传、文件做的视频都在这一页，tab 是顶上的横向标签。 */
   | { type: 'videos'; tab?: VideoTab }
-  /** CreateHub 工作台（2026-10-03）：上传素材、素材库、稿件台、出片引擎。 */
-  | { type: 'workbench'; page: WorkbenchPage }
+  /** CreateHub 工作台（2026-10-03）：上传素材、素材库、审核与成片、出片引擎。 */
+  | { type: 'workbench'; page: WorkbenchPage; taskId?: number }
   /** 设置中心；module 指定打开哪个模块（渠道与分组、信息采集……）。 */
   | { type: 'create-settings'; module?: string; tab?: string }
   /** CreateHub 总览（2026-10-10）：素材 → 处理 → 制作 → 发布 四个阶段各有多少、卡在哪。 */
@@ -318,41 +318,16 @@ export default function Sidebar({
             sel={selection} target={{ type: 'videos' }} icon="🎬" label="视频队列" hint="排进来的素材、出片进度，也可以在这里手动排一条" onSelect={onSelect}
             badge={createCounts.active > 0 ? String(createCounts.active) : undefined}
           />
-          <CreateRow
-            sel={selection}
-            target={{ type: 'create-settings', module: 'models' }}
-            active={selection.type === 'create-settings' && selection.module === 'models'}
-            icon="🛠️" label="出片引擎与模型" hint="beatreel 的模板、写分镜 / 生图 / 配音模型、AI 供应商" onSelect={onSelect}
-          />
-
-          <StageTitle text="④ 发布" />
-          <CreateRow sel={selection} target={{ type: 'workbench', page: 'factory' }} icon="🗂️" label="稿件台" hint="出好的片子在这里看、通过、退回、重做" onSelect={onSelect} />
+          <StageTitle text="④ 审核与发布" />
+          <CreateRow sel={selection} target={{ type: 'workbench', page: 'factory' }} icon="🗂️" label="审核与成片" hint="预览成片、核对文案、通过、退回和重做" onSelect={onSelect} />
           <CreateRow sel={selection} target={{ type: 'workbench', page: 'articles' }} icon="📝" label="图文发布" hint="把文章发到知乎、CSDN" onSelect={onSelect} />
-          <CreateRow
-            sel={selection}
-            target={{ type: 'create-settings', module: 'publish', tab: 'accounts' }}
-            active={selection.type === 'create-settings' && selection.module === 'publish' && selection.tab === 'accounts'}
-            icon="👥" label="自媒体账号" hint="各平台的账号、扫码登录、发布时怎么挑号" onSelect={onSelect}
-          />
-          <CreateRow
-            sel={selection}
-            target={{ type: 'create-settings', module: 'publish', tab: 'queue' }}
-            active={selection.type === 'create-settings' && selection.module === 'publish' && selection.tab !== 'accounts'}
-            icon="🚀" label="发布队列与记录" hint="发不发、几点发、多久一条；每次发布成没成" onSelect={onSelect}
-          />
-
+          <CreateRow sel={selection} target={{ type: 'workbench', page: 'publish-log' }} icon="🚀" label="发布记录" hint="查看发布队列、各平台结果和失败原因" onSelect={onSelect} />
           <StageTitle text="设置与总览" />
           <CreateRow
             sel={selection}
             target={{ type: 'create-settings', module: 'video' }}
-            active={selection.type === 'create-settings' && !['models', 'publish', 'platform'].includes(selection.module ?? '')}
-            icon="⚙️" label="设置中心" hint="渠道与分组、信息采集、内容处理、日报与出片、界面模块" onSelect={onSelect}
-          />
-          <CreateRow
-            sel={selection}
-            target={{ type: 'create-settings', module: 'platform', tab: 'modules' }}
-            active={selection.type === 'create-settings' && selection.module === 'platform'}
-            icon="🧱" label="模块" hint="CreateHub 由哪些模块拼成、各自跑在哪、现在好不好" onSelect={onSelect}
+            active={selection.type === 'create-settings'}
+            icon="⚙️" label="设置中心" hint="出片引擎与模型、发布账号与规则、信息采集、界面偏好" onSelect={onSelect}
           />
           <CreateRow sel={selection} target={{ type: 'system' }} icon="🗺️" label="系统总览" hint="服务器上各个服务的状态和连接关系" onSelect={onSelect} />
         </nav>

@@ -534,12 +534,17 @@ export default function App() {
   }, [selection, prefs.lastKind, updatePref])
 
   const select = useCallback((s: Selection) => {
-    setSelection(s)
+    const next: Selection = s.type === 'workbench' && s.page === 'engine'
+      ? { type: 'create-settings', module: 'models', tab: 'engine' }
+      : s.type === 'create-settings' && s.module === 'publish' && s.tab === 'log'
+        ? { type: 'workbench', page: 'publish-log' }
+        : s
+    setSelection(next)
     setActiveId(null)
     setPinned(null)
   }, [])
 
-  const openSettings = useCallback((module?: string) => select({ type: 'create-settings', module }), [select])
+  const openSettings = useCallback((module?: string, tab?: string) => select({ type: 'create-settings', module, tab }), [select])
 
   /** 从首页去 CreateHub：模式一起切过去，侧栏才对得上。 */
   const openCreate = useCallback(() => {
@@ -625,11 +630,11 @@ export default function App() {
       ) : isStages ? (
         <StageOverview onSelect={select} />
       ) : isSystem ? (
-        <SystemOverview />
+        <SystemOverview onOpenSettings={openSettings} />
       ) : isPipeline ? (
-        <PipelineMap />
+        <PipelineMap onOpenSettings={openSettings} />
       ) : selection.type === 'workbench' ? (
-        <Workbench page={selection.page} onQueued={() => void loadCreateTasks()} onPage={(page) => select({ type: 'workbench', page })} />
+        <Workbench key={selection.page + String(selection.taskId ?? '')} taskId={selection.taskId} onOpenSettings={openSettings} page={selection.page} onQueued={() => void loadCreateTasks()} onPage={(page) => select({ type: 'workbench', page })} />
       ) : isCreateSettings ? (
         <SettingsCenter
           initialModule={selection.type === 'create-settings' ? selection.module : undefined}
@@ -649,7 +654,7 @@ export default function App() {
           tab={selection.type === 'videos' ? (selection.tab ?? 'all') : 'all'}
           onTab={(tab) => setSelection({ type: 'videos', tab })}
           tasks={createTasks}
-          onOpenPage={(page) => select({ type: 'workbench', page })}
+          onOpenPage={(page, taskId) => select({ type: 'workbench', page, taskId })}
           loading={createLoading}
           error={createError}
           onChanged={() => void loadCreateTasks()}
