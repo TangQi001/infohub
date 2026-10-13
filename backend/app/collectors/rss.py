@@ -7,13 +7,16 @@ from __future__ import annotations
 
 import hashlib
 import re
+import time
+
+import httpx
 from datetime import datetime, timezone
 from time import mktime
 
 import feedparser
 
 from ..models import Feed
-from .base import Collector, EntryDraft, http_client
+from .base import Collector, EntryDraft, TransientFetchError, http_client
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -52,10 +55,27 @@ class RssCollector(Collector):
     def fetch(self, feed: Feed) -> list[EntryDraft]:
         # Fetch with our own client so proxy settings and the UA apply, then
         # hand the bytes to feedparser.
-        with http_client(timeout=self.timeout, url=feed.external_id) as client:
-            resp = client.get(feed.external_id)
-            resp.raise_for_status()
-            parsed = feedparser.parse(resp.content)
+        # A dropped TLS connection or timeout does not mean the URL is dead.
+        # Retry briefly, then leave the subscription enabled for the next pass.
+        for attempt in range(3):
+            try:
+                with http_client(timeout=self.timeout, url=feed.external_id) as client:
+                    resp = client.get(feed.external_id)
+                    resp.raise_for_status()
+                    parsed = feedparser.parse(resp.content)
+                break
+            except httpx.TransportError as exc:
+                if attempt == 2:
+                    raise TransientFetchError(
+                        f"RSS 网络连接失败，下一轮自动重试（{type(exc).__name__}）"
+                    ) from exc
+                time.sleep(0.5 * (attempt + 1))
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code in {408, 425, 429, 500, 502, 503, 504}:
+                    raise TransientFetchError(
+                        f"RSS 服务暂时不可用（HTTP {exc.response.status_code}），下一轮自动重试"
+                    ) from exc
+                raise
 
         if parsed.bozo and not parsed.entries:
             raise RuntimeError(f"unparseable feed: {parsed.get('bozo_exception')}")
