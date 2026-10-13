@@ -28,6 +28,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Float,
     String,
     Text,
     UniqueConstraint,
@@ -35,6 +36,9 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
+
+
+from .services.secret_values import EncryptedText
 
 
 class Base(DeclarativeBase):
@@ -311,6 +315,8 @@ class CreateTask(Base):
         Enum(CreateTaskStatus, native_enum=False), default=CreateTaskStatus.pending, index=True
     )
 
+    lease_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
     # Exactly one of these is set, matching `kind`. Both are nullable in the
     # schema (the entry may be pruned later; the report row may be re-made),
     # with partial unique indexes below doing the real "one task per thing".
@@ -420,6 +426,12 @@ class OpsRequest(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
 
 
+class UserPreference(Base):
+    __tablename__ = "user_preferences"
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    preferences: Mapped[str] = mapped_column(Text, default="{}")
+
+
 class VideoPipeline(Base):
     """一条视频管线：指向一个文件夹，按天把里面的东西一个个做成视频。
 
@@ -430,6 +442,7 @@ class VideoPipeline(Base):
     """
 
     __tablename__ = "video_pipelines"
+    owner_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
 
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(60))
@@ -717,7 +730,8 @@ class AIProvider(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str] = mapped_column(String(60), unique=True)
     base_url: Mapped[str] = mapped_column(String(500))
-    api_key: Mapped[str] = mapped_column(Text, default="")
+    api_key: Mapped[str] = mapped_column(EncryptedText(), default="")
+    pricing: Mapped[str] = mapped_column(Text, default="{}")
     # chat | responses
     api_style: Mapped[str] = mapped_column(String(20), default="chat")
     # JSON 数组：这家能用的模型名（只做下拉选项和校验提示，不限制填别的）。
@@ -735,6 +749,7 @@ class AIUsage(Base):
     __tablename__ = "ai_usage"
 
     id: Mapped[int] = mapped_column(primary_key=True)
+    cost_usd: Mapped[float | None] = mapped_column(Float, default=None)
     # 日报 report / 摘要 summary / 痛点 pain / 挑选 pick / 写文章 article ……
     purpose: Mapped[str] = mapped_column(String(40), index=True)
     model: Mapped[str] = mapped_column(String(160))

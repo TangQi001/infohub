@@ -273,9 +273,11 @@ def route_accounts(body: RouteIn, request: Request, db: Session = Depends(get_db
 
         t = db.get(CreateTask, body.task_id)
         owner = t.owner_id if t is not None else owner
+    from ..services import user_preferences
+    conf = user_preferences.effective(db, conf, owner)
     mine = svc.owner_accounts(db, owner)
     return {
         "mode": body.mode or str(conf.get("createhub_account_route") or "default"),
         "accounts": svc.route(db, conf, title=body.title, summary=body.summary, kind=body.kind, platforms=plats,
-                              mode=body.mode, accounts=mine),
+                              mode=body.mode, accounts=mine, owner_id=owner),
     }

@@ -49,7 +49,9 @@ setkey() {  # setkey KEY VALUE：只在 KEY 没填（或还是示例里的 chang
 }
 setkey POSTGRES_PASSWORD "$(rand 32)"
 setkey INFOHUB_AUTH_TOKEN "$(rand 48)"
-setkey INFOHUB_SECRET_KEY "$(rand 64)"
+VAULT_STORE="$(grep -E '^INFOHUB_STORE=' .env | tail -1 | cut -d= -f2-)"
+VAULT_STORE="${INFOHUB_STORE:-${VAULT_STORE:-./store}}"
+[ -f "$VAULT_STORE/app/secret.key" ] || setkey INFOHUB_SECRET_KEY "$(rand 64)"
 setkey INFOHUB_ADMIN_PASSWORD "$(rand 16)"
 setkey BEATREEL_API_TOKEN "$(rand 40)"
 [ -n "${INFOHUB_STORE:-}" ] && sed -i "s|^INFOHUB_STORE=.*|INFOHUB_STORE=$INFOHUB_STORE|" .env

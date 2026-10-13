@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import secrets
+import tempfile
 from functools import lru_cache
 from pathlib import Path
 
@@ -41,16 +42,22 @@ def _fernet():
         else:
             raw = secrets.token_urlsafe(48)
             KEY_FILE.parent.mkdir(parents=True, exist_ok=True)
-            tmp = KEY_FILE.with_suffix(".tmp")
-            tmp.write_text(raw, encoding="utf-8")
-            os.chmod(tmp, 0o600)
+            fd, name = tempfile.mkstemp(prefix=".secret-", dir=KEY_FILE.parent)
+            tmp = Path(name)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                stream.write(raw)
+                stream.flush()
+                os.fsync(stream.fileno())
+            created = False
             try:
                 os.link(tmp, KEY_FILE)  # 两个容器同时首次生成时只有一个赢，输的那个读赢家的
+                created = True
             except FileExistsError:
                 raw = KEY_FILE.read_text(encoding="utf-8").strip()
             finally:
                 tmp.unlink(missing_ok=True)
-            log.warning("生成了新的保险箱主密钥 %s（备份时连它一起备）", KEY_FILE)
+            if created:
+                log.warning("生成了新的保险箱主密钥 %s（备份时连它一起备）", KEY_FILE)
     key = base64.urlsafe_b64encode(hashlib.sha256(raw.encode("utf-8")).digest())
     return Fernet(key)
 

@@ -7,6 +7,7 @@ import { FieldControl, Row, Section, Toggle } from './Settings'
 import FeedIcon from './FeedIcon'
 import BeatreelModels from './BeatreelModels'
 import AIProviders from './AIProviders'
+import Personal from './Personal'
 import { EnginePage } from './Workbench'
 import AccountsPage from './Accounts'
 import ModulesPage from './Modules'
@@ -24,7 +25,7 @@ import { SIDEBAR_MODULES } from './Sidebar'
 
 type Render =
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
-  | 'modules' | 'publishlog'
+  | 'modules' | 'publishlog' | 'personal'
 
 interface TabDef {
   id: string
@@ -95,6 +96,7 @@ const MODULES: ModuleDef[] = [
       { id: 'beatreel', label: 'beatreel 引擎', render: 'beatreel' },
       // M4（2026-10-09）：模型网关和 key 在 InfoHub 里管，不再靠服务器上 pi 的 models.json。
       { id: 'aiproviders', label: 'AI 供应商', render: 'aiproviders' },
+      { id: 'personal', label: '我的偏好', render: 'personal' },
       {
         id: 'info',
         label: '日报与 AI',
@@ -439,6 +441,7 @@ export default function SettingsCenter({
           )}
 
           {render === 'aiproviders' && <AIProviders />}
+          {render === 'personal' && <Personal />}
 
           {render === 'beatreel' && (
             <div className="mx-auto w-full max-w-2xl px-5 py-4 pb-10">

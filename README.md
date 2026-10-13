@@ -1,5 +1,9 @@
 # InfoHub
 
+2026-10-13：运行统一为 compose，支持用户管线与偏好、密钥加密、两种分镜方式、备份恢复。
+当前约定见 [重构收尾说明](docs/reconstruction-20261013.md)。运行不再依赖宿主机的日报、出片和状态采集定时器。
+
+
 One timeline over the things you actually read: RSS/Atom subscriptions, Telegram
 channels, GitHub Trending and Hacker News — self-hosted, with optional AI
 summaries and free translation.
@@ -47,49 +51,24 @@ docker compose run --rm worker python -m app.tg_login
 docker compose up -d worker
 ```
 
-The session file lives in the `app_data` volume, never in the repository.
+The session file lives in INFOHUB_STORE/app through a bind mount, outside the repository in production.
 
 ### AI summaries
 
-Set `INFOHUB_AI_ENABLED=true` plus a key. Any OpenAI-compatible endpoint works —
-OpenAI, DeepSeek, a local gateway. Summaries are generated on demand when you
-press *Summarise*, never in bulk during collection.
+在设置中心「AI 供应商」登记网关、协议、模型和 key，然后选择默认模型并启用摘要。
+摘要按需生成，所有调用由 PydanticAI 统一记录用途和 token；密钥加密存入数据库。
 
 ### 每日日报
 
-一份当天的中文日报：概览、大纲、按主题分类的叙述，右上角可下载 PDF。
-侧栏「日报」进去。
+中文日报包含概览、大纲和按主题整理的内容，支持下载 PDF。
+worker 到北京时间配置的钟点后排队，并由同一容器的 PydanticAI 代理写稿、验证和保存，
+不再使用 pi、宿主机日报 runner 或 systemd 定时器。
 
-写日报的不是容器，是宿主机上的 `pi`。原因很直接：api 和 worker 是容器，
-`pi` 是宿主机上的二进制，把 agent CLI 塞进 api 镜像等于把模型凭据也塞进去，
-还要给一个对外服务的进程执行它的权力。所以分成三段：
+管理员在「AI 供应商」填写网关与 key，在「日报与 AI」选择供应商/模型，
+再启用日报；网页的重新生成按钮使用同一队列。
+供应商支持 chat / responses 两种协议，选择网关实际支持的协议和模型。
 
-    worker   到点往 daily_reports 里排一行 pending
-    api      提供当天的语料，接收写好的结果
-    runner   宿主机上认领这一行，调 pi，把 JSON 回填
-
-```bash
-# 1. .env 里填 INFOHUB_AI_BASE_URL / INFOHUB_AI_API_KEY / INFOHUB_AI_MODEL
-#    （结尾的 /v1 不能省），设置 → 每日日报 填 provider 和 model
-# 2. 装 runner 的定时器（每 2 分钟看一次队列）
-cp ops/systemd/infohub-report.* ~/.config/systemd/user/
-systemctl --user daemon-reload
-systemctl --user enable --now infohub-report.timer
-# 3. 手动跑一天试试
-python3 ops/report_runner.py --date 2026-09-08
-```
-
-界面上点「重新生成」也是往同一个队列里排，runner 两分钟内接走。
-
-PDF 由 WeasyPrint 在 api 容器里排版，中文字形来自镜像里的 `fonts-noto-cjk`
-—— 不装这个字体 PDF 照样能生成，只是全是方框。
-
-**换模型时注意 provider 的协议。** `report_provider` 指向的那条 pi provider，
-`api` 必须是 `openai-completions`。同一个网关往往同时开着 `/v1/responses` 和
-`/v1/chat/completions` 两条路，但**两边的模型清单不一样**：实测 nai 网关的
-`/v1/responses` 认 `gpt-6-astra` 而不认 `glm-5.3-flash`（404），
-`/v1/chat/completions` 两个都认。pi 对没注册的模型只会警告一句就照发，
-所以这类错会以一个光秃秃的 404 收场，不会告诉你是协议选错了。
+PDF 由 api 容器内的 WeasyPrint 排版，镜像包含中文字体 fonts-noto-cjk。
 
 ### 痛点雷达
 
@@ -278,3 +257,8 @@ and no credentials in the source tree. `.env` and `*.session` are gitignored.
   behind a VPN; set it before exposing the port to the internet.
 - Entries older than `INFOHUB_RETENTION_DAYS` are pruned daily. Starred entries
   are always kept.
+
+## 备份与升级
+
+通用升级：bash scripts/upgrade.sh；备份恢复：python3 scripts/backup.py --help。
+供应商单价在「AI 供应商」填写，成员新增「我的管线」「偏好与用量」入口。

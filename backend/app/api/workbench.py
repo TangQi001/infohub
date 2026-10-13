@@ -32,7 +32,7 @@ from ..config import settings
 from ..db import get_db
 from ..models import AssetGroup, AssetGroupItem, CreateTask, CreateTaskKind, CreateTaskStatus, OpsRequest
 from ..services import createhub, llm, runtime_settings
-from ..services import heartbeat
+from ..services import heartbeat, assets
 from ..services import ops as ops_queue
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 from .auth import principal_of
@@ -216,7 +216,8 @@ def _can_see(request: Request, d: Path) -> bool:
 def _pack_dir(upload_id: str, request: Request) -> Path:
     if not re.fullmatch(r"[a-z0-9-]{6,40}", upload_id or ""):
         raise HTTPException(400, "素材包 id 不合法")
-    d = UPLOADS / upload_id
+    candidates = [d for d in assets.pack_dirs(UPLOADS) if d.name == upload_id and _can_see(request, d)]
+    d = candidates[0] if candidates else UPLOADS / upload_id
     # 别人的素材包对成员来说就是不存在。
     if not d.is_dir() or not _can_see(request, d):
         raise HTTPException(404, "没有这个素材包")
@@ -250,7 +251,7 @@ def list_uploads(request: Request, db: Session = Depends(get_db)) -> list[dict]:
         t.slug: t
         for t in db.execute(select(CreateTask).where(CreateTask.kind == CreateTaskKind.upload)).scalars()
     }
-    packs = [d for d in UPLOADS.iterdir() if d.is_dir() and not d.name.startswith(".") and _can_see(request, d)]
+    packs = [d for d in assets.pack_dirs(UPLOADS) if _can_see(request, d)]
     packs.sort(key=lambda d: d.name, reverse=True)
     return [_pack_out(d, tasks.get(createhub.slug_for_upload(d.name))) for d in packs]
 
@@ -264,12 +265,13 @@ def create_upload(body: UploadIn, request: Request) -> dict:
     """先建一个空素材包，再一个个往里传文件（PUT .../files/<文件名>）。"""
     p = principal_of(request)
     if not p.is_admin and UPLOADS.is_dir():
-        mine = sum(1 for d in UPLOADS.iterdir() if d.is_dir() and _pack_owner(d) == p.user_id)
+        mine = sum(1 for d in assets.pack_dirs(UPLOADS) if _pack_owner(d) == p.user_id)
         if mine >= MEMBER_MAX_PACKS:
             raise HTTPException(409, f"素材包最多留 {MEMBER_MAX_PACKS} 个，先删掉一些旧的")
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    upload_id = f"{stamp}-{secrets.token_hex(2)}"
-    d = UPLOADS / upload_id
+    from zoneinfo import ZoneInfo
+    stamp = datetime.now(ZoneInfo("Asia/Shanghai")).strftime("%Y%m%d-%H%M%S")
+    upload_id = f"{stamp}-u{p.user_id or 0}-{secrets.token_hex(4)}"
+    d = assets.owner_root(UPLOADS, p.user_id) / upload_id
     (d / "files").mkdir(parents=True, exist_ok=False)
     meta = {"title": body.title.strip(), "note": body.note.strip(), "created_at": _now().isoformat()}
     if p.user_id is not None:

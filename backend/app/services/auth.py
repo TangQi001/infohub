@@ -40,6 +40,19 @@ TZ = ZoneInfo("Asia/Shanghai")
 # 成员能调的接口：(方法, 路由模板)。模板就是 FastAPI 里声明的那个字符串，带 /api 前缀，
 # 不是请求里的实际路径——所以 /createhub/tasks/jobs/next 这种和 /{task_id} 长得像的不会被误放行。
 MEMBER_ROUTES: frozenset[tuple[str, str]] = frozenset({
+    ("GET", "/api/preferences"),
+    ("PUT", "/api/preferences"),
+    ("GET", "/api/ai/usage"),
+    ("GET", "/api/pipelines"),
+    ("POST", "/api/pipelines"),
+    ("GET", "/api/pipelines/node-types"),
+    ("POST", "/api/pipelines/validate"),
+    ("PATCH", "/api/pipelines/{pipe_id}"),
+    ("PUT", "/api/pipelines/{pipe_id}/graph"),
+    ("DELETE", "/api/pipelines/{pipe_id}"),
+    ("POST", "/api/pipelines/{pipe_id}/run"),
+    ("GET", "/api/pipelines/{pipe_id}/runs"),
+    ("GET", "/api/pipelines/{pipe_id}/items"),
     ("GET", "/api/createhub/tasks"),
     ("POST", "/api/createhub/tasks/{task_id}/retry"),
     ("DELETE", "/api/createhub/tasks/{task_id}"),

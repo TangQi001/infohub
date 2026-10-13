@@ -21,6 +21,8 @@ from sqlalchemy.orm import Session
 
 from ..config import settings as env
 from ..models import AppSetting
+from .secret_values import protect, reveal
+from .vault import VaultError
 
 logger = logging.getLogger(__name__)
 
@@ -255,7 +257,10 @@ def load(db: Session, *, fresh: bool = False) -> dict[str, Any]:
         for row in db.execute(select(AppSetting)).scalars():
             field = BY_KEY.get(row.key)
             if field is not None:
-                values[field.key] = _coerce(field, row.value)
+                raw = reveal(row.value) if field.kind == 'secret' else row.value
+                values[field.key] = _coerce(field, raw)
+    except VaultError:
+        raise
     except Exception:
         # A missing table on first boot must not take the API down.
         logger.warning("could not read app_settings; using environment defaults", exc_info=True)
@@ -275,6 +280,8 @@ def save(db: Session, updates: dict[str, Any]) -> dict[str, Any]:
         if field.kind == "secret" and not str(value).strip():
             continue
         text = str(value).lower() if field.kind == "bool" else str(value)
+        if field.kind == "secret":
+            text = protect(text, force=True)
         row = db.get(AppSetting, key)
         if row is None:
             db.add(AppSetting(key=key, value=text))

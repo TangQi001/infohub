@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from ...config import settings as env
 from ...models import AIProvider, AppSetting
 from .. import runtime_settings
+from ..secret_values import reveal
 
 log = logging.getLogger(__name__)
 FLAG = "ai_settings_migrated"
@@ -27,7 +28,7 @@ FLAG = "ai_settings_migrated"
 
 def _raw(db: Session, key: str, default: str = "") -> str:
     row = db.get(AppSetting, key)
-    return row.value if row is not None and row.value is not None else default
+    return reveal(row.value) if row is not None and row.value is not None else default
 
 
 def migrate_legacy_settings(db: Session) -> str | None:

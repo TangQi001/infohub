@@ -11,7 +11,7 @@ import json
 import logging
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, Request
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -20,6 +20,8 @@ from ..db import get_db
 from ..models import PipelineRun, SocialAccount, VideoPipeline
 from ..services import article_flow, flows, llm, pipelines, runtime_settings
 from ..services.accounts import PLATFORMS
+from ..services import user_preferences
+from .auth import principal_of
 from ..services.file_roots import FILE_ROOTS, FILE_SKIP
 
 logger = logging.getLogger(__name__)
@@ -61,9 +63,9 @@ def _check_folder(root: str, path: str) -> str:
     return "" if out == "." else out
 
 
-def _get(db: Session, pipe_id: int) -> VideoPipeline:
+def _get(db: Session, pipe_id: int, request: Request) -> VideoPipeline:
     p = db.get(VideoPipeline, pipe_id)
-    if p is None:
+    if p is None or (not principal_of(request).is_admin and p.owner_id != principal_of(request).user_id):
         raise HTTPException(404, "没有这条管线")
     return p
 
@@ -96,6 +98,7 @@ def _out(db: Session, p: VideoPipeline) -> dict:
     run = flows.last_run(db, p.id)
     out = {
         "id": p.id,
+        "owner_id": p.owner_id,
         "name": p.name,
         "enabled": bool(p.enabled),
         "graph": flows.load_graph(p.graph),
@@ -116,8 +119,8 @@ def _out(db: Session, p: VideoPipeline) -> dict:
 
 
 @router.get("/node-types")
-def node_types() -> list[dict]:
-    return flows.NODE_TYPES
+def node_types(request: Request) -> list[dict]:
+    return [t for t in flows.NODE_TYPES if principal_of(request).is_admin or t['type'] in user_preferences.MEMBER_NODES]
 
 
 @router.post("/validate")
@@ -127,21 +130,29 @@ def validate_graph(body: GraphBody) -> dict:
 
 
 @router.get("")
-def list_pipelines(db: Session = Depends(get_db)) -> list[dict]:
-    rows = db.execute(select(VideoPipeline).order_by(VideoPipeline.id)).scalars()
+def list_pipelines(request: Request, db: Session = Depends(get_db)) -> list[dict]:
+    stmt = select(VideoPipeline).order_by(VideoPipeline.id)
+    principal = principal_of(request)
+    if not principal.is_admin:
+        stmt = stmt.where(VideoPipeline.owner_id == principal.user_id)
+    rows = db.execute(stmt).scalars()
     return [_out(db, p) for p in rows]
 
 
 @router.post("", status_code=201)
-def create_pipeline(body: PipelineIn, db: Session = Depends(get_db)) -> dict:
+def create_pipeline(body: PipelineIn, request: Request, db: Session = Depends(get_db)) -> dict:
     name = body.name.strip()
     if not name:
         raise HTTPException(400, "名字不能是空的")
     graph = _checked_graph(body.graph) if body.graph is not None else flows.starter_graph()
     p = VideoPipeline(
-        name=name, root="", path="", per_day=1, brief="", enabled=body.enabled,
+        owner_id=principal_of(request).user_id, name=name, root="", path="", per_day=1, brief="", enabled=body.enabled,
         graph=json.dumps(graph, ensure_ascii=False),
     )
+    try:
+        user_preferences.check_graph(db, p.owner_id, graph)
+    except ValueError as exc:
+        raise HTTPException(403, str(exc)) from exc
     db.add(p)
     db.commit()
     db.refresh(p)
@@ -149,8 +160,8 @@ def create_pipeline(body: PipelineIn, db: Session = Depends(get_db)) -> dict:
 
 
 @router.patch("/{pipe_id}")
-def update_pipeline(pipe_id: int, body: PipelinePatch, db: Session = Depends(get_db)) -> dict:
-    p = _get(db, pipe_id)
+def update_pipeline(pipe_id: int, body: PipelinePatch, request: Request, db: Session = Depends(get_db)) -> dict:
+    p = _get(db, pipe_id, request)
     if body.name is not None:
         name = body.name.strip()
         if not name:
@@ -164,9 +175,13 @@ def update_pipeline(pipe_id: int, body: PipelinePatch, db: Session = Depends(get
 
 
 @router.put("/{pipe_id}/graph")
-def put_graph(pipe_id: int, body: GraphBody, db: Session = Depends(get_db)) -> dict:
-    p = _get(db, pipe_id)
+def put_graph(pipe_id: int, body: GraphBody, request: Request, db: Session = Depends(get_db)) -> dict:
+    p = _get(db, pipe_id, request)
     graph = _checked_graph(body.graph)
+    try:
+        user_preferences.check_graph(db, p.owner_id, graph)
+    except ValueError as exc:
+        raise HTTPException(403, str(exc)) from exc
     p.graph = json.dumps(graph, ensure_ascii=False)
     # 删掉的定时节点不再记「今天跑过」；还在的照旧（改了钟点今天也不会再跑一次）。
     try:
@@ -183,9 +198,9 @@ def put_graph(pipe_id: int, body: GraphBody, db: Session = Depends(get_db)) -> d
 
 
 @router.delete("/{pipe_id}", status_code=204)
-def delete_pipeline(pipe_id: int, db: Session = Depends(get_db)) -> Response:
+def delete_pipeline(pipe_id: int, request: Request, db: Session = Depends(get_db)) -> Response:
     """删管线和它的运行记录。它排过的视频任务留着：可能正在出片，或者已经做好等着发。"""
-    p = _get(db, pipe_id)
+    p = _get(db, pipe_id, request)
     db.execute(delete(PipelineRun).where(PipelineRun.pipeline_id == p.id))
     db.delete(p)
     db.commit()
@@ -193,14 +208,14 @@ def delete_pipeline(pipe_id: int, db: Session = Depends(get_db)) -> Response:
 
 
 @router.post("/{pipe_id}/run", status_code=201)
-def run_one(pipe_id: int, db: Session = Depends(get_db)) -> dict:
+def run_one(pipe_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
     """「现在跑一次」：从每个触发节点出发，没有事件上下文；管线关着也跑（人点的）。
 
     图里没有 AI 挑选节点就在这个请求里直接跑完、返回结果；有的话只记一条 pending，
     worker 一分钟内跑（AI 一次要几十秒，不让请求干等），返回的运行记录 status 是 pending。
     老文件夹管线（还没有图）照旧马上排下一条。
     """
-    p = _get(db, pipe_id)
+    p = _get(db, pipe_id, request)
     if p.graph is None:
         return _legacy_run_one(db, p)
     graph = flows.load_graph(p.graph)
@@ -231,8 +246,8 @@ def _legacy_run_one(db: Session, p: VideoPipeline) -> dict:
 
 
 @router.get("/{pipe_id}/runs")
-def list_runs(pipe_id: int, limit: int = Query(default=20, ge=1, le=200), db: Session = Depends(get_db)) -> list[dict]:
-    _get(db, pipe_id)
+def list_runs(pipe_id: int, request: Request, limit: int = Query(default=20, ge=1, le=200), db: Session = Depends(get_db)) -> list[dict]:
+    _get(db, pipe_id, request)
     rows = db.execute(
         select(PipelineRun).where(PipelineRun.pipeline_id == pipe_id).order_by(PipelineRun.id.desc()).limit(limit)
     ).scalars()
@@ -240,9 +255,9 @@ def list_runs(pipe_id: int, limit: int = Query(default=20, ge=1, le=200), db: Se
 
 
 @router.get("/{pipe_id}/items")
-def pipeline_items(pipe_id: int, db: Session = Depends(get_db)) -> dict:
+def pipeline_items(pipe_id: int, request: Request, db: Session = Depends(get_db)) -> dict:
     """老文件夹管线的子项和进度（有图的管线没有这个概念，返回空）。"""
-    p = _get(db, pipe_id)
+    p = _get(db, pipe_id, request)
     if p.graph is not None:
         return {"problem": None, "items": []}
     _d, problem = pipelines.folder_of(p.root, p.path)

@@ -28,7 +28,7 @@ import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 
-from sqlalchemy import func, select
+from sqlalchemy import text, func, select
 from sqlalchemy.orm import Session
 
 from ..models import CreateTask, CreateTaskKind, CreateTaskStatus, Entry, Feed
@@ -334,10 +334,10 @@ def job_options(conf: dict, kind: CreateTaskKind | None = None) -> dict:
 # 管线任务的快照里认的键（docs/flows.md）。别的键不往 runner 那边传，免得一行坏数据带进奇怪的开关。
 TASK_OPTION_KEYS = (
     "screenshots", "auto_upload", "upload_platforms", "engine", "beatreel_template", "beatreel_aspect",
-    "brief", "accounts", "pipeline_id", "models",
+    "brief", "accounts", "pipeline_id", "models", "writer",
 )
 # options.models 里认的键（视频管线「视频生成」节点的模型，2026-10-08）：值只是模型名 / 音色名。
-TASK_MODEL_KEYS = ("beatreel_llm", "beatreel_image", "beatreel_voice")
+TASK_MODEL_KEYS = ("infohub_write", "beatreel_llm", "beatreel_image", "beatreel_voice")
 
 
 def options_for_task(conf: dict, task: CreateTask, *, member: bool = False) -> dict:
@@ -390,23 +390,28 @@ def claim_next(
     rejecting them: a claimed-then-skipped task would sit in `running` until
     the stale sweep, which is exactly the deadlock this must not create.
     """
+    if db.get_bind().dialect.name == 'postgresql':
+        db.execute(text('SELECT pg_advisory_xact_lock(83102027)'))
     cutoff = _now() - timedelta(seconds=claim_timeout)
     stale = db.execute(
         select(CreateTask).where(
             CreateTask.status == CreateTaskStatus.running,
             CreateTask.started_at.is_not(None),
-            CreateTask.started_at < cutoff,
+            func.coalesce(CreateTask.lease_at, CreateTask.started_at) < cutoff,
         )
+        .with_for_update(skip_locked=True)
     ).scalars()
     for task in stale:
         task.status = CreateTaskStatus.pending
-        task.started_at = None
+        task.lease_at = None
 
-    def _oldest(kind: CreateTaskKind | None = None) -> CreateTask | None:
+    def _oldest(kind: CreateTaskKind | None = None, exclude_daily: bool = False) -> CreateTask | None:
         stmt = select(CreateTask).where(CreateTask.status == CreateTaskStatus.pending)
         if kind is not None:
             stmt = stmt.where(CreateTask.kind == kind)
-        return db.execute(stmt.order_by(CreateTask.id).limit(1)).scalar_one_or_none()
+        if exclude_daily:
+            stmt = stmt.where(CreateTask.kind != CreateTaskKind.daily)
+        return db.execute(stmt.order_by(CreateTask.id).limit(1).with_for_update(skip_locked=True)).scalar_one_or_none()
 
     task = _oldest()
     if (
@@ -415,23 +420,23 @@ def claim_next(
         and daily_limit is not None
         and today is not None
     ):
+        from zoneinfo import ZoneInfo
+        midnight = datetime.combine(today, datetime.min.time(), tzinfo=ZoneInfo('Asia/Shanghai')).astimezone(timezone.utc)
         used = db.scalar(
             select(func.count(CreateTask.id)).where(
                 CreateTask.kind == CreateTaskKind.daily,
-                CreateTask.report_date >= today,
-                CreateTask.status.in_(
-                    [CreateTaskStatus.pending, CreateTaskStatus.running, CreateTaskStatus.ready]
-                ),
+                CreateTask.started_at >= midnight,
             )
         )
         if (used or 0) >= daily_limit:
             # Budget for report videos is spent today; material videos are not
             # affected, and the daily stays pending for a later window.
-            task = _oldest(CreateTaskKind.material)
+            task = _oldest(exclude_daily=True)
     if task is None:
         return None
 
     task.status = CreateTaskStatus.running
     task.started_at = _now()
+    task.lease_at = task.started_at
     task.attempts = (task.attempts or 0) + 1
     return task

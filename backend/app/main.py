@@ -17,6 +17,8 @@ from .api.ai import router as ai_router
 from .api.desk import router as desk_router
 from .api.modules import router as modules_router
 from .api.publish import router as publish_router
+from .api.preferences import router as preferences_router
+from .api.storyboards import router as storyboards_router
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
 from .services.agents.migrate import migrate_legacy_settings
@@ -58,7 +60,7 @@ app.include_router(auth_router, prefix="/api")
 # routes listed in services/auth.MEMBER_ROUTES (default deny).
 for _router in (
     router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router, desk_router,
-    modules_router, publish_router,
+    modules_router, publish_router, preferences_router, storyboards_router,
 ):
     app.include_router(_router, prefix="/api", dependencies=[Depends(require_access)])
 

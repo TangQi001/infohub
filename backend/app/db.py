@@ -33,6 +33,7 @@ def init_db() -> None:
         _widen_columns(conn)
         Base.metadata.create_all(conn)
         _add_missing_columns(conn)
+        _encrypt_secrets(conn)
 
 
 # create_all() creates missing *tables*, never missing *columns*, so a column
@@ -40,6 +41,10 @@ def init_db() -> None:
 # additive and idempotent; anything that needs a real migration (renames, type
 # changes, backfills) is the point at which to bring in Alembic.
 _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("ai_providers", "pricing", "TEXT NOT NULL DEFAULT '{}'"),
+    ("ai_usage", "cost_usd", "DOUBLE PRECISION"),
+    ("video_pipelines", "owner_id", "INTEGER"),
+    ("create_tasks", "lease_at", "TIMESTAMP WITH TIME ZONE"),
     ("entries", "title_translated", "VARCHAR(900)"),
     ("entries", "translated_at", "TIMESTAMP WITH TIME ZONE"),
     ("feeds", "cursor", "VARCHAR(200)"),
@@ -80,6 +85,7 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
 def _add_missing_columns(conn) -> None:
     for table, column, ddl in _ADDED_COLUMNS:
         conn.execute(text(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "{column}" {ddl}'))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_video_pipelines_owner_id ON video_pipelines (owner_id)"))
     # create_all() does not add indexes to a table that already exists either.
     conn.execute(
         text('CREATE INDEX IF NOT EXISTS ix_entries_pain_score ON entries ("pain_score")')
@@ -144,3 +150,20 @@ def get_db() -> Iterator[Session]:
         yield db
     finally:
         db.close()
+
+
+def _encrypt_secrets(conn) -> None:
+    """Idempotent backfill under the schema advisory lock. Never log values."""
+    from .services.secret_values import protect, PREFIX
+    from .services.runtime_settings import EDITABLE
+    for row in conn.execute(text("SELECT id, api_key FROM ai_providers")).mappings():
+        raw = row["api_key"]
+        if raw and not raw.startswith(PREFIX):
+            conn.execute(text("UPDATE ai_providers SET api_key=:v WHERE id=:id"),
+                         {"v": protect(raw), "id": row["id"]})
+    keys = {f.key for f in EDITABLE if f.kind == "secret"} | {"ai_api_key"}
+    for row in conn.execute(text("SELECT key, value FROM app_settings")).mappings():
+        raw = row["value"]
+        if row["key"] in keys and raw and not raw.startswith(PREFIX):
+            conn.execute(text("UPDATE app_settings SET value=:v WHERE key=:key"),
+                         {"v": protect(raw), "key": row["key"]})

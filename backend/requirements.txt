@@ -19,3 +19,5 @@ pillow==12.3.0
 # M4 AI 代理层（2026-10-09，docs/modules.md）：替掉宿主机上的 pi。只装 OpenAI 兼容这一路。
 # 和上面钉死的 pydantic 2.10.4 / httpx 0.28.1 一起解析过，不动它们。
 pydantic-ai-slim[openai]==1.60.0
+# M1 vault is shared by api, worker and browser.
+cryptography==44.0.0

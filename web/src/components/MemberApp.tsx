@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { useAuth, AccountButton } from './Auth'
 import AccountsPage from './Accounts'
+import Personal from './Personal'
+import MemberPipelines from './MemberPipelines'
 import DeskPage from './Desk'
 import PublishLogPage from './PublishLog'
 import { UploadsPage } from './Workbench'
@@ -11,7 +13,7 @@ import { UploadsPage } from './Workbench'
  * 通过时选的号只会是自己的号（2026-10-10，发布模块按内容主人选号）。
  * 接口层面成员也只调得到这几个（services/auth.py 的 MEMBER_ROUTES），这里不是唯一的闸门。
  */
-type Tab = 'uploads' | 'desk' | 'accounts' | 'published'
+type Tab = 'uploads' | 'desk' | 'accounts' | 'published' | 'pipelines' | 'personal'
 
 export default function MemberApp() {
   const { me, refresh } = useAuth()
@@ -28,6 +30,8 @@ export default function MemberApp() {
               ['desk', '② 我的稿件'],
               ['accounts', '③ 我的账号'],
               ['published', '④ 发布记录'],
+              ['pipelines', '我的管线'],
+              ['personal', '偏好与用量'],
             ] as const
           ).map(([id, label]) => (
             <button
@@ -56,7 +60,7 @@ export default function MemberApp() {
         ) : tab === 'desk' ? (
           <DeskPage />
         ) : (
-          <div className="min-w-0 flex-1 overflow-y-auto">{tab === 'accounts' ? <AccountsPage member /> : <PublishLogPage />}</div>
+          <div className="min-w-0 flex-1 overflow-y-auto">{tab === 'accounts' ? <AccountsPage member /> : tab === 'pipelines' ? <MemberPipelines /> : tab === 'personal' ? <Personal /> : <PublishLogPage />}</div>
         )}
       </div>
     </div>

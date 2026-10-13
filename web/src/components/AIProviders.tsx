@@ -17,12 +17,13 @@ interface Provider {
   enabled: boolean
   use_proxy: boolean
   note: string
+  pricing: Record<string, { input: number; output: number }>
 }
 
 interface Usage {
   days: number
-  by_purpose: { purpose: string; model: string; calls: number; input_tokens: number; output_tokens: number; failed: number }[]
-  by_user: { owner_id: number | null; username: string; calls: number; input_tokens: number; output_tokens: number }[]
+  by_purpose: { purpose: string; model: string; calls: number; input_tokens: number; output_tokens: number; failed: number; cost_usd: number | null; unpriced_calls: number }[]
+  by_user: { owner_id: number | null; username: string; calls: number; input_tokens: number; output_tokens: number; cost_usd: number | null; unpriced_calls: number; videos: number; storage_bytes: number }[]
 }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
@@ -44,7 +45,7 @@ const btn = 'rounded-md border border-line px-2.5 py-1 text-xs hover:bg-surface-
 const btnPrimary = 'rounded-md bg-accent px-2.5 py-1 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40'
 
 const PURPOSE: Record<string, string> = {
-  report: '日报', test: '连通测试', summary: '摘要', pain: '痛点打分', pick: 'AI 挑选', article: '写文章',
+  video: '写视频分镜', report: '日报', test: '连通测试', summary: '摘要', pain: '痛点打分', pick: 'AI 挑选', article: '写文章',
   draft: '起草管线', plan: '规划视频', account_route: '挑发布账号',
 }
 const k = (n: number) => (n >= 10000 ? `${(n / 1000).toFixed(0)}k` : String(n))
@@ -160,6 +161,7 @@ export default function AIProviders() {
         <button className={btnPrimary} onClick={() => setEditing('new')}>添加供应商</button>
       )}
 
+      {usage && <div className="space-y-1 text-xs text-ink-soft">{usage.by_user.map((u) => <p key={String(u.owner_id)}>{u.username}：{u.videos} 条成片，素材与成片 {(u.storage_bytes / 1048576).toFixed(1)} MB，已计价费用 {u.cost_usd === null ? '无' : '$' + u.cost_usd.toFixed(4)}{u.unpriced_calls > 0 && '，另有 ' + u.unpriced_calls + ' 次未计价'}</p>)}</div>}
       {usage && (
         <section className="space-y-2 pt-2">
           <h3 className="font-semibold text-ink-soft">最近 {usage.days} 天用量</h3>
@@ -175,6 +177,7 @@ export default function AIProviders() {
                   <th className="text-right">输入</th>
                   <th className="text-right">输出</th>
                   <th className="text-right">失败</th>
+                  <th className="text-right">估算费用（USD）</th>
                 </tr>
               </thead>
               <tbody>
@@ -186,6 +189,7 @@ export default function AIProviders() {
                     <td className="text-right">{k(r.input_tokens)}</td>
                     <td className="text-right">{k(r.output_tokens)}</td>
                     <td className={`text-right ${r.failed ? 'text-accent' : ''}`}>{r.failed}</td>
+                    <td className="text-right">{r.cost_usd === null ? '未计价' : '$' + r.cost_usd.toFixed(4)}{r.unpriced_calls > 0 && r.cost_usd !== null ? '（另有 ' + r.unpriced_calls + ' 次未计价）' : ''}</td>
                   </tr>
                 ))}
               </tbody>
@@ -218,6 +222,9 @@ function ProviderForm({
   const [models, setModels] = useState((initial?.models ?? []).join(', '))
   const [proxy, setProxy] = useState(initial?.use_proxy ?? true)
   const [note, setNote] = useState(initial?.note ?? '')
+  const [pricing, setPricing] = useState<Record<string, { input: string; output: string }>>(Object.fromEntries(
+    Object.entries(initial?.pricing ?? {}).map(([m, price]) => [m, { input: String(price.input), output: String(price.output) }]),
+  ))
 
   const submit = () => {
     const body: Record<string, unknown> = {
@@ -226,6 +233,7 @@ function ProviderForm({
       models: models.split(/[,，\s]+/).filter(Boolean),
       use_proxy: proxy,
       note,
+      pricing: Object.fromEntries(Object.entries(pricing).filter(([, p]) => p.input.trim() !== '' && p.output.trim() !== '').map(([m, p]) => [m, { input: Number(p.input), output: Number(p.output) }])),
     }
     if (!initial) body.name = name.trim()
     // 编辑时 key 框留空 = 不改。
@@ -253,6 +261,18 @@ function ProviderForm({
         <input className={input + ' col-span-2'} value={models} onChange={(e) => setModels(e.target.value)} placeholder="模型名，逗号隔开（如 deepseek-v4.1-flash, glm-5.3）" />
         <input className={input + ' col-span-2'} value={note} onChange={(e) => setNote(e.target.value)} placeholder="备注（可选）" />
       </div>
+      <fieldset className="space-y-1.5">
+        <legend className="text-ink-soft">模型单价（每百万 token，美元；留空表示不估算）</legend>
+        {models.split(/[,，\s]+/).filter(Boolean).map((m) => (
+          <div key={m} className="grid grid-cols-3 items-center gap-2">
+            <span>{m}</span>
+            {(['input', 'output'] as const).map((side) => (
+              <input key={side} className={input} type="number" min="0" step="any" placeholder={side === 'input' ? '输入单价' : '输出单价'}
+                value={pricing[m]?.[side] ?? ''} onChange={(e) => setPricing({ ...pricing, [m]: { input: pricing[m]?.input ?? '', output: pricing[m]?.output ?? '', [side]: e.target.value } })} />
+            ))}
+          </div>
+        ))}
+      </fieldset>
       <label className="flex items-center gap-1.5 text-ink-soft">
         <input type="checkbox" checked={proxy} onChange={(e) => setProxy(e.target.checked)} />
         走出网代理（INFOHUB_HTTP_PROXY）。国内直连的网关（deepseek 官方、硅基流动）取消勾选。

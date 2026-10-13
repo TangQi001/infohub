@@ -34,7 +34,7 @@ export const UPLOADS = process.env.CF_UPLOADS || path.join(STORE, 'uploads');
 
 /** 同步树。只读：人工整理的素材（官方资料库、已发过的教程稿）还放在这里。 */
 export const TRANSFER = process.env.TRANSFER_HOME || path.join(HOME, 'Backups/Transfer_home');
-export const WB_DOCS = path.join(TRANSFER, 'WorkBuddy教程');
+export const WB_DOCS = process.env.CF_WB_DOCS || path.join(TRANSFER, 'WorkBuddy教程');
 
 
 /**

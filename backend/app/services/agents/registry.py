@@ -67,12 +67,16 @@ def _build(prov: AIProvider, model_name: str, client: httpx.AsyncClient):
 
 def record_usage(
     *, purpose: str, model: str, owner_id: int | None, usage: Any = None,
-    ok: bool = True, seconds: float = 0, error: str = "",
+    ok: bool = True, seconds: float = 0, error: str = "", pricing: dict | None = None,
 ) -> None:
     """记一行用量。用独立事务：调用失败、外面回滚了，这一行也要留下（失败也花钱）。"""
     try:
         with session_scope() as db:
+            incoming = int(getattr(usage, 'input_tokens', 0) or 0)
+            outgoing = int(getattr(usage, 'output_tokens', 0) or 0)
+            cost = ((incoming * pricing['input'] + outgoing * pricing['output']) / 1_000_000) if pricing and (incoming or outgoing) else None
             db.add(AIUsage(
+                cost_usd=cost,
                 purpose=purpose[:40], model=model[:160], owner_id=owner_id,
                 input_tokens=int(getattr(usage, "input_tokens", 0) or 0),
                 output_tokens=int(getattr(usage, "output_tokens", 0) or 0),
@@ -109,6 +113,10 @@ def run_agent(
         raise ModelUnavailable(f"供应商 {s.provider} 没填 API key")
     proxy = settings.proxy_or_none if prov.use_proxy else None
     counted = _RawUsage()
+    try:
+        pricing = json.loads(prov.pricing or '{}').get(s.model)
+    except (ValueError, AttributeError):
+        pricing = None
 
     async def _go():
         async with httpx.AsyncClient(
@@ -122,14 +130,15 @@ def run_agent(
         result = asyncio.run(_go())
     except Exception as exc:
         record_usage(purpose=purpose, model=str(s), owner_id=owner_id, usage=counted, ok=False,
-                     seconds=time.monotonic() - started, error=f"{type(exc).__name__}: {exc}")
-        raise ModelUnavailable(f"{s} 调用失败：{type(exc).__name__}: {str(exc)[:600]}") from exc
+                     seconds=time.monotonic() - started, pricing=pricing,
+                     error=f"{type(exc).__name__}: {str(exc).replace(prov.api_key, '[redacted]')}")
+        raise ModelUnavailable(f"{s} 调用失败：{type(exc).__name__}: {str(exc).replace(prov.api_key, '[redacted]')[:600]}") from exc
     lib = result.usage()
     # 优先用自己从响应里数的：中转网关的 usage 字段五花八门（2026-10-09 实测 nai-chat 同时带
     # OpenAI 和 Anthropic 两套字段），PydanticAI 1.60 读它时把 prompt_tokens / completion_tokens 丢成了 0。
     usage = counted if (counted.input_tokens or counted.output_tokens) else lib
     record_usage(purpose=purpose, model=str(s), owner_id=owner_id, usage=usage,
-                 seconds=time.monotonic() - started)
+                 seconds=time.monotonic() - started, pricing=pricing)
     return result
 
 

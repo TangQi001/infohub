@@ -25,7 +25,7 @@ from ...config import settings
 from ...db import session_scope
 from ...models import CreateTask, CreateTaskStatus, PublishLog, SocialAccount, User
 from ...services import accounts as acc_svc
-from ...services import runtime_settings
+from ...services import runtime_settings, user_preferences
 from ..browser import sessions
 from .video import UPLOADERS
 from .video.base import UploadResult, VideoJob
@@ -71,7 +71,7 @@ def resolve_account(db: Session, conf: dict, task: CreateTask, platform: str, ke
     meta = _loads(task.meta, {})
     picked = acc_svc.route(db, conf, title=meta.get("title") or task.title, summary=(task.script or "")[:2000],
                            kind=task.kind.value, platforms=[platform], mode="ai" if key == "ai" else "default",
-                           accounts=mine)
+                           accounts=mine, owner_id=task.owner_id)
     pid = (picked.get(platform) or {}).get("id")
     return db.get(SocialAccount, pid) if pid else None
 
@@ -147,8 +147,13 @@ def pick(db: Session, conf: dict) -> tuple[int, int, str, str] | str | None:
         if plat is None:
             _finalize(task)
             continue
+        prefs = user_preferences.read(db, task.owner_id)
+        mine_conf = user_preferences.publishing(db, conf, task.owner_id)
+        if prefs.get('publish_daily_cap') == 0 or not in_window(mine_conf):
+            blocked = blocked or '内容主人的发布节奏暂未开放'
+            continue
         key = str(_loads(task.publish_targets, {}).get(plat) or "default")
-        acc = resolve_account(db, conf, task, plat, key)
+        acc = resolve_account(db, mine_conf, task, plat, key)
         if acc is None:
             res = _loads(task.publish_results, {})
             res[plat] = {"status": "failed", "tries": MAX_TRIES, "at": _now().isoformat(),
@@ -156,7 +161,7 @@ def pick(db: Session, conf: dict) -> tuple[int, int, str, str] | str | None:
             task.publish_results = json.dumps(res, ensure_ascii=False)
             _finalize(task)
             continue
-        why = pacing_block(db, conf, acc)
+        why = pacing_block(db, mine_conf, acc)
         if why:
             blocked = blocked or why
             continue
@@ -212,7 +217,8 @@ async def _publish(tid: int, aid: int, plat: str, key: str) -> str:
         acc = db.get(SocialAccount, aid)
         task.publish_status = "publishing"
         meta = _loads(task.meta, {})
-        video = VIDEOS / task.slug / f"{task.slug}.mp4"
+        from ...services.assets import video_path
+        video = video_path(VIDEOS, task.slug, task.owner_id)
         job = VideoJob(
             file=video, title=(meta.get("title") or task.title)[:80], desc=meta.get("desc") or "",
             tags=[str(t) for t in meta.get("tags") or []], private=bool(conf.get("publish_private")),

@@ -512,6 +512,10 @@ def main() -> None:
         args=[scheduler], max_instances=1, coalesce=True,
     )
 
+    from .services.system_snapshot import write_snapshot
+    scheduler.add_job(write_snapshot, 'interval', minutes=1, id='system_snapshot',
+                      max_instances=1, coalesce=True,
+                      next_run_time=datetime.now(timezone.utc) + timedelta(seconds=5))
     scheduler.start()
     apply_schedule(scheduler)
     logger.info("worker started; jobs=%s", [j.id for j in scheduler.get_jobs()])

@@ -4,14 +4,18 @@ from __future__ import annotations
 import json
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Response, Request
 from pydantic import BaseModel, Field
 from pydantic_ai import Agent
 from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import AIProvider, AIUsage, User
+from ..models import AIProvider, AIUsage, User, CreateTask, CreateTaskStatus
+from ..config import settings
+from ..services import assets
+from .auth import principal_of
+from pathlib import Path
 from ..services.agents import registry
 
 router = APIRouter(prefix="/ai")
@@ -30,11 +34,18 @@ def _out(p: AIProvider) -> dict:
         "id": p.id, "name": p.name, "base_url": p.base_url, "api_style": p.api_style,
         # key 只回末四位：页面上看得出填没填、填的是哪把，拿不到整把。
         "api_key": _mask(p.api_key or ""), "has_key": bool(p.api_key),
+        "pricing": json.loads(p.pricing or "{}"),
         "models": models, "enabled": p.enabled, "use_proxy": p.use_proxy, "note": p.note,
     }
 
 
+class ModelPrice(BaseModel):
+    input: float = Field(ge=0, allow_inf_nan=False)
+    output: float = Field(ge=0, allow_inf_nan=False)
+
+
 class ProviderIn(BaseModel):
+    pricing: dict[str, ModelPrice] = Field(default_factory=dict)
     name: str = Field(min_length=1, max_length=60)
     base_url: str = Field(min_length=8, max_length=500)
     api_key: str = Field(default="", max_length=2000)
@@ -46,6 +57,7 @@ class ProviderIn(BaseModel):
 
 
 class ProviderPatch(BaseModel):
+    pricing: dict[str, ModelPrice] | None = None
     base_url: str | None = Field(default=None, max_length=500)
     # 不给 = 不改；给空串 = 清掉。
     api_key: str | None = Field(default=None, max_length=2000)
@@ -85,6 +97,7 @@ def create_provider(body: ProviderIn, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(409, "这个名字已经有了")
     p = AIProvider(
         name=name, base_url=body.base_url.strip().rstrip("/"), api_key=body.api_key.strip(),
+        pricing=json.dumps({k: v.model_dump() for k, v in body.pricing.items()}),
         api_style=_check_style(body.api_style), models=_clean_models(body.models),
         enabled=body.enabled, use_proxy=body.use_proxy, note=body.note,
     )
@@ -101,6 +114,8 @@ def update_provider(pid: int, body: ProviderPatch, db: Session = Depends(get_db)
         raise HTTPException(404, "没有这个供应商")
     if body.base_url is not None:
         p.base_url = body.base_url.strip().rstrip("/")
+    if body.pricing is not None:
+        p.pricing = json.dumps({k: v.model_dump() for k, v in body.pricing.items()})
     if body.api_key is not None:
         p.api_key = body.api_key.strip()
     if body.api_style is not None:
@@ -157,32 +172,58 @@ def test_model(body: TestIn, db: Session = Depends(get_db)) -> dict:
 
 
 @router.get("/usage")
-def usage_summary(days: int = 7, db: Session = Depends(get_db)) -> dict:
-    """最近几天的用量：按用途 × 模型，和按用户。成本面板（M8）以后从这里长出来。"""
-    since = datetime.now(timezone.utc) - timedelta(days=max(1, min(days, 90)))
+def usage_summary(request: Request, days: int = 7, db: Session = Depends(get_db)) -> dict:
+    days = max(1, min(days, 90))
+    principal = principal_of(request)
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    scope = [AIUsage.created_at >= since]
+    if not principal.is_admin:
+        scope.append(AIUsage.owner_id == principal.user_id)
     by_purpose = db.execute(
         select(AIUsage.purpose, AIUsage.model, func.count(), func.sum(AIUsage.input_tokens),
-               func.sum(AIUsage.output_tokens), func.sum(case((AIUsage.ok.is_(False), 1), else_=0)))
-        .where(AIUsage.created_at >= since)
-        .group_by(AIUsage.purpose, AIUsage.model)
-        .order_by(func.count().desc())
-    ).all()
+               func.sum(AIUsage.output_tokens), func.sum(case((AIUsage.ok.is_(False), 1), else_=0)),
+               func.sum(AIUsage.cost_usd), func.sum(case((AIUsage.cost_usd.is_(None), 1), else_=0)))
+        .where(*scope).group_by(AIUsage.purpose, AIUsage.model).order_by(func.count().desc())).all()
     by_user = db.execute(
-        select(AIUsage.owner_id, func.count(), func.sum(AIUsage.input_tokens), func.sum(AIUsage.output_tokens))
-        .where(AIUsage.created_at >= since)
-        .group_by(AIUsage.owner_id)
-    ).all()
-    names = {u.id: u.username for u in db.execute(select(User)).scalars()}
-    return {
-        "days": days,
-        "by_purpose": [
-            {"purpose": p, "model": m, "calls": c, "input_tokens": int(i or 0), "output_tokens": int(o or 0),
-             "failed": int(f or 0)}
-            for p, m, c, i, o, f in by_purpose
-        ],
-        "by_user": [
-            {"owner_id": uid, "username": names.get(uid, "系统") if uid else "系统", "calls": c,
-             "input_tokens": int(i or 0), "output_tokens": int(o or 0)}
-            for uid, c, i, o in by_user
-        ],
-    }
+        select(AIUsage.owner_id, func.count(), func.sum(AIUsage.input_tokens), func.sum(AIUsage.output_tokens),
+               func.sum(AIUsage.cost_usd), func.sum(case((AIUsage.cost_usd.is_(None), 1), else_=0)))
+        .where(*scope).group_by(AIUsage.owner_id)).all()
+    users = db.execute(select(User) if principal.is_admin else select(User).where(User.id == principal.user_id)).scalars()
+    names = {u.id: u.username for u in users}
+    task_stmt = select(CreateTask)
+    if not principal.is_admin:
+        task_stmt = task_stmt.where(CreateTask.owner_id == principal.user_id)
+    tasks = list(db.execute(task_stmt).scalars())
+    owners = set(names) | {t.owner_id for t in tasks} | {u[0] for u in by_user}
+    if principal.is_admin:
+        owners.add(None)
+    storage = {uid: 0 for uid in owners}
+    for task in tasks:
+        if task.video_path:
+            try:
+                storage[task.owner_id] = storage.get(task.owner_id, 0) + assets.video_path(
+                    Path(settings.data_dir) / "createhub", task.slug, task.owner_id).stat().st_size
+            except (OSError, ValueError):
+                pass
+    for pack in assets.pack_dirs(Path(settings.data_dir) / "uploads"):
+        try:
+            uid = json.loads((pack / "meta.json").read_text()).get("owner_id")
+            if uid in owners:
+                storage[uid] += sum(f.stat().st_size for f in (pack / "files").glob("*") if f.is_file())
+        except (OSError, ValueError):
+            continue
+    costs = {u[0]: u for u in by_user}
+    rows = []
+    for uid in sorted(owners, key=lambda v: v or 0):
+        c = costs.get(uid, (uid, 0, 0, 0, None, 0))
+        mine = [t for t in tasks if t.owner_id == uid]
+        rows.append({"owner_id": uid, "username": names.get(uid, "系统" if uid is None else f"用户 {uid}"),
+                     "calls": c[1], "input_tokens": int(c[2] or 0), "output_tokens": int(c[3] or 0),
+                     "cost_usd": c[4], "unpriced_calls": int(c[5] or 0),
+                     "videos": sum(t.status is CreateTaskStatus.ready for t in mine),
+                     "queued_in_period": sum(t.requested_at >= since for t in mine), "storage_bytes": storage.get(uid, 0)})
+    return {"days": days,
+            "by_purpose": [{"purpose": p, "model": m, "calls": c, "input_tokens": int(i or 0),
+                            "output_tokens": int(o or 0), "failed": int(f or 0), "cost_usd": cost,
+                            "unpriced_calls": int(unpriced or 0)} for p, m, c, i, o, f, cost, unpriced in by_purpose],
+            "by_user": rows}

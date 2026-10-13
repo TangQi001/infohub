@@ -1,6 +1,7 @@
 # Secrets and local state -- never commit
 .env
 .env.bak-*
+.env.pre-restore-*
 *.session
 *.session-journal
 
@@ -37,3 +38,6 @@ dist/
 
 # beatreel source pulled in for the engine image (ops/engine/fetch-beatreel.sh)
 /engine-src/
+
+# Local deployment bindings (not portable code)
+/docker-compose.override.yml

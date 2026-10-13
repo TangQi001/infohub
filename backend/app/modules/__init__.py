@@ -91,8 +91,8 @@ REGISTRY: tuple[ModuleInfo, ...] = (
     ),
     ModuleInfo(
         "make.beatreel", "beatreel 出片引擎", "make",
-        "写分镜或照现成稿出片：配音、画面、字幕、配乐。独立服务，宿主机上的出片助手把任务交给它。",
-        ("host", "beatreel"), ("ops/create_runner.py", "github.com/TangQi001/beatreel"),
+        "写分镜或照现成稿出片：配音、画面、字幕、配乐。独立服务，maker 容器的出片助手把任务交给 engine 容器。",
+        ("maker", "engine"), ("ops/create_runner.py", "github.com/TangQi001/beatreel"),
         replaces="tuoken、video-auto", settings=("models", "engine"), tables=("create_tasks",),
     ),
     ModuleInfo(
@@ -127,9 +127,9 @@ REGISTRY: tuple[ModuleInfo, ...] = (
         ("api",), ("backend/app/services/auth.py", "backend/app/api/auth.py"), tables=("users", "user_sessions"),
     ),
     ModuleInfo(
-        "platform.ops", "宿主机助手", "platform",
-        "要在宿主机上动手的事（beatreel 配置、定时器开关），从 ops 队列领活。",
-        ("host",), ("ops/ops_runner.py",), tables=("ops_requests",),
+        "platform.ops", "引擎助手", "platform",
+        "从 ops 队列处理 beatreel 配置、状态和出片暂停开关。",
+        ("maker",), ("ops/ops_runner.py",), tables=("ops_requests",),
     ),
 )
 

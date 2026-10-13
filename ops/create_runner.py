@@ -31,6 +31,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -60,7 +61,20 @@ RENDER_TIMEOUT = int(os.environ.get("INFOHUB_FACTORY_TIMEOUT", str(150 * 60)))
 BUSY_RETRIES = int(os.environ.get("INFOHUB_FACTORY_BUSY_RETRIES", "3"))
 BUSY_WAIT = int(os.environ.get("INFOHUB_FACTORY_BUSY_WAIT", "420"))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / 'backend'))
+from app.run_history import record
+
 logging_setup = False
+_active_job: dict = {}
+
+def heartbeat_loop(stop):
+    while not stop.is_set():
+        try:
+            api_request('/createhub/runner/heartbeat', method='POST', body=_active_job.copy())
+        except Exception as exc:
+            log(f'heartbeat failed: {type(exc).__name__}')
+        stop.wait(30)
+
 
 
 def log(msg: str) -> None:
@@ -109,14 +123,15 @@ def ffprobe_duration(video: Path) -> int | None:
     return None
 
 
-def finalize_video(slug: str, src: Path) -> Path | None:
+def finalize_video(slug: str, src: Path, owner_id: int | None = None) -> Path | None:
     """把成片复制进 store：$INFOHUB_STORE/createhub/<slug>/<slug>.mp4。
 
     API 容器只读挂着这个目录，「观看成片」（GET /createhub/tasks/<id>/video）读的就是这个路径。
     """
     if not src.is_file():
         return None
-    dest_dir = STORE / "createhub" / slug
+    owner = str(owner_id) if isinstance(owner_id, int) and owner_id > 0 else "system"
+    dest_dir = STORE / "createhub" / "users" / owner / slug
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / f"{slug}.mp4"
     tmp = dest.with_suffix(".mp4.tmp")
@@ -139,6 +154,9 @@ def produce(job: dict, log_file) -> dict:
     options = job.get("options") or {}
     material = {
         "slug": slug,
+        "owner_id": job.get("owner_id"),
+        "task_id": job.get("id"),
+        "attempt": job.get("attempt"),
         "kind": job.get("kind") or "material",
         "title": job.get("title") or "",
         "source": job.get("source") or "",
@@ -153,7 +171,10 @@ def produce(job: dict, log_file) -> dict:
     if not BEATREEL_ENTRY.exists():
         return {"error": f"出片入口不在：{BEATREEL_ENTRY}"}
 
-    tmpdir = Path(tempfile.mkdtemp(prefix="createhub-"))
+    tmpbase = os.environ.get("INFOHUB_RENDER_TMP")
+    if tmpbase:
+        Path(tmpbase).mkdir(parents=True, exist_ok=True)
+    tmpdir = Path(tempfile.mkdtemp(prefix="createhub-", dir=tmpbase))
     try:
         mat = tmpdir / "material.json"
         mat.write_text(json.dumps(material, ensure_ascii=False, indent=1), encoding="utf-8")
@@ -198,7 +219,7 @@ def produce(job: dict, log_file) -> dict:
                     extra = json.loads(l[len("@@meta "):])
                 except ValueError:
                     print(f"[create-runner]   {slug} 的 @@meta 不是合法 JSON，文案没交回", file=log_file, flush=True)
-        video = finalize_video(slug, produced)
+        video = finalize_video(slug, produced, job.get('owner_id'))
         if video is None:
             return {"error": f"成片不在 {produced}，或搬进 store 失败"}
         return {
@@ -223,12 +244,28 @@ def main() -> int:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         log("another create-runner is already working; exiting")
+        lock.close()
         return 0
 
-    log_dir = Path(__file__).resolve().parent.parent / "logs" / "create"
+    stop_heartbeat = threading.Event()
+    thread = threading.Thread(target=heartbeat_loop, args=(stop_heartbeat,), daemon=True)
+    thread.start()
+    try:
+        return run_queue()
+    finally:
+        stop_heartbeat.set()
+        thread.join(timeout=1)
+        lock.close()
+
+
+def run_queue() -> int:
+    succeeded = failed = 0
+    log_dir = STORE / "app" / "logs" / "create"
     log_dir.mkdir(parents=True, exist_ok=True)
 
     while True:
+        if os.environ.get('INFOHUB_RUNNER_MODE') == 'container' and (STORE / 'createhub/_status/create.paused').exists():
+            return 1 if failed and not succeeded else 0
         try:
             claim = api_request(claim_url())
         except urllib.error.HTTPError as exc:
@@ -240,12 +277,14 @@ def main() -> int:
 
         job = claim.get("job")
         if not job:
-            return 0
+            return 1 if failed and not succeeded else 0
 
         kind = job.get("kind")
         slug = job["slug"]
         task_id = job["id"]
+        _active_job.update(task_id=task_id, attempt=job.get("attempt"))
         log(f"claimed #{task_id} [{kind}] {slug}")
+        job_started = time.monotonic()
 
         log_file = open(log_dir / f"{slug}.log", "a", encoding="utf-8")  # noqa: SIM115
         try:
@@ -257,6 +296,7 @@ def main() -> int:
             log_file.close()
 
         body = {
+            "attempt": job.get("attempt"),
             "video_path": result.get("video_path"),
             "final_phase": result.get("final_phase"),
             "duration_seconds": result.get("duration_seconds"),
@@ -267,9 +307,20 @@ def main() -> int:
         }
         try:
             api_request(f"/createhub/tasks/{task_id}/result", method="POST", body=body)
+            _active_job.clear()
+            try:
+                record('infohub-create', 'InfoHub 出片', '认领视频任务并交给 beatreel',
+                       ok=0 if result.get('error') else 1, failed=1 if result.get('error') else 0,
+                       duration=time.monotonic()-job_started,
+                       note=str(result.get('error') or f'完成任务 #{task_id}').replace(TOKEN, '[redacted]') if TOKEN else str(result.get('error') or f'完成任务 #{task_id}'),
+                       log_path=os.environ.get('INFOHUB_PUBLIC_STORE', str(STORE)) + '/app/logs/create')
+            except OSError as exc:
+                log(f'run history failed: {type(exc).__name__}')
             if result.get("error"):
+                failed += 1
                 _fail(f"#{task_id} {slug}: {result['error']}")
             else:
+                succeeded += 1
                 log(f"done #{task_id} {slug} -> {result['video_path']}")
         except (urllib.error.HTTPError, urllib.error.URLError, OSError) as exc:
             _fail(f"result submit failed for #{task_id}: {exc}")

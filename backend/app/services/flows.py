@@ -42,7 +42,10 @@ from ..models import (
 )
 from . import createhub, llm, pipelines, reports, runtime_settings
 from .accounts import ARTICLE_PLATFORMS, KEY_RE, PLATFORMS
-from . import article_flow
+from . import article_flow, user_preferences, assets, auth
+from ..models import User
+from ..config import settings
+from pathlib import Path
 from .file_roots import FILE_ROOTS
 
 logger = logging.getLogger(__name__)
@@ -72,11 +75,16 @@ def _f(key: str, kind: str, label: str, default: Any, help: str = "", choices: l
 
 # 快照 models 里的键 ← 节点字段（docs/flows.md「一次运行」3）。
 # 2026-10-09 老引擎删了，只剩 beatreel 的三项；老图里存着的 engine / write_model 之类的键没人读，留着无害。
-MODEL_FIELDS = {"beatreel_llm": "beatreel_llm", "beatreel_image": "beatreel_image", "beatreel_voice": "beatreel_voice"}
+MODEL_FIELDS = {"write_model": "infohub_write", "beatreel_llm": "beatreel_llm", "beatreel_image": "beatreel_image", "beatreel_voice": "beatreel_voice"}
 MODEL_NAME_MAX = 200
 
 
 NODE_TYPES: list[dict] = [
+    {
+        'type': 'source.uploads', 'category': 'source', 'label': '我的素材包', 'icon': '📦',
+        'desc': '只取管线主人上传、尚未排片的素材包。',
+        'accepts': ['run'], 'emits': 'items', 'fields': [],
+    },
     # -- 触发 ---------------------------------------------------------------
     {
         "type": "trigger.schedule", "category": "trigger", "label": "定时", "icon": "⏰",
@@ -153,6 +161,8 @@ NODE_TYPES: list[dict] = [
         "type": "generate.video", "category": "generate", "label": "视频生成", "icon": "🎬",
         "desc": "排进视频队列出片。", "accepts": ["items"], "emits": "videos",
         "fields": [
+            _f("writer", "choice", "谁写分镜", "engine", "InfoHub 写稿需要选择具体模板。", ["engine", "infohub"]),
+            _f("write_model", "str", "InfoHub 写稿模型", "", "供应商/模型；留空跟随个人偏好和 AI 默认模型。", when={"field": "writer", "in": ["infohub"]}),
             _f("template", "template", "beatreel 模板", "", "留空跟设置走；auto 让 AI 挑。"),
             _f("aspect", "choice", "画面方向", "", "留空跟设置走。", ["", "9:16", "16:9"]),
             _f("brief", "text", "要求", "", "交给每条视频的写稿要求：受众、口吻、时长、重点。"),
@@ -246,6 +256,8 @@ def _check_config(nid: str, ntype: str, cfg: Any, errors: list[dict]) -> None:
     if not isinstance(cfg, dict):
         err("config 必须是对象")
         return
+    if ntype == 'generate.video' and cfg.get('writer') == 'infohub' and cfg.get('template', '') in ('', 'auto'):
+        err('InfoHub 写分镜需要选择具体模板')
     for field in TYPES[ntype]["fields"]:
         key, kind = field["key"], field["kind"]
         if key not in cfg:
@@ -469,6 +481,7 @@ def options_snapshot(pipe_id: int, graph: dict, gen_id: str) -> dict:
     platforms = [p for p in createhub.UPLOAD_PLATFORMS if p in accounts]
     out: dict[str, Any] = {
         "pipeline_id": pipe_id,
+        "writer": cfg.get("writer") or "engine",
         "brief": str(cfg.get("brief") or "").strip(),
         "auto_upload": bool(platforms) and not manual,
         "upload_platforms": platforms,
@@ -616,7 +629,31 @@ def _src_folder(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
     return out
 
 
+def _src_uploads(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
+    base = Path(settings.data_dir) / "uploads"
+    owner = ctx.db.get(User, ctx.pipe.owner_id) if ctx.pipe.owner_id else None
+    visible = {ctx.pipe.owner_id}
+    if owner and owner.role == "admin":
+        visible.add(None)
+    out = []
+    for pack in assets.pack_dirs(base):
+        try:
+            meta = json.loads((pack / "meta.json").read_text())
+        except (OSError, ValueError):
+            continue
+        if meta.get("owner_id") not in visible:
+            continue
+        files = pack / "files"
+        if not files.is_dir() or not any(p.is_file() and p.stat().st_size for p in files.iterdir()):
+            continue
+        slug = createhub.slug_for_upload(pack.name)
+        out.append({"kind": "upload", "key": slug, "slug": slug, "upload_id": pack.name,
+                    "title": str(meta.get("title") or pack.name), "note": str(meta.get("note") or ""),
+                    "source": "我的素材包"})
+    return sorted(out, key=lambda item: item["upload_id"])
+
 SOURCES: dict[str, Callable[[_Ctx, dict, list[str]], list[dict]]] = {
+    'source.uploads': _src_uploads,
     "source.report_daily": _src_report_daily,
     "source.report_items": _src_report_items,
     "source.starred": _src_starred,
@@ -678,7 +715,7 @@ def _f_ai_pick(ctx: _Ctx, cfg: dict, items: list[dict], msgs: list[str]) -> list
         lines.append(f"{i}. {it.get('title') or ''}（{it.get('source') or ''}）{(' —— ' + note) if note else ''}")
     raw = llm.chat(
         [{"role": "system", "content": AI_PICK_SYSTEM}, {"role": "user", "content": "\n".join(lines)}],
-        ctx.conf, model_key="pain_model", purpose="pick", temperature=0.1, timeout=120.0,
+        ctx.conf, owner_id=ctx.pipe.owner_id, model_key="pain_model", purpose="pick", temperature=0.1, timeout=120.0,
     )
     data = llm.parse_json(raw)
     picks = data.get("pick") if isinstance(data, dict) else data
@@ -734,6 +771,8 @@ def _enqueue(ctx: _Ctx, item: dict, origin: str, brief: str) -> tuple[CreateTask
         return createhub.enqueue_material(db, entry, origin=origin)
     if kind == "daily":
         return createhub.enqueue_daily(db, date.fromisoformat(item["day"]), origin=origin)
+    if kind == "upload":
+        return createhub.enqueue_upload(db, item["upload_id"], item["title"], origin=origin, owner_id=ctx.pipe.owner_id)
     if kind == "file":
         return createhub.enqueue_file(
             db, item["root"], item["path"], title=item["title"], brief=brief, origin=origin,
@@ -754,10 +793,17 @@ def _generate(ctx: _Ctx, graph: dict, nid: str, items: list[dict], msgs: list[st
         try:
             # 每条一个保存点：一条撞了唯一约束（和别的请求同时排同一条）不连累这一轮已经排好的。
             with ctx.db.begin_nested():
+                if ctx.pipe.owner_id:
+                    owner = ctx.db.execute(select(User).where(User.id == ctx.pipe.owner_id).with_for_update()).scalar_one_or_none()
+                    if owner is None or not owner.is_active:
+                        raise ValueError('管线主人已停用')
+                    if owner.role != 'admin' and auth.videos_today(ctx.db, owner.id) >= auth.video_quota(owner):
+                        raise ValueError('今天的出片额度已用完')
                 task, created = _enqueue(ctx, item, origin, opts.get("brief") or "")
                 if task is None or not created:
                     skipped += 1
                     continue
+                task.owner_id = ctx.pipe.owner_id
                 task.pipeline_id = ctx.pipe.id
                 task.options = json.dumps(opts, ensure_ascii=False)
                 ctx.db.flush()
@@ -787,7 +833,7 @@ def execute(
     一个节点出错只记在它自己身上、它往下没有输出；别的分支照跑。有节点出错整次算 failed
     （排进去的任务照样留着，task_ids 里有）。调用方负责提交。
     """
-    conf = conf if conf is not None else runtime_settings.load(db)
+    conf = user_preferences.effective(db, conf if conf is not None else runtime_settings.load(db), pipe.owner_id)
     tz = tz or reports.get_tz(str(conf.get("report_timezone") or ""))
     now = now or datetime.now(timezone.utc)
     graph = load_graph(pipe.graph)
@@ -798,6 +844,13 @@ def execute(
         return {"status": "failed", "log": {}, "task_ids": [],
                 "summary": "图不合法：" + "；".join(e["message"] for e in errs[:3])}
     graph = normalize(graph)
+    owner = db.get(User, pipe.owner_id) if pipe.owner_id else None
+    if owner and owner.role != 'admin' and auth.videos_today(db, owner.id) >= auth.video_quota(owner):
+        return {'status': 'failed', 'log': {}, 'task_ids': [], 'summary': '今天的出片额度已用完'}
+    try:
+        user_preferences.check_graph(db, pipe.owner_id, graph)
+    except ValueError as exc:
+        return {'status': 'failed', 'log': {}, 'task_ids': [], 'summary': str(exc)}
     by_id, down, up = _adjacency(graph)
     if trigger_node is None:
         starts = [nid for nid, n in by_id.items() if TYPES[n["type"]]["category"] == "trigger"]

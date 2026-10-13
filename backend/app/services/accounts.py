@@ -105,7 +105,7 @@ def ensure_seeded(db: Session) -> None:
 
 def route(
     db: Session, conf: dict, *, title: str, summary: str = "", kind: str = "", platforms: list[str], mode: str | None = None,
-    accounts: list[SocialAccount] | None = None,
+    accounts: list[SocialAccount] | None = None, owner_id: int | None = None,
 ) -> dict:
     """一条视频在每个平台上发哪个号。
 
@@ -139,7 +139,7 @@ def route(
             out[plat] = {"id": None, "key": "main", "name": "main", "reason": "这个平台还没建账号，用 main"}
 
     if ask:
-        picked = _ai_pick(conf, title=title, summary=summary, kind=kind, ask=ask)
+        picked = _ai_pick(conf, title=title, summary=summary, kind=kind, ask=ask, owner_id=owner_id)
         for plat, cands in ask.items():
             key, reason = picked.get(plat, (None, ""))
             a = next((c for c in cands if c.key == key), None)
@@ -155,7 +155,7 @@ AI_SYSTEM = """你在给短视频挑发布账号。每个平台给了几个候�
 只输出 JSON：{"平台名": {"key": "账号 key", "reason": "一句话理由"}}"""
 
 
-def _ai_pick(conf: dict, *, title: str, summary: str, kind: str, ask: dict[str, list[SocialAccount]]) -> dict[str, tuple[str, str]]:
+def _ai_pick(conf: dict, *, title: str, summary: str, kind: str, ask: dict[str, list[SocialAccount]], owner_id: int | None = None) -> dict[str, tuple[str, str]]:
     lines = [f"视频标题：{title}", f"内容类型：{KINDS.get(kind, kind or '未知')}"]
     if summary:
         lines.append(f"内容摘要：{summary[:1500]}")
@@ -167,7 +167,7 @@ def _ai_pick(conf: dict, *, title: str, summary: str, kind: str, ask: dict[str, 
     try:
         raw = llm.chat(
             [{"role": "system", "content": AI_SYSTEM}, {"role": "user", "content": "\n".join(lines)}],
-            conf, model_key="pain_model", purpose="account_route", temperature=0.1, timeout=90.0,
+            conf, owner_id=owner_id, model_key="pain_model", purpose="account_route", temperature=0.1, timeout=90.0,
         )
         data = llm.parse_json(raw)
     except llm.LLMUnavailable as exc:

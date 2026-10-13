@@ -33,7 +33,7 @@ from ..models import (
     User,
 )
 from ..services import auth as authsvc
-from ..services import createhub, desk, flows, heartbeat, llm, pipelines, presets, report_pdf, reports, runtime_settings
+from ..services import user_preferences, createhub, desk, flows, heartbeat, llm, pipelines, presets, report_pdf, reports, runtime_settings
 from .auth import principal_of
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, translate
@@ -906,7 +906,7 @@ def check_video_quota(db: Session, request: Request) -> None:
     p = principal_of(request)
     if p.is_admin or p.user_id is None:
         return
-    user = db.get(User, p.user_id)
+    user = db.execute(select(User).where(User.id == p.user_id).with_for_update()).scalar_one_or_none()
     quota = authsvc.video_quota(user) if user else 0
     used = authsvc.videos_today(db, p.user_id)
     if used >= quota:
@@ -966,13 +966,33 @@ def claim_create_job(
             "report_date": task.report_date.isoformat() if task.report_date else None,
             "entry_id": task.entry_id,
             "origin": task.origin,
+            "owner_id": task.owner_id,
+            "attempt": task.attempts,
             # 认领这一刻的设置快照：截不截网页、要不要自动上传、传哪几个平台。
             # 视频管线排的任务自带一份管线快照（task.options：发哪个号、写稿要求……），盖在上面。
             "options": createhub.options_for_task(
-                runtime_settings.load(db, fresh=True), task, member=desk.owned_by_member(db, task)
+                user_preferences.effective(
+                    db, runtime_settings.load(db, fresh=True), task.owner_id),
+                task, member=desk.owned_by_member(db, task)
             ),
         }
     }
+
+
+class RunnerBeat(BaseModel):
+    task_id: int | None = None
+    attempt: int | None = None
+
+@router.post("/createhub/runner/heartbeat")
+def runner_heartbeat(body: RunnerBeat, db: Session = Depends(get_db)) -> dict:
+    heartbeat.beat("create_runner", every=5, task_id=body.task_id)
+    if body.task_id is not None:
+        task = db.get(CreateTask, body.task_id)
+        if task is None or task.status is not CreateTaskStatus.running or body.attempt != task.attempts:
+            raise HTTPException(409, "任务已不属于这次出片")
+        task.lease_at = datetime.now(timezone.utc)
+        db.commit()
+    return {"ok": True}
 
 
 class CreateTaskIn(BaseModel):
@@ -1037,6 +1057,7 @@ def cancel_create_task(task_id: int, request: Request, db: Session = Depends(get
 
 
 class CreateTaskResult(BaseModel):
+    attempt: int | None = None
     video_path: str | None = None
     # 稿件台（M6）：出片适配器交回的口播全文和发布用的标题、简介、话题。
     script: str | None = None
@@ -1054,6 +1075,14 @@ def submit_create_task_result(
     task = db.get(CreateTask, task_id)
     if not task:
         raise HTTPException(404, "没有这个任务")
+
+    if body.attempt is not None and body.attempt != task.attempts:
+        raise HTTPException(409, '这是上一轮出片的结果，不能覆盖新任务')
+    if task.status is not CreateTaskStatus.running:
+        if task.status is CreateTaskStatus.ready and body.video_path == task.video_path:
+            return _task_out(task)
+        raise HTTPException(409, '任务当前不在出片中')
+    task.lease_at = None
 
     if body.error or not body.video_path:
         task.status = CreateTaskStatus.failed
@@ -1089,7 +1118,8 @@ def stream_create_video(task_id: int, request: Request, db: Session = Depends(ge
     slug = task.slug
     if not re.fullmatch(r"[a-z0-9-]+", slug):
         raise HTTPException(409, "任务 slug 不合法")
-    path = Path(settings.data_dir) / "createhub" / slug / f"{slug}.mp4"
+    from ..services.assets import video_path
+    path = video_path(Path(settings.data_dir) / "createhub", slug, task.owner_id)
     if not path.is_file():
         raise HTTPException(503, "成片还没同步进服务容器（检查 compose 里的只读挂载）")
     return FileResponse(path, media_type="video/mp4")
@@ -1190,7 +1220,7 @@ def run_autoselect(payload: AutoselectIn, db: Session = Depends(get_db)) -> dict
 # （Transfer_home/tools/system/collect.py，每分钟一次）写成 JSON，放进已经只读挂进来的
 # createhub 目录下的 _status/（`_` 开头，不会和视频的 slug 撞）。这里只负责拼上
 # 数据库里现成的数字和设置值。
-SYSTEM_STATUS = Path(settings.data_dir) / "createhub" / "_status" / "system.json"
+SYSTEM_STATUS = Path(settings.data_dir) / "_status" / "system.json"
 # 采集器每分钟写一次。三分钟没更新就说出来，别让页面装作是实时的。
 SYSTEM_STALE_SECONDS = 180
 
