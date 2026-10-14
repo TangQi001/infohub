@@ -780,3 +780,12 @@ class PublishLog(Base):
     detail: Mapped[str] = mapped_column(Text, default="")
     seconds: Mapped[int] = mapped_column(Integer, default=0)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class BuddyReceipt(Base):
+    """Atomic dispatch receipts: transport retries cannot create duplicate upstream posts."""
+    __tablename__ = "buddy_receipts"
+    request_key: Mapped[str] = mapped_column(String(100), primary_key=True)
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    response_json: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

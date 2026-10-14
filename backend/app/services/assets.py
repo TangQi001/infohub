@@ -22,5 +22,7 @@ def pack_dirs(base: Path):
 def video_path(base: Path, slug: str, owner_id: int | None) -> Path:
     if not re.fullmatch(r"[a-z0-9-]+", slug):
         raise ValueError("Invalid task slug")
+    if slug.startswith("buddy-v-"):
+        return base.parent / "buddy-videos" / slug / (slug + ".mp4")
     new = owner_root(base, owner_id) / slug / (slug + ".mp4")
     return new if new.is_file() else base / slug / (slug + ".mp4")
