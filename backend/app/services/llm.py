@@ -75,6 +75,11 @@ def chat(
     settings: dict[str, Any] = {"temperature": temperature}
     if max_tokens:
         settings["max_tokens"] = max_tokens
+    # 思考强度（2026-10-21）：buddy 上的 deepseek-v4.1-flash 默认 high，写日报/长稿要 max。
+    # 供应商不认这个字段会直接 400，所以只在设置里明确写了才传。
+    effort = str((conf or {}).get("ai_reasoning_effort") or "").strip()
+    if effort:
+        settings["openai_reasoning_effort"] = effort
     try:
         with session_scope() as db:
             result = registry.run_agent(

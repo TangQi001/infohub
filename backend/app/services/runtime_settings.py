@@ -73,6 +73,10 @@ EDITABLE: tuple[Field, ...] = (
           "摘要、AI 挑选、写文章、挑号没单独设模型时都用它。下拉里是「AI 供应商」里登记的模型。"),
     Field("ai_settings_migrated", "bool", False, "ai", "老 AI 通路设置已迁移", (),
           "内部标记：原来单独的 API 地址和密钥已经迁成「AI 供应商」里的一家。一般不用动。"),
+    Field("ai_reasoning_effort", "choice", "max", "ai", "思考强度",
+          ("", "minimal", "low", "medium", "high", "max", "xhigh"),
+          "传给 [OI] 兼容网关的 reasoning_effort。buddy 的 deepseek-v4.1-flash 支持 "
+          "minimal/low/medium/high/max/xhigh，默认 high；留空则不传。"),
 
     # -- pain radar ---------------------------------------------------------
     Field("pain_enabled", "bool", False, "pain", "启用痛点打分", (),
