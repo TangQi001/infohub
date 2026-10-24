@@ -107,6 +107,12 @@ EDITABLE: tuple[Field, ...] = (
           "你在阅读器里点「🎬 做成视频」、在视频页里手动搜一篇，不受它管。"),
     Field("createhub_daily_auto", "bool", True, "createhub", "日报生成后自动出日报片", (),
           "日报一生成完就排一条日报视频。关掉后日报照常生成，视频要在 CreateHub 里手动排。"),
+    # 2026-10-24：出片后直接进发布队列（以前只有管线快照能带 auto_upload，
+    # 日报/收藏/自动挑选这些老来路排的任务永远停在「待确认」，堆了 44 条没人点）。
+    Field("createhub_auto_upload", "bool", False, "createhub", "出片后自动发布（跳过人工确认）", (),
+          "打开后，片子一出好就直接进发布队列，不用在稿件台点「通过」。"
+          "发布节奏、时间窗、测试模式（仅自己可见）都照「设置 → 发布」里的来。"
+          "管线里确认节点选「人工」的不受影响，照旧等你看片。"),
     Field("createhub_material_on_star", "bool", True, "createhub", "收藏的文章自动出片", (),
           "在阅读器里点 ★ 收藏的文章自动进素材队列。"),
     Field("createhub_autoselect_enabled", "bool", True, "createhub", "从日报里自动挑选题出片", (),

@@ -325,6 +325,7 @@ def job_options(conf: dict, kind: CreateTaskKind | None = None) -> dict:
     return {
         "screenshots": bool(conf.get("createhub_screenshots", True)),
         "upload_platforms": [p for p in UPLOAD_PLATFORMS if conf.get(f"createhub_upload_{p}")],
+        "auto_upload": bool(conf.get("createhub_auto_upload")),
         "engine": "beatreel",
         "beatreel_template": str(conf.get("createhub_beatreel_template") or "auto").strip() or "auto",
         "beatreel_aspect": str(conf.get("createhub_beatreel_aspect") or ""),
