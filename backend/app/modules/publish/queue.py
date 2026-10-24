@@ -91,7 +91,8 @@ def pacing_block(db: Session, conf: dict, acc: SocialAccount) -> str | None:
     if cap:
         day_start = datetime.now(TZ).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc)
         n = db.execute(
-            select(func.count()).select_from(PublishLog).where(PublishLog.account_id == acc.id, PublishLog.at >= day_start)
+            select(func.count()).select_from(PublishLog).where(
+                PublishLog.account_id == acc.id, PublishLog.at >= day_start, PublishLog.ok.is_(True))
         ).scalar_one()
         if n >= cap:
             return f"{acc.platform}/{acc.key} 今天已经发了 {n} 次（上限 {cap}）"
@@ -116,13 +117,11 @@ def expire_stale(db: Session, conf: dict) -> int:
     return n
 
 
-def _next_target(task: CreateTask) -> str | None:
+def _next_targets(task: CreateTask) -> list[str]:
     res = _loads(task.publish_results, {})
-    for plat in _loads(task.publish_targets, {}):
-        r = res.get(plat) or {}
-        if r.get("status") != "ok" and int(r.get("tries") or 0) < MAX_TRIES:
-            return plat
-    return None
+    return [plat for plat in _loads(task.publish_targets, {})
+            if (res.get(plat) or {}).get("status") != "ok"
+            and int((res.get(plat) or {}).get("tries") or 0) < MAX_TRIES]
 
 
 def _finalize(task: CreateTask) -> None:
@@ -147,20 +146,8 @@ def pick(db: Session, conf: dict) -> tuple[int, int, str, str] | str | None:
                                  CreateTask.status == CreateTaskStatus.ready)
         .order_by(CreateTask.reviewed_at, CreateTask.id)
     ).scalars():
-        plat = _next_target(task)
-        if plat is None:
-            _finalize(task)
-            continue
-        if conf.get("publish_private") and plat in PRIVATE_UNSUPPORTED:
-            why = f"测试模式（仅自己可见）下不发{plat}：它的发布页没有这个选项"
-            res = _loads(task.publish_results, {})
-            res[plat] = {
-                "status": "skipped", "tries": MAX_TRIES,
-                "account": str(_loads(task.publish_targets, {}).get(plat) or ""),
-                "url": "", "at": _now().isoformat(), "private": True,
-                "error": "", "detail": why, "steps": [],
-            }
-            task.publish_results = json.dumps(res, ensure_ascii=False)
+        plats = _next_targets(task)
+        if not plats:
             _finalize(task)
             continue
         prefs = user_preferences.read(db, task.owner_id)
@@ -168,20 +155,33 @@ def pick(db: Session, conf: dict) -> tuple[int, int, str, str] | str | None:
         if prefs.get('publish_daily_cap') == 0 or not in_window(mine_conf):
             blocked = blocked or '内容主人的发布节奏暂未开放'
             continue
-        key = str(_loads(task.publish_targets, {}).get(plat) or "default")
-        acc = resolve_account(db, mine_conf, task, plat, key)
-        if acc is None:
-            res = _loads(task.publish_results, {})
-            res[plat] = {"status": "failed", "tries": MAX_TRIES, "at": _now().isoformat(),
-                         "error": f"没有能用的{plat}账号（{key}）：这条内容的主人在这个平台还没有号"}
-            task.publish_results = json.dumps(res, ensure_ascii=False)
-            _finalize(task)
-            continue
-        why = pacing_block(db, mine_conf, acc)
-        if why:
-            blocked = blocked or why
-            continue
-        return task.id, acc.id, plat, acc.key
+        targets = _loads(task.publish_targets, {})
+        for plat in plats:
+            if conf.get("publish_private") and plat in PRIVATE_UNSUPPORTED:
+                why = f"测试模式（仅自己可见）下不发{plat}：它的发布页没有这个选项"
+                res = _loads(task.publish_results, {})
+                res[plat] = {
+                    "status": "skipped", "tries": MAX_TRIES,
+                    "account": str(targets.get(plat) or ""),
+                    "url": "", "at": _now().isoformat(), "private": True,
+                    "error": "", "detail": why, "steps": [],
+                }
+                task.publish_results = json.dumps(res, ensure_ascii=False)
+                continue
+            key = str(targets.get(plat) or "default")
+            acc = resolve_account(db, mine_conf, task, plat, key)
+            if acc is None:
+                res = _loads(task.publish_results, {})
+                res[plat] = {"status": "failed", "tries": MAX_TRIES, "at": _now().isoformat(),
+                             "error": f"没有能用的{plat}账号（{key}）：这条内容的主人在这个平台还没有号"}
+                task.publish_results = json.dumps(res, ensure_ascii=False)
+                continue
+            why = pacing_block(db, mine_conf, acc)
+            if why:
+                blocked = blocked or why
+                continue
+            return task.id, acc.id, plat, acc.key
+        _finalize(task)
     return blocked
 
 
