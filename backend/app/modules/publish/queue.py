@@ -34,6 +34,10 @@ log = logging.getLogger(__name__)
 TZ = ZoneInfo("Asia/Shanghai")
 MAX_TRIES = 3
 VIDEOS = Path(settings.data_dir) / "createhub"
+# 测试模式（仅自己可见）下发不了的平台：快手、小红书的发布页没有这个选项。
+# 开着测试模式就把它们当成「这一轮不发」，而不是每条都失败三次——一次失败会占掉
+# 该账号 30 分钟的发布间隔，7 条排队就能把队列拖成好几天。
+PRIVATE_UNSUPPORTED = ("kuaishou", "xiaohongshu")
 
 
 def _now() -> datetime:
@@ -124,7 +128,7 @@ def _next_target(task: CreateTask) -> str | None:
 def _finalize(task: CreateTask) -> None:
     targets = _loads(task.publish_targets, {})
     res = _loads(task.publish_results, {})
-    ok = [p for p in targets if (res.get(p) or {}).get("status") == "ok"]
+    ok = [p for p in targets if (res.get(p) or {}).get("status") in ("ok", "skipped")]
     pending = [p for p in targets if p not in ok and int((res.get(p) or {}).get("tries") or 0) < MAX_TRIES]
     if targets and len(ok) == len(targets):
         task.publish_status = "done"
@@ -145,6 +149,18 @@ def pick(db: Session, conf: dict) -> tuple[int, int, str, str] | str | None:
     ).scalars():
         plat = _next_target(task)
         if plat is None:
+            _finalize(task)
+            continue
+        if conf.get("publish_private") and plat in PRIVATE_UNSUPPORTED:
+            why = f"测试模式（仅自己可见）下不发{plat}：它的发布页没有这个选项"
+            res = _loads(task.publish_results, {})
+            res[plat] = {
+                "status": "skipped", "tries": MAX_TRIES,
+                "account": str(_loads(task.publish_targets, {}).get(plat) or ""),
+                "url": "", "at": _now().isoformat(), "private": True,
+                "error": "", "detail": why, "steps": [],
+            }
+            task.publish_results = json.dumps(res, ensure_ascii=False)
             _finalize(task)
             continue
         prefs = user_preferences.read(db, task.owner_id)
