@@ -29,7 +29,7 @@ export default function ReportView({ report, loading, busy, onRegenerate, onOpen
         <div className="text-center text-sm text-ink-soft">
           <p>选择一份日报</p>
           <p className="mt-2 text-xs">
-            日报由 pi 每天读一遍当天抓到的全部内容后写成，含概览、大纲和分类叙述
+            每天汇总值得关注的内容，按主题整理，留给你清晰的阅读脉络。
           </p>
         </div>
       </Shell>
@@ -40,7 +40,7 @@ export default function ReportView({ report, loading, busy, onRegenerate, onOpen
 
   if (report.status !== 'ready' || !payload) {
     return (
-      <section className="flex flex-1 flex-col overflow-hidden">
+      <section className="report-view flex min-w-0 flex-1 flex-col overflow-hidden">
         <ReportHeader report={report} busy={busy} onRegenerate={onRegenerate} />
         <div className="flex flex-1 items-center justify-center px-6">
           <div className="max-w-md text-center text-sm text-ink-soft">
@@ -51,14 +51,14 @@ export default function ReportView({ report, loading, busy, onRegenerate, onOpen
                   {report.error || '没有更多信息'}
                 </p>
                 <p className="mt-4 text-xs">
-                  修好原因后点右上角「重新生成」，宿主机上的 runner 两分钟内会接走。
+                  你可以点击右上角「重新生成」再试一次。
                 </p>
               </>
             ) : (
               <>
                 <p>{report.status === 'running' ? '正在生成…' : '已排队，等待生成'}</p>
                 <p className="mt-2 text-xs">
-                  实际写稿的是宿主机上的 runner，每 2 分钟认领一次队列。这个页面会自己刷新。
+                  正在为你汇总与整理内容，完成后会自动显示。
                 </p>
               </>
             )}
@@ -69,11 +69,11 @@ export default function ReportView({ report, loading, busy, onRegenerate, onOpen
   }
 
   return (
-    <section className="flex flex-1 flex-col overflow-hidden">
+    <section className="report-view flex min-w-0 flex-1 flex-col overflow-hidden">
       <ReportHeader report={report} busy={busy} onRegenerate={onRegenerate} />
 
       <div className="flex-1 overflow-y-auto">
-        <article className="mx-auto max-w-2xl px-6 py-8">
+        <article className="reader-paper mx-auto max-w-3xl px-6 py-8">
           <p className="text-[11px] font-semibold uppercase tracking-[0.18em] text-accent">
             InfoHub 日报
           </p>

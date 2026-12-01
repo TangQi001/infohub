@@ -239,7 +239,18 @@ class SearchSession:
 
         page.on("response", on_response)
         try:
-            await page.goto(self.ad.search_url(keyword), wait_until="domcontentloaded", timeout=60000)
+            # A wall is a redirect: xiaohongshu sends the tab to
+            # /website-login/error?...&error_code=300012, and goto() raises
+            # ERR_ABORTED on that interruption. Swallowing it lets _wall_check
+            # below read the final URL and say *why* instead of the caller
+            # reporting a generic "15 秒没出结果".
+            from patchright.async_api import Error as PlaywrightError  # 和 runtime.py 一样，用到才 import
+
+            try:
+                await page.goto(self.ad.search_url(keyword), wait_until="domcontentloaded", timeout=60000)
+            except PlaywrightError as exc:
+                if "ERR_ABORTED" not in str(exc):
+                    raise
             await self._wall_check(page)
             if self.ad.dom:
                 await page.wait_for_timeout(3000)
@@ -281,6 +292,15 @@ class SearchSession:
 
     async def _wall_check(self, page: Any) -> None:
         url = page.url
+        # 小红书的 IP 风控：不是「重新扫码」能解决的。它会把人甩到
+        # /website-login/error?...&error_code=300012&error_msg=IP 存在风险，
+        # 虽然 URL 里带 /website-login/，但登录态是好的，换号也没用——要换出口 IP。
+        # 先认这一条，别让用户白折腾一次扫码。
+        if "error_code=300012" in url or "IP%E5%AD%98%E5%9C%A8%E9%A3%8E%E9%99%A9" in url:
+            raise TransientFetchError(
+                f"{self.ad.label}按出口 IP 判定风险，拒绝了搜索（平台错误码 300012），"
+                "登录态是好的；换一个出口 IP / 代理节点后再搜"
+            )
         if any(s in url for s in ("/login", "passport.", "captcha", "verify")):
             raise TransientFetchError(f"{self.ad.label}要求登录或验证（停在 {url[:80]}），去账号页重新扫码")
 

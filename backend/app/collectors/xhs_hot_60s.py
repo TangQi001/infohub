@@ -3,61 +3,97 @@
 !!! THIRD-PARTY SOURCE. MAY BREAK OR DISAPPEAR WITHOUT NOTICE. !!!
 
 Xiaohongshu has no compliant anonymous hot-list endpoint (probed 2026-09-28).
-The only working anonymous source is the community-run open-source API
-https://60s.viki.moe/v2/rednote (project: github.com/vikiboss/60s), which
-returns ~20 items in ~1.5 s. We call only its public URL -- none of its
-internal headers, sessions or upstream tricks are copied here.
+Uses the community-run API https://60s.viki.moe/v2/rednote and a public
+instance listed by that project at https://docs.60s-api.viki.moe/7306811m0.
+Only public URLs are called; no credentials are sent to these instances.
 
 Because it is a third party:
 * the feed is an ordinary feed that can be switched off in the sidebar;
-* any failure (non-200 ``code``, empty ``data``, bad JSON) raises a plain
-  RuntimeError, so it is COUNTED (error_count / last_error shown in the UI) and
-  the downstream trend-workflows run marks itself "partial" -- never silent;
-* no proxy (it is reached directly, like the other domestic sources).
+* malformed responses try the next instance and are never treated as success;
+* network failures, rate limits and server errors remain visible but do not
+  disable the feed; the next scheduled pass retries automatically;
+* the configured proxy is respected, including on hosts using fake-IP DNS.
 
 The feed's external_id is informational (use ``hot``).
 """
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from html import escape
+import logging
+from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from ..models import Feed
-from .base import USER_AGENT, Collector, EntryDraft
+from .base import Collector, EntryDraft, TransientFetchError, http_client
 
 API_URL = "https://60s.viki.moe/v2/rednote"
+FALLBACK_API_URLS = ("https://60s.mizhoubaobei.top/v2/rednote",)
 CN = ZoneInfo("Asia/Shanghai")
+logger = logging.getLogger(__name__)
 
 
 class XhsHot60sCollector(Collector):
     kind = "xhs_hot_60s"
 
+    # The upstream list in the module docstring says "primary, then fallback",
+    # but which instance is healthy rotates: measured 2026-11-01, the primary
+    # answered code=500 on every request while the fallback answered 200 on
+    # 15/15. Trying the dead one first cost a wasted round trip every pass, so
+    # the order now follows whatever worked last (per process, which is enough
+    # -- a pass is one process and the rotation is not faster than that).
+    _last_good: str | None = None
+
+    def _candidates(self) -> tuple[str, ...]:
+        urls = (API_URL, *FALLBACK_API_URLS)
+        if self._last_good in urls:
+            return (self._last_good, *(u for u in urls if u != self._last_good))
+        return urls
+
+    def _fetch_items(self) -> tuple[list[dict], str]:
+        errors: list[str] = []
+        temporary = False
+        for url in self._candidates():
+            host = urlparse(url).netloc
+            try:
+                with http_client(self.timeout, url=url) as client:
+                    resp = client.get(url, headers={"Accept": "application/json"})
+                    if resp.status_code == 429 or resp.status_code >= 500:
+                        raise TransientFetchError(f"HTTP {resp.status_code}")
+                    resp.raise_for_status()
+                    payload = resp.json()
+                if not isinstance(payload, dict):
+                    raise ValueError("响应不是对象")
+                # The 60s API reports upstream trouble *inside* a 200: `code`
+                # carries the real verdict and `data` is null. Treat any
+                # non-200 code as an instance-level failure so the next
+                # candidate is tried, rather than as a dead feed.
+                if payload.get("code") != 200:
+                    if payload.get("code") in (429, 500, 502, 503, 504):
+                        raise TransientFetchError(f"code={payload.get('code')}")
+                    raise ValueError(f"code={payload.get('code')!r}")
+                items = payload.get("data")
+                if not isinstance(items, list) or not any(isinstance(item, dict) and str(item.get("title") or "").strip() for item in items):
+                    raise ValueError("热榜为空或缺少标题")
+                if errors:
+                    logger.warning("小红书热榜切换至备用实例 %s：%s", host, "; ".join(errors))
+                if self._last_good != url:
+                    logger.info("小红书热榜本轮实例切到 %s", host)
+                    self._last_good = url
+                return items, host
+            except (httpx.HTTPError, ValueError, TransientFetchError) as exc:
+                if isinstance(exc, (httpx.RequestError, TransientFetchError)):
+                    temporary = True
+                errors.append(f"{host}: {type(exc).__name__}: {exc}")
+        message = "小红书第三方热榜不可用：" + "; ".join(errors)
+        if temporary:
+            raise TransientFetchError(message + "；下一轮自动重试")
+        raise RuntimeError(message)
+
     def fetch(self, feed: Feed) -> list[EntryDraft]:
-        with httpx.Client(
-            timeout=self.timeout,
-            follow_redirects=True,
-            proxy=None,
-            trust_env=False,
-            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
-        ) as client:
-            resp = client.get(API_URL)
-            if resp.status_code == 429 and "1027" in resp.text:
-                # Measured 2026-09-28: Cloudflare "error code: 1027" = the site's own
-                # Workers quota is used up -- down for everyone, not an IP ban on us.
-                # Still a counted failure, just with a readable reason.
-                raise RuntimeError("第三方 60s 接口被 Cloudflare 限流（error 1027：对方当日配额用尽，与本机无关）")
-            resp.raise_for_status()
-        try:
-            payload = resp.json()
-        except ValueError as exc:
-            raise RuntimeError(f"第三方 60s 接口返回的不是 JSON：{resp.text[:120]!r}") from exc
-        if payload.get("code") != 200:
-            raise RuntimeError(f"第三方 60s 接口 code={payload.get('code')!r}：{str(payload.get('message'))[:120]}")
-        items = payload.get("data")
-        if not isinstance(items, list) or not items:
-            raise RuntimeError("第三方 60s 接口 data 为空（接口可能已变更或下线）")
+        items, source = self._fetch_items()
 
         if not feed.site_url:
             feed.site_url = "https://www.xiaohongshu.com/explore"
@@ -66,6 +102,8 @@ class XhsHot60sCollector(Collector):
         bucket = now.astimezone(CN).date().isoformat()
         drafts: list[EntryDraft] = []
         for index, item in enumerate(items, start=1):
+            if not isinstance(item, dict):
+                continue
             title = str(item.get("title") or "").strip()
             if not title:
                 continue
@@ -78,11 +116,11 @@ class XhsHot60sCollector(Collector):
                 meta.append(f"热度 {score}")
             if word_type:
                 meta.append(f"标记 {word_type}")
-            meta.append("来源 第三方 60s.viki.moe")
+            meta.append(f"来源 第三方 {source}")
             text = f"{title}\n\n" + " · ".join(meta)
-            html = f"<p>{title}</p><p><small>{' · '.join(meta)}</small></p>"
+            html = f"<p>{escape(title)}</p><p><small>{escape(' · '.join(meta))}</small></p>"
             if link:
-                html += f'<p><a href="{link}">小红书搜索</a></p>'
+                html += f'<p><a href="{escape(link, quote=True)}">小红书搜索</a></p>'
             drafts.append(
                 EntryDraft(
                     # The API exposes no stable id; the title is the topic.

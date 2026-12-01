@@ -16,6 +16,9 @@ from sqlalchemy.orm import Session
 
 from ..models import OpsRequest
 
+DEMAND_RADAR = "demand_radar"
+AUTOMATION_SWITCH = "automation_switch"
+DEDICATED_HOST_ACTIONS = frozenset({DEMAND_RADAR, AUTOMATION_SWITCH})
 BROWSER_ACTIONS = frozenset({
     "account_check", "account_login", "account_login_input", "account_login_cancel", "article_publish",
     "publish_now",
@@ -29,12 +32,11 @@ def _now() -> datetime:
 
 def claim(db: Session, *, only: frozenset[str] | None = None, skip: frozenset[str] | None = None) -> OpsRequest | None:
     """领一条（改成 running）。调用方提交。only / skip 二选一限定动作。"""
-    for r in db.execute(
-        select(OpsRequest).where(OpsRequest.status == "running", OpsRequest.started_at < _now() - STALE)
-    ).scalars():
-        r.status = "pending"
-        r.started_at = None
-    stmt = select(OpsRequest).where(OpsRequest.status == "pending")
+    now = _now()
+    stmt = select(OpsRequest).where(
+        (OpsRequest.status == "pending")
+        | ((OpsRequest.status == "running") & (OpsRequest.started_at < now - STALE))
+    )
     if only is not None:
         stmt = stmt.where(OpsRequest.action.in_(sorted(only)))
     if skip:
@@ -43,7 +45,7 @@ def claim(db: Session, *, only: frozenset[str] | None = None, skip: frozenset[st
     if r is None:
         return None
     r.status = "running"
-    r.started_at = _now()
+    r.started_at = now
     return r
 
 

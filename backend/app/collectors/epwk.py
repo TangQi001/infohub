@@ -23,6 +23,7 @@ import time
 
 import httpx
 
+from ..config import settings
 from ..models import Feed
 from .base import USER_AGENT, Collector, EntryDraft, TransientFetchError
 
@@ -67,43 +68,52 @@ class EpwkCollector(Collector):
         if not feed.site_url:
             feed.site_url = url
 
-        # 国内站：不走出网代理（实测走代理连不上），所以不用 http_client
-        with httpx.Client(timeout=self.timeout, follow_redirects=True, proxy=None, trust_env=False,
-                          headers={"User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9"}) as client:
+        # 这个站的两条路都会挂，而且挂的是哪条会变：
+        # 2026-09-30 实测直连通、走代理不通，所以原来写死直连；
+        # 2026-11-01 反过来——直连 ConnectTimeout（8/8），走代理 200（8/8）。
+        # 不再猜：先按配置的代理走，不通再退回直连；哪条通了本轮就记住，
+        # 后面几条任务详情都用它，不会每条都白等一次 connect 超时。
+        client = self._client(proxy_ok=None)
+        page = self._get(client, url)
+        if page is None:  # 主路失败，换另一条再试一次
+            client.close()
+            client = self._client(proxy_ok=not (settings.proxy_or_none is not None))
             page = self._get(client, url)
-            tasks: dict[str, dict] = {}
-            for block in page.split('class="itemblock"')[1:]:
-                m = _ITEM_A.search(block)
-                task_id, title = (m.group(1), m.group(2)) if m else (None, None)
-                if not m:
-                    m = _ITEM_B.search(block)
-                    if m:
-                        title, task_id = m.group(1), m.group(2)
-                if not task_id or task_id in tasks:
-                    continue
-                counts = _COUNTS.findall(block)
-                tasks[task_id] = {
-                    "title": _WS.sub(" ", htmllib.unescape(title)).strip(),
-                    "price": (_PRICE.search(block) or [None, None])[1],
-                    "status": (_STATUS.search(block) or [None, None])[1],
-                    "views": counts[0] if counts else None,
-                    "bids": counts[1] if len(counts) > 1 else None,
-                }
+        tasks: dict[str, dict] = {}
+        for block in page.split('class="itemblock"')[1:]:
+            m = _ITEM_A.search(block)
+            task_id, title = (m.group(1), m.group(2)) if m else (None, None)
+            if not m:
+                m = _ITEM_B.search(block)
+                if m:
+                    title, task_id = m.group(1), m.group(2)
+            if not task_id or task_id in tasks:
+                continue
+            counts = _COUNTS.findall(block)
+            tasks[task_id] = {
+                "title": _WS.sub(" ", htmllib.unescape(title)).strip(),
+                "price": (_PRICE.search(block) or [None, None])[1],
+                "status": (_STATUS.search(block) or [None, None])[1],
+                "views": counts[0] if counts else None,
+                "bids": counts[1] if len(counts) > 1 else None,
+            }
 
-            wanted = sorted(
-                (tid for tid, t in tasks.items()
-                 if SOFTWARE.search(t["title"]) and (not t["status"] or re.search(r"投标|招标", t["status"]))),
-                key=int, reverse=True,
-            )
-            drafts: list[EntryDraft] = []
+        wanted = sorted(
+            (tid for tid, t in tasks.items()
+             if SOFTWARE.search(t["title"]) and (not t["status"] or re.search(r"投标|招标", t["status"]))),
+            key=int, reverse=True,
+        )
+        drafts: list[EntryDraft] = []
+        try:
             for index, task_id in enumerate(wanted):
                 t = tasks[task_id]
                 desc = ""
                 if index < self.details:
                     time.sleep(self.pace_seconds * (0.6 + random.random() * 0.8))
                     detail = self._get(client, f"{BASE}/{task_id}/")
-                    m = _DESC.search(detail) or _META_DESC.search(detail)
-                    desc = _text(m.group(1))[:1200] if m else ""
+                    if detail:
+                        m = _DESC.search(detail) or _META_DESC.search(detail)
+                        desc = _text(m.group(1))[:1200] if m else ""
                 price = (t["price"] or "未标").strip()
                 drafts.append(EntryDraft(
                     external_id=f"epwk:{task_id}",
@@ -114,14 +124,26 @@ class EpwkCollector(Collector):
                         f"{(t['status'] or '').strip()}，浏览 {t['views'] or '?'}，投标 {t['bids'] or '?'} 人"
                     ),
                 ))
+        finally:
+            client.close()
         return drafts
 
     @staticmethod
-    def _get(client: httpx.Client, url: str) -> str:
+    def _client(*, proxy_ok: bool | None) -> httpx.Client:
+        """proxy_ok=None 表示「按配置走代理，没配就直连」；False 强制直连。"""
+        proxy = settings.proxy_or_none if proxy_ok is not False else None
+        return httpx.Client(
+            timeout=EpwkCollector.timeout, follow_redirects=True, proxy=proxy,
+            headers={"User-Agent": USER_AGENT, "Accept-Language": "zh-CN,zh;q=0.9"},
+        )
+
+    @staticmethod
+    def _get(client: httpx.Client, url: str) -> str | None:
+        """拿到页面文本；连不上返回 None（交给调用方换一条路），被拦则抛 TransientFetchError。"""
         try:
             resp = client.get(url)
-        except httpx.HTTPError as exc:
-            raise TransientFetchError(f"连不上一品威客：{exc}") from exc
+        except httpx.TransportError:
+            return None  # 连接层失败：可能只是这条路不通，让调用方试另一条
         final = str(resp.url)
         if final != url and re.search(r"login|passport|verify|captcha", final, re.I):
             raise TransientFetchError(f"一品威客把请求转到了 {final}（登录或验证页），下一轮再试")

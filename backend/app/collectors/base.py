@@ -29,6 +29,13 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
+# Some hosts answer 419 to anything that looks like a browser but has no
+# cookies. Measured on news.ycombinator.com/rss from this host: the Chrome UA
+# above is refused 6/6 while a plain product token is accepted 20/20. The
+# browser UA is still the right default (ruanyifeng.com and bearblog.dev 403
+# without it), so this is an opt-in escape hatch rather than a replacement.
+NEUTRAL_USER_AGENT = "infohub/1.0 (+rss reader)"
+
 
 @dataclass(slots=True)
 class EntryDraft:
@@ -217,6 +224,16 @@ def run_collector(db: Session, collector: Collector, feed: Feed) -> int:
         # but deliberately not counted: see TransientFetchError.
         feed.last_error = f"暂时不可用：{exc}"[:2000]
         logger.info("fetch throttled feed=%s: %s", feed.id, exc)
+        return 0
+    except httpx.TransportError as exc:
+        # Same class of "not now" as above, caught here as a safety net because
+        # every collector that does not wrap its own transport errors would
+        # otherwise be parked for good after ten ordinary proxy hiccups. That is
+        # exactly what happened on 2026-11-01: 22 X feeds and the HN RSS feed
+        # were switched off by a bad evening on the egress proxy, not by dead
+        # sources. Does not touch `last_fetched_at`, so the next pass retries.
+        feed.last_error = f"暂时不可用：网络连接失败（{type(exc).__name__}），下一轮自动重试"[:2000]
+        logger.info("fetch transport-failed feed=%s: %s", feed.id, exc)
         return 0
     except Exception as exc:
         feed.last_fetched_at = datetime.now(timezone.utc)

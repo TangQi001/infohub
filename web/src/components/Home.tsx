@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useId, useState } from 'react'
 import { api, KIND_LABEL, type FeedKind, type HomeStats, type PainPick } from '../lib/api'
 import FeedIcon from './FeedIcon'
+import Icon, { SymbolIcon } from './Icon'
 import { scoreClass } from './PainCard'
 import type { Selection } from './Sidebar'
 
@@ -26,7 +27,7 @@ export const HOME_CARDS: { id: string; label: string; hint: string }[] = [
 type Tab = 'overview' | 'pain' | 'channels'
 
 const TABS: { id: Tab; label: string }[] = [
-  { id: 'overview', label: '概览' },
+  { id: 'overview', label: '为你精选' },
   { id: 'pain', label: '痛点推荐' },
   { id: 'channels', label: '渠道' },
 ]
@@ -53,8 +54,8 @@ function pct(part: number, whole: number): string {
   return whole > 0 ? `${Math.round((part / whole) * 100)}%` : '—'
 }
 
-const CARD = 'rounded-xl border border-line bg-surface p-4'
-const CARD_TITLE = 'mb-3 flex items-center gap-2 text-[11px] font-semibold uppercase tracking-wider text-ink-soft'
+const CARD = 'dashboard-card rounded-xl border border-line bg-surface p-4'
+const CARD_TITLE = 'dashboard-card-title mb-4 flex items-center gap-2 text-[12px] font-semibold tracking-wide text-ink-soft'
 const LINK = 'ml-auto text-[11px] font-normal normal-case tracking-normal text-accent hover:underline'
 
 export default function Home({ hidden, onSelect, onOpenEntry, onOpenSettings, onOpenCreate }: Props) {
@@ -91,23 +92,23 @@ export default function Home({ hidden, onSelect, onOpenEntry, onOpenSettings, on
   const show = (id: string) => !hidden.includes(id)
 
   return (
-    <section className="flex min-w-[24rem] flex-1 flex-col overflow-y-auto bg-surface-alt/30">
-      <header className="sticky top-0 z-10 border-b border-line bg-surface/95 px-6 pt-4 backdrop-blur">
+    <section className="home-page flex min-w-0 flex-1 flex-col overflow-y-auto" aria-label="阅读概览">
+      <header className="home-heading">
         <div className="flex items-end gap-3">
           <div className="min-w-0 flex-1">
-            <h2 className="text-lg font-semibold tracking-tight">{greeting()} 👋</h2>
+            <p className="eyebrow mb-3">YOUR WORKSPACE, AT A GLANCE</p><h2 className="home-title">信息总览</h2>
             <p className="mt-0.5 text-xs text-ink-soft">
               {data
-                ? `${data.today} · 今天已进 ${data.entries.today} 条，${data.feeds.healthy} 个渠道在正常抓取`
-                : '正在汇总今天的数字…'}
+                ? `${greeting()} · ${data.today} · ${data.feeds.healthy} 个渠道正在为你收集信息`
+                : '好信息，慢慢读。正在整理你的阅读空间…'}
             </p>
           </div>
           <button
             onClick={() => onOpenSettings('ui')}
-            className="rounded-md px-2 py-1.5 text-xs text-ink-soft hover:bg-surface-alt hover:text-ink"
+            className="home-customize inline-flex items-center gap-2 rounded-md px-2 py-1.5 text-xs text-ink-soft hover:bg-surface-alt hover:text-ink"
             title="选择首页显示哪些卡片"
           >
-            🧩 卡片
+            <Icon name="sliders" size={15} /><span>自定义</span>
           </button>
           <button
             onClick={() => void load()}
@@ -115,10 +116,10 @@ export default function Home({ hidden, onSelect, onOpenEntry, onOpenSettings, on
             className="rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink disabled:opacity-40"
             title="刷新"
           >
-            {loading ? '…' : '↻'}
+            <Icon name="refresh" size={16} className={loading ? 'animate-spin' : ''} />
           </button>
         </div>
-        <nav className="mt-3 flex gap-1">
+        <nav className="home-tabs mt-6 flex gap-1" aria-label="概览分类">
           {TABS.map((t) => (
             <button
               key={t.id}
@@ -139,7 +140,7 @@ export default function Home({ hidden, onSelect, onOpenEntry, onOpenSettings, on
         </nav>
       </header>
 
-      <div className="mx-auto w-full max-w-6xl px-6 py-5">
+      <div className="home-content mx-auto w-full max-w-[1440px]">
         {error && <p className="text-sm text-accent">首页数据拉不到：{error}</p>}
         {!data && !error && <p className="text-sm text-ink-soft">加载中…</p>}
 
@@ -202,17 +203,40 @@ function Overview({
   ]
 
   return (
-    <div className="space-y-4">
+    <div className="overview-grid">
+      <div className="portal-summary-grid">
+        <section className="collection-summary" aria-label="今日信息采集">
+          <div className="summary-heading"><span>今日信息采集</span><button onClick={() => onSelect({ type: 'all' })}><Icon name="plus" size={16} />查看内容</button></div>
+          <div className="summary-total"><strong>{e.today.toLocaleString()}</strong><span className="summary-unit">条新内容</span><span className="summary-badge"><Icon name="check" size={13} />{f.healthy} 个在线渠道</span></div>
+          <div className="summary-footer"><span><b>{e.translated_today.toLocaleString()}</b> 条已翻译与提取</span><span>更新于 {new Date(data.generated_at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}</span></div>
+        </section>
+        <section className="quick-actions" aria-label="常用操作">
+          {([
+            ['inbox', '阅读收件箱', () => onSelect({ type: 'all' })],
+            ['book', '每日日报', () => onSelect({ type: 'report' })],
+            ['radar', '需求雷达', () => onSelect({ type: 'demand-radar' })],
+            ['star', '我的收藏', () => onSelect({ type: 'starred' })],
+            ['video', '视频制作', onOpenCreate],
+            ['send', '发布与数据', () => onSelect({ type: 'publishhub' })],
+          ] as const).map(([icon, label, action]) => <button key={label} onClick={action}><span><Icon name={icon} size={21} strokeWidth={1.6} /></span>{label}</button>)}
+        </section>
+      </div>
+
+      {(show('rhythm') || show('kinds')) && <div className="portal-analysis-grid">
+        {show('rhythm') && <Rhythm hourly={data.hourly} />}
+        {show('kinds') && <SourceAllocation kinds={f.by_kind} onSelect={onSelect} />}
+      </div>}
+
       {show('kpi') && (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
+        <div className="kpi-grid grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
           {kpis.map((k) => (
             <button
               key={k.label}
               onClick={k.onClick}
-              className={`${CARD} text-left transition-shadow hover:shadow-md ${k.warn ? 'border-accent/50' : ''}`}
+              className={`${CARD} kpi-card text-left transition-shadow hover:shadow-md ${k.warn ? 'border-accent/50' : ''}`}
             >
               <p className="flex items-center gap-1.5 text-xs text-ink-soft">
-                <span>{k.icon}</span>
+                <span className="kpi-icon"><SymbolIcon symbol={k.icon} size={14} /></span>
                 {k.label}
               </p>
               <p className={`mt-1.5 text-2xl font-semibold tabular-nums ${k.warn ? 'text-accent' : ''}`}>{k.value}</p>
@@ -222,75 +246,30 @@ function Overview({
         </div>
       )}
 
-      <div className="grid gap-4 lg:grid-cols-3">
-        {show('report') && data.report && (
-          <div className={`${CARD} lg:col-span-2`}>
-            <p className={CARD_TITLE}>
-              📰 最新日报 · {data.report.date}
-              <button className={LINK} onClick={() => onSelect({ type: 'report' })}>
-                读日报 →
-              </button>
-            </p>
-            {data.report.status === 'ready' ? (
-              <>
-                <h3 className="text-base font-semibold leading-snug">{data.report.headline}</h3>
-                {data.report.overview && (
-                  <p className="mt-2 line-clamp-4 text-sm leading-relaxed text-ink-soft">{data.report.overview}</p>
-                )}
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {data.report.sections.map((s) => (
-                    <span key={s.category} className="rounded-full bg-surface-alt px-2.5 py-1 text-[11px]">
-                      {s.category} <span className="text-ink-soft">{s.count}</span>
-                    </span>
-                  ))}
-                </div>
-                <p className="mt-2 text-[11px] text-ink-soft">从 {data.report.entry_count} 条里读出来的</p>
-              </>
-            ) : (
-              <p className="text-sm text-ink-soft">
-                {{ pending: '排队中，几分钟后出结果。', running: '正在生成…', failed: '这一份生成失败了，去日报页可以重试。' }[
-                  data.report.status as 'pending' | 'running' | 'failed'
-                ] ?? data.report.status}
-              </p>
-            )}
+      <div className="home-feature-grid">
+        {show('report') && <section className="daily-feature">
+          <div className="daily-feature-top"><span><Icon name="book" size={15} /> DAILY BRIEF</span><span>{data.report?.date || data.today}<span className="feature-dot" />为你整理</span></div>
+          <div className="daily-feature-content">
+            <p className="daily-feature-eyebrow">{data.report?.status === 'ready' ? '你的每日信息简报' : '保持好奇，保持更新'}</p>
+            <h3>{data.report?.status === 'ready' ? data.report.headline : '把世界的更新，读成自己的见解。'}</h3>
+            <p className="daily-feature-description">{data.report?.status === 'ready' && data.report.overview ? data.report.overview : '从订阅的每一个来源，发现值得关注的变化。让信息有条理，让阅读有收获。'}</p>
           </div>
-        )}
-
-        {show('lucky') && (
-          <div className={CARD}>
-            <p className={CARD_TITLE}>
-              🎲 随手翻一条
-              <button className={LINK} onClick={onReroll}>
-                换一条
-              </button>
-            </p>
-            {data.lucky ? (
-              <button className="block w-full text-left" onClick={() => onOpenEntry(data.lucky!.id, 'feed')}>
-                <p className="flex items-center gap-1.5 text-[11px] text-ink-soft">
-                  <FeedIcon kind={data.lucky.feed_kind} size={13} />
-                  {data.lucky.feed_title}
-                </p>
-                <p className="mt-1.5 text-[15px] font-medium leading-snug hover:text-accent">
-                  {data.lucky.title_translated || data.lucky.title}
-                </p>
-                {data.lucky.title_translated && (
-                  <p className="mt-1 line-clamp-2 text-xs text-ink-soft">{data.lucky.title}</p>
-                )}
-              </button>
-            ) : (
-              <p className="text-sm text-ink-soft">过去 24 小时还没有新内容。</p>
-            )}
-          </div>
-        )}
+          <div className="daily-feature-bottom"><button onClick={() => onSelect({ type: data.report ? 'report' : 'all' })}>{data.report ? '打开每日简报' : '开始阅读'}<Icon name="arrowUp" size={16} /></button><span>{data.report ? `从 ${data.report.entry_count.toLocaleString()} 篇内容中提炼` : `${e.unread.toLocaleString()} 篇文章，等待被发现`}</span></div>
+          <Icon name="book" className="daily-feature-art" size={190} strokeWidth={0.6} />
+        </section>}
+        {show('lucky') && <section className="discovery-card">
+          <div className="flex items-center justify-between"><span className="eyebrow">SERENDIPITY</span><button className="tool-button" onClick={onReroll} title="换一篇文章" aria-label="换一篇文章"><Icon name="refresh" size={15} /></button></div>
+          <div className="discovery-symbol"><Icon name="compass" size={26} strokeWidth={1.4} /></div>
+          <h3 className="mb-3 text-sm font-medium">偶遇一篇，发现新视角。</h3>
+          {data.lucky ? <button className="discovery-article text-left" onClick={() => onOpenEntry(data.lucky!.id, 'feed')}><span className="line-clamp-3">{data.lucky.title_translated || data.lucky.title}</span><span className="mt-4 flex items-center gap-2 text-xs font-normal text-ink-soft"><FeedIcon kind={data.lucky.feed_kind} size={12} />{data.lucky.feed_title}<Icon name="arrowUp" className="ml-auto text-accent" size={16} /></span></button> : <p className="text-sm text-ink-soft">新内容抵达后，来这里发现一点惊喜。</p>}
+        </section>}
       </div>
-
-      {show('rhythm') && <Rhythm hourly={data.hourly} />}
 
       <div className="grid gap-4 lg:grid-cols-3">
         {show('pain') && data.pain_enabled && (
           <div className={`${CARD} lg:col-span-2`}>
             <p className={CARD_TITLE}>
-              🎯 雷达推荐
+              <SymbolIcon symbol="🎯" size={15} /> 雷达推荐
               <button className={LINK} onClick={() => onTab('pain')}>
                 全部 {data.pain_picks.length} 条 →
               </button>
@@ -306,7 +285,7 @@ function Overview({
 
         {show('create') && (
           <button className={`${CARD} text-left hover:shadow-md`} onClick={onOpenCreate}>
-            <p className={CARD_TITLE}>🎬 CreateHub 视频</p>
+            <p className={CARD_TITLE}><SymbolIcon symbol="🎬" size={15} /> CreateHub 视频</p>
             <div className="grid grid-cols-4 gap-2 text-center">
               {[
                 ['排队', c.pending],
@@ -336,10 +315,10 @@ function Overview({
         )}
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-2">
+      <div className="grid gap-4">
         {show('sources') && (
           <div className={CARD}>
-            <p className={CARD_TITLE}>🔥 今日活跃来源</p>
+            <p className={CARD_TITLE}><SymbolIcon symbol="🔥" size={15} /> 今日活跃来源</p>
             {f.top_today.length === 0 && <p className="text-sm text-ink-soft">今天还没有源进内容。</p>}
             <div className="space-y-1.5">
               {f.top_today.map((s) => (
@@ -349,7 +328,7 @@ function Overview({
                   className="flex w-full items-center gap-2 rounded-md px-1 py-1 text-left text-sm hover:bg-surface-alt"
                 >
                   <FeedIcon kind={s.kind} size={14} />
-                  <span className="w-40 shrink-0 truncate">{s.title}</span>
+                  <span className="w-28 min-w-0 shrink-0 truncate sm:w-40">{s.title}</span>
                   <Bar value={s.count} max={f.top_today[0]?.count || 1} />
                   <span className="w-12 shrink-0 text-right text-xs tabular-nums text-ink-soft">{s.count}</span>
                 </button>
@@ -358,32 +337,7 @@ function Overview({
           </div>
         )}
 
-        {show('kinds') && (
-          <div className={CARD}>
-            <p className={CARD_TITLE}>
-              🧩 来源类型分布
-              <button className={LINK} onClick={() => onSelect({ type: 'kind', kind: f.by_kind[0]?.kind ?? 'rss' })}>
-                按类型浏览 →
-              </button>
-            </p>
-            <div className="flex flex-wrap gap-2">
-              {f.by_kind.map((k) => (
-                <button
-                  key={k.kind}
-                  onClick={() => onSelect({ type: 'kind', kind: k.kind })}
-                  className="flex items-center gap-1.5 rounded-lg border border-line px-2.5 py-1.5 text-xs hover:border-accent/50 hover:bg-surface-alt"
-                  title={`${k.feeds} 个源，${k.healthy} 个正常${k.erroring ? `，${k.erroring} 个报错` : ''}`}
-                >
-                  <FeedIcon kind={k.kind} size={13} />
-                  <span>{KIND_LABEL[k.kind] ?? k.kind}</span>
-                  <span className="font-semibold tabular-nums">{k.today}</span>
-                  {k.erroring > 0 && <span className="text-accent">⚠</span>}
-                </button>
-              ))}
-            </div>
-            <p className="mt-3 text-[11px] text-ink-soft">数字是今天进来的条数。有 {f.silent_today} 个在抓的源今天还没进新内容。</p>
-          </div>
-        )}
+
       </div>
 
       {show('problems') && f.problems.length > 0 && <Problems problems={f.problems} onSelect={onSelect} />}
@@ -399,64 +353,56 @@ function Bar({ value, max }: { value: number; max: number }) {
   )
 }
 
-/** 24 小时柱状图，一小时一根，悬停看数。
- *
- *  新加源时的批量回填会一下子灌进来上千条，那一根能比其他小时高几十倍，按它定比例
- *  其余 23 根全贴地。所以当最高的一根超过第二高的 3 倍时，刻度按第二高定，那一根
- *  顶到头、打上斜纹并直接标出数字——数没被藏起来，只是不让它把日常节奏压扁。 */
-function Rhythm({ hourly }: { hourly: number[] }) {
-  const max = Math.max(1, ...hourly)
-  const total = hourly.reduce((a, b) => a + b, 0)
-  const peak = hourly.indexOf(max)
-  const second = Math.max(0, ...hourly.filter((_, i) => i !== peak))
-  const clipped = second > 0 && max > second * 3
-  const scale = clipped ? second * 1.3 : max
-  const now = new Date()
-  const hourAt = (i: number) => (now.getHours() - (23 - i) + 24) % 24
-
-  return (
-    <div className={CARD}>
-      <p className={CARD_TITLE}>
-        ⏱ 24 小时节奏
-        <span className="ml-auto font-normal normal-case tracking-normal">
-          共 {total} 条 · 高峰 {String(hourAt(peak)).padStart(2, '0')}:00（{max} 条{clipped ? '，柱子已截断' : ''}）
-        </span>
-      </p>
-      <div className="flex h-28 items-end gap-[3px] pt-4">
-        {hourly.map((n, i) => {
-          const over = clipped && i === peak
-          return (
-            <div
-              key={i}
-              className="group relative flex h-full flex-1 items-end"
-              title={`${String(hourAt(i)).padStart(2, '0')}:00 · ${n} 条`}
-            >
-              {over && (
-                <span className="absolute -top-4 left-1/2 -translate-x-1/2 whitespace-nowrap text-[10px] font-semibold tabular-nums text-accent">
-                  ↑{n}
-                </span>
-              )}
-              <div
-                className={`w-full rounded-t-[3px] ${i === 23 ? 'bg-accent' : 'bg-accent/45 group-hover:bg-accent/70'}`}
-                style={{
-                  height: `${n ? Math.max(3, Math.min(100, (n / scale) * 100)) : 0}%`,
-                  backgroundImage: over
-                    ? 'repeating-linear-gradient(135deg, transparent 0 4px, rgb(255 255 255 / 0.45) 4px 6px)'
-                    : undefined,
-                }}
-              />
-            </div>
-          )
-        })}
-      </div>
-      <div className="mt-1.5 flex justify-between text-[10px] tabular-nums text-ink-soft">
-        <span>{String(hourAt(0)).padStart(2, '0')}:00</span>
-        <span>{String(hourAt(12)).padStart(2, '0')}:00</span>
-        <span>现在</span>
-      </div>
+function SourceAllocation({ kinds, onSelect }: { kinds: HomeStats['feeds']['by_kind']; onSelect: (s: Selection) => void }) {
+  const total = kinds.reduce((sum, k) => sum + k.today, 0)
+  const sorted = [...kinds].sort((a, b) => b.today - a.today)
+  return <section className="allocation-card dashboard-card">
+    <div className="portal-card-heading"><h3>来源分布</h3><button onClick={() => onSelect({ type: 'kind', kind: sorted[0]?.kind ?? 'rss' })}>查看详情 <Icon name="arrowUp" size={14} /></button></div>
+    <div className="allocation-strip" aria-label={`今日共 ${total} 条内容`}>
+      {sorted.filter(k => k.today > 0).map((k, i) => <span key={k.kind} className={`allocation-color color-${i % 5}`} style={{flex: k.today}} title={`${KIND_LABEL[k.kind]}：${k.today} 条`} />)}
+      {!total && <span className="allocation-empty">今天还没有新内容</span>}
     </div>
-  )
+    <div className="allocation-list">{sorted.slice(0, 5).map((k, i) => <button key={k.kind} onClick={() => onSelect({ type: 'kind', kind: k.kind })}>
+      <span className={`allocation-swatch color-${i % 5}`} /><span>{KIND_LABEL[k.kind] ?? k.kind}</span><small>{k.today.toLocaleString()} 条</small><b>{pct(k.today, total)}</b>
+    </button>)}</div>
+    {sorted.length > 5 && <p className="allocation-note">另有 {sorted.length - 5} 类来源，点击查看详情。</p>}
+  </section>
 }
+
+/** Hourly intake uses actual counts; range controls never interpolate missing data. */
+function Rhythm({ hourly }: { hourly: number[] }) {
+  const [range, setRange] = useState(24)
+  const [hovered, setHovered] = useState<number | null>(null)
+  const gradientId = useId().replace(/:/g, '')
+  const values = hourly.slice(-range)
+  const max = Math.max(1, ...values)
+  const total = values.reduce((a, b) => a + b, 0)
+  const selected = hovered ?? Math.max(0, values.length - 1)
+  const x = (i: number) => 20 + i / Math.max(1, values.length - 1) * 660
+  const y = (v: number) => 190 - v / max * 140
+  const points = values.map((v, i) => `${x(i)},${y(v)}`).join(' ')
+  const now = new Date()
+  const hourAt = (i: number) => (now.getHours() - (values.length - 1 - i) + 24) % 24
+  const selectedX = x(selected)
+  const selectedY = y(values[selected] ?? 0)
+  return <section className="intake-chart dashboard-card">
+    <div className="portal-card-heading"><h3>信息采集趋势</h3><div className="chart-ranges" aria-label="趋势时间范围">{[6, 12, 24].map(n => <button key={n} aria-pressed={range === n} className={range === n ? 'is-active' : ''} onClick={() => { setRange(n); setHovered(null) }}>{n}H</button>)}</div></div>
+    <p className="chart-caption">近 {range} 小时 · 共 <b>{total.toLocaleString()}</b> 条</p>
+    {values.length > 0 ? <div className="intake-plot" onMouseLeave={() => setHovered(null)}>
+      <svg viewBox="0 0 700 235" role="img" aria-label={`近 ${range} 小时采集 ${total} 条，最高每小时 ${Math.max(0, ...values)} 条`}>
+        <defs><linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#b4a2e9" stopOpacity=".25" /><stop offset="100%" stopColor="#b4a2e9" stopOpacity="0" /></linearGradient></defs>
+        <path d={`M ${x(0)},200 L ${points} L ${x(values.length - 1)},200 Z`} fill={`url(#${gradientId})`} />
+        <polyline points={points} fill="none" stroke="var(--chart-line)" strokeWidth="2" strokeLinejoin="round" />
+        <line x1={selectedX} y1={selectedY} x2={selectedX} y2="200" stroke="var(--ink-soft)" strokeDasharray="4 5" strokeWidth=".7" />
+        <circle cx={selectedX} cy={selectedY} r="4.5" fill="var(--ink)" />
+        {values.map((v, i) => <rect key={i} x={x(i) - 330 / Math.max(1, values.length - 1)} y="5" width={660 / Math.max(1, values.length - 1)} height="200" fill="transparent" onMouseEnter={() => setHovered(i)}><title>{String(hourAt(i)).padStart(2, '0')}:00 · {v} 条</title></rect>)}
+        {[0, Math.floor((values.length - 1) / 2), values.length - 1].map((i, index) => <text key={index} x={x(i)} y="228" textAnchor={index === 0 ? 'start' : index === 2 ? 'end' : 'middle'} fill="var(--ink-soft)" fontSize="11">{String(hourAt(i)).padStart(2, '0')}:00</text>)}
+      </svg>
+      <span className="chart-tooltip" style={{left: `${Math.min(88, Math.max(12, selectedX / 700 * 100))}%`, top: `${selectedY / 235 * 100}%`}}>{String(hourAt(selected)).padStart(2, '0')}:00 · {(values[selected] ?? 0).toLocaleString()} 条</span>
+    </div> : <p className="chart-caption">暂无小时数据</p>}
+  </section>
+}
+
 
 function PainRow({ pick, onOpen }: { pick: PainPick; onOpen: () => void }) {
   return (
@@ -493,7 +439,7 @@ function Problems({
             className="flex w-full items-start gap-2 rounded-md px-1 py-1 text-left text-sm hover:bg-surface-alt"
           >
             <FeedIcon kind={p.kind} size={14} />
-            <span className="w-40 shrink-0 truncate">{p.title}</span>
+            <span className="w-28 min-w-0 shrink-0 truncate sm:w-40">{p.title}</span>
             <span className="min-w-0 flex-1 truncate text-xs text-ink-soft" title={p.error}>
               {p.error || '未知错误'}
             </span>

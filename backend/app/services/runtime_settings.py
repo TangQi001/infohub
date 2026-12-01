@@ -46,13 +46,20 @@ class Field:
 # 这里只放一个兜底，表还空着的时候页面上至少有当前值和它。
 MODEL_CHOICES: tuple[str, ...] = ("nai-chat/deepseek-v4.1-flash",)
 # 下拉选项从 ai_providers 来的那几项。
-PROVIDER_MODEL_KEYS = ("model_infohub_report", "ai_model", "pain_model")
+PROVIDER_MODEL_KEYS = ("model_infohub_report", "ai_model", "pain_model", "translate_model", "ai_page_model")
 
 EDITABLE: tuple[Field, ...] = (
     # -- translation --------------------------------------------------------
     Field("translate_provider", "choice", env.translate_provider, "translation",
-          "翻译服务", ("google", "libre", "none"),
-          "google 免费且无需密钥；libre 连接你自建的 LibreTranslate；none 关闭翻译。"),
+          "翻译服务", ("google", "libre", "ai", "none"),
+          "google 免费且无需密钥；libre 连接自建服务；ai 使用已配置的默认模型（包括后台批量翻译）；none 关闭翻译。"),
+    Field("translate_ai_fallback", "bool", True, "translation",
+          "全文翻译使用 AI 备用", (),
+          "仅在阅读时免费翻译不可用且已配置模型时启用，用量计入 AI 统计。后台批量翻译不使用此备用。"),
+    Field("translate_model", "choice", "", "translation", "AI 翻译模型", MODEL_CHOICES,
+          "选择 AI 翻译或启用 AI 备用时使用；留空跟随默认模型。"),
+    Field("translate_reasoning_effort", "choice", "", "translation", "翻译思考强度",
+          ("", "minimal", "low", "medium", "high", "max", "xhigh"), "留空跟随默认思考强度，按所选模型支持的档位设置。"),
     Field("translate_target_lang", "str", env.translate_target_lang, "translation",
           "默认翻译语言", (), "BCP-47 语言代码，例如 zh-CN、ja、en。"),
     Field("translate_url", "str", env.translate_url, "translation",
@@ -78,11 +85,26 @@ EDITABLE: tuple[Field, ...] = (
           "传给 [OI] 兼容网关的 reasoning_effort。buddy 的 deepseek-v4.1-flash 支持 "
           "minimal/low/medium/high/max/xhigh，默认 high；留空则不传。"),
 
+    Field("ai_page_enabled", "bool", True, "ai_page", "启用 AI 页面版", (),
+          "把原始信息整理为中文阅读页，保留来源和关键事实；原文、译文仍可随时切换。"),
+    Field("ai_page_model", "choice", "", "ai_page", "页面转写模型", MODEL_CHOICES,
+          "自动转写与手动生成共用此模型；留空跟随默认模型。"),
+    Field("ai_page_reasoning_effort", "choice", "", "ai_page", "页面转写思考强度",
+          ("", "minimal", "low", "medium", "high", "max", "xhigh"), "留空跟随默认思考强度。"),
+    Field("ai_page_default_view", "bool", True, "ai_page", "默认查看 AI 页面版", (),
+          "打开已启用转写的信息源时优先显示 AI 页面；尚未生成会在后台生成，可随时切回原文。"),
+    Field("ai_page_batch", "int", 2, "ai_page", "每轮自动转写条数", (),
+          "后台每分钟检查，只预处理各信息源最新两条；历史内容在打开时生成。"),
+    Field("ai_page_prompt", "str", "", "ai_page", "页面展示要求", (),
+          "例如：先解释这是什么，再列主要亮点、关键数据、适合谁和来源链接。每个信息源还可单独补充要求。"),
+
     # -- pain radar ---------------------------------------------------------
     Field("pain_enabled", "bool", False, "pain", "启用痛点打分", (),
           "只对勾了「痛点扫描」的源生效，不会去扫整条时间线。"),
     Field("pain_model", "choice", "", "pain", "打分模型", MODEL_CHOICES,
           "留空则用默认模型。这一步调用量最大，适合挂便宜的模型。"),
+    Field("pain_reasoning_effort", "choice", "", "pain", "打分思考强度",
+          ("", "minimal", "low", "medium", "high", "max", "xhigh"), "留空跟随默认思考强度。"),
     Field("pain_interval_minutes", "int", 10, "pain", "打分轮次间隔（分钟）"),
     Field("pain_batch", "int", 6, "pain", "每次请求几条", (),
           "一次塞太多，模型容易漏条或串号；漏掉的会被记为「未返回判定」。"),
@@ -186,8 +208,16 @@ EDITABLE: tuple[Field, ...] = (
           "写成「供应商名/模型名」，下拉里是「AI 供应商」里登记的模型。"),
 
     # -- collection ---------------------------------------------------------
+    Field("webpage_fetch_enabled", "bool", True, "collection", "自动补全网页正文", (),
+          "打开文章时抓取原网页，正文单独缓存；保留订阅源原有内容。由 browser 服务处理。"),
+    Field("webpage_prefetch_enabled", "bool", True, "collection", "提前抓取订阅源最新文章", (),
+          "后台为每个启用的网站来源预取最新文章，减少打开时的等待。"),
+    Field("webpage_prefetch_per_feed", "int", 2, "collection", "每个来源预取最新几篇", (), "范围 1–10，历史文章在打开时补抓。"),
+    Field("webpage_browser_fallback", "bool", True, "collection", "网页抓取失败时尝试浏览器渲染", (),
+          "用于需要 JavaScript 的页面。遇到登录或人机验证时显示原因，保留已有内容。"),
     Field("rss_interval_minutes", "int", env.rss_interval_minutes, "collection",
           "RSS 抓取间隔（分钟）"),
+    Field("website_interval_minutes", "int", 60, "collection", "网页订阅抓取间隔（分钟）"),
     Field("hackernews_interval_minutes", "int", env.hackernews_interval_minutes, "collection",
           "Hacker News 抓取间隔（分钟）"),
     Field("github_interval_minutes", "int", env.github_interval_minutes, "collection",
@@ -237,6 +267,12 @@ EDITABLE: tuple[Field, ...] = (
           "任务大厅只能匿名看第一页，一天一轮足够。"),
     Field("epwk_details", "int", 8, "radar", "一品威客每个分类开几条详情", (),
           "按任务号取最新的几条开详情拿需求描述；其余只有标题和预算。"),
+
+    # -- 审美专栏 -------------------------------------------------------------
+    Field("design_hour", "int", 8, "design", "审美专栏每天几点抓取", (),
+          "Behance / Dribbble / Awwwards 每天到这个钟点后抓一轮当天的新作品；错过了（容器重启）会在下一次检查时补抓。"),
+    Field("design_timezone", "str", "Europe/London", "design", "审美专栏时区", (),
+          "上面的钟点按这个时区算，例如 Europe/London、Asia/Shanghai。"),
 )
 
 BY_KEY = {f.key: f for f in EDITABLE}
@@ -334,7 +370,7 @@ def describe(db: Session) -> list[dict[str, Any]]:
                 "kind": f.kind,
                 "group": f.group,
                 "label": f.label,
-                "choices": _provider_choices(db, value, allow_empty=f.key == "pain_model") if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
+                "choices": _provider_choices(db, value, allow_empty=f.key in {"pain_model", "translate_model", "ai_page_model"}) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
                 "help": f.help,
                 # Never send a stored secret back to the browser; just say whether one is set.
                 "value": "" if f.kind == "secret" else value,

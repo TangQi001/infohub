@@ -3,7 +3,7 @@ import { useCallback, useEffect, useState } from 'react'
 export type Theme = 'light' | 'dark' | 'system'
 
 /** Top-level app mode. InfoHub is the reader; CreateHub is the video queue. */
-export type Mode = 'infohub' | 'createhub'
+export type Mode = 'infohub' | 'createhub' | 'publishhub'
 
 export interface Prefs {
   mode: Mode
@@ -27,19 +27,25 @@ export interface Prefs {
   sidebarHidden: string[]
   /** 「来源类型」上次看的那个类型，再点进来接着看。 */
   lastKind: string | null
+  /** 偏好结构的版本号，用来给老浏览器里存的设置做一次性迁移。 */
+  prefsVersion: number
 }
+
+/** 2：英文内容打开即翻译（2026-11-24，阅读器默认中文）。 */
+const PREFS_VERSION = 2
 
 export const DEFAULT_PREFS: Prefs = {
   mode: 'infohub',
   theme: 'light',
   markReadOnOpen: true,
-  autoTranslate: false,
+  autoTranslate: true,
   autoSummarise: false,
   articleScale: 1,
   collapsedFolders: [],
   homeHidden: [],
   sidebarHidden: [],
   lastKind: null,
+  prefsVersion: PREFS_VERSION,
 }
 
 const KEY = 'infohub.prefs'
@@ -47,9 +53,16 @@ const KEY = 'infohub.prefs'
 function read(): Prefs {
   try {
     const raw = localStorage.getItem(KEY)
-    if (!raw) return DEFAULT_PREFS
+    const params = new URLSearchParams(window.location.search)
+    const routeMode = params.get('workspace') || (params.get('view') === 'publish' ? 'publishhub' : null)
+    const fromRoute = {mode: (['infohub','createhub','publishhub'].includes(routeMode || '') ? routeMode : 'infohub') as Mode}
+    if (!raw) return {...DEFAULT_PREFS, ...fromRoute}
     // Merge so a preference added in a later version still gets its default.
-    return { ...DEFAULT_PREFS, ...(JSON.parse(raw) as Partial<Prefs>) }
+    const stored = JSON.parse(raw) as Partial<Prefs>
+    // 老版本默认不自动翻译，而且这个默认值已经写进了 localStorage：升到 2 时打开一次。
+    // 之后用户在设置里关掉，版本号已经是 2，不会再被改回来。
+    const migrated = (stored.prefsVersion ?? 1) < 2 ? { autoTranslate: true } : {}
+    return { ...DEFAULT_PREFS, ...stored, ...migrated, prefsVersion: PREFS_VERSION, ...fromRoute }
   } catch {
     // Private windows, cleared site data, or a browser blocking storage.
     return DEFAULT_PREFS
@@ -86,3 +99,4 @@ export function usePrefs() {
 
   return { prefs, update }
 }
+

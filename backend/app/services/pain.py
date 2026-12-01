@@ -86,7 +86,9 @@ def composite(verdict: dict) -> int:
 def _prompt_for(rows: list[tuple[Entry, str]]) -> str:
     blocks = []
     for entry, feed_title in rows:
-        body = (entry.content_text or entry.title or "").strip()[:MAX_ITEM_CHARS]
+        from .webpages import effective_content
+        _, text = effective_content(entry)
+        body = (text or entry.title or "").strip()[:MAX_ITEM_CHARS]
         blocks.append(
             f"### 编号 {entry.id}\n来源：{feed_title}\n标题：{entry.title}\n正文：\n{body or '（无正文）'}"
         )

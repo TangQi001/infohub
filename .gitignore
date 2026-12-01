@@ -41,3 +41,17 @@ dist/
 
 # Local deployment bindings (not portable code)
 /docker-compose.override.yml
+
+# Android build outputs and local signing material
+/android/.gradle/
+/android/.kotlin/
+/android/**/build/
+/android/local.properties
+/android/**/*.jks
+/android/**/*.keystore
+/android/**/*.p12
+/android/**/keystore.properties
+/android/**/*.apk
+
+# Hand-made snapshots of edited files
+/.backups/

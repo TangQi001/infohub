@@ -53,6 +53,7 @@ UPLOAD_EXTS = {".md", ".markdown", ".txt", ".png", ".jpg", ".jpeg", ".webp", ".m
 
 # 网页能请宿主机做的事。值是给人看的名字。
 OPS_ACTIONS = {
+    ops_queue.AUTOMATION_SWITCH: "开关本机自动化",
     "beatreel_status": "刷新出片引擎状态和模板",
     "beatreel_config": "改 beatreel 用的模型",
     "beatreel_models": "列 beatreel 可选的模型",
@@ -155,7 +156,7 @@ def list_ops(db: Session = Depends(get_db), limit: int = Query(default=30, ge=1,
 def claim_ops(db: Session = Depends(get_db)) -> dict:
     """宿主机助手来领活。平台登录、发图文这些归 browser 容器（services/ops.BROWSER_ACTIONS），这里不发给它。"""
     heartbeat.beat("ops_runner", every=5)
-    r = ops_queue.claim(db, skip=ops_queue.BROWSER_ACTIONS)
+    r = ops_queue.claim(db, skip=ops_queue.BROWSER_ACTIONS | ops_queue.DEDICATED_HOST_ACTIONS)
     db.commit()
     return {"job": _ops_out(r) if r is not None else None}
 
@@ -186,7 +187,7 @@ class OpsResult(BaseModel):
 @router.post("/ops/{ops_id}/result")
 def ops_result(ops_id: int, body: OpsResult, db: Session = Depends(get_db)) -> dict:
     r = db.get(OpsRequest, ops_id)
-    if r is None:
+    if r is None or r.action in ops_queue.DEDICATED_HOST_ACTIONS:
         raise HTTPException(404, "没有这个请求")
     r.status = "done" if body.ok else "failed"
     r.result = body.result[:8000]

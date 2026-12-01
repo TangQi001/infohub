@@ -90,6 +90,7 @@ class Folder(Base):
 
 class FeedKind(str, enum.Enum):
     rss = "rss"
+    website = "website"
     telegram = "telegram"
     github_trending = "github_trending"
     hackernews = "hackernews"
@@ -115,6 +116,9 @@ class FeedKind(str, enum.Enum):
     epwk = "epwk"  # 一品威客任务大厅（公开页面，只看第一页）
     # 国内平台搜索：external_id 是「平台:搜索词」（douyin / bilibili / kuaishou / xiaohongshu），browser 容器里搜。
     social_search = "social_search"
+    # 审美专栏：设计灵感站点每天固定钟点抓一轮（collectors/design.py）。external_id 是站点名：
+    # behance / awwwards 走官方 RSS（worker 里抓），dribbble 要过人机校验，在 browser 容器里用浏览器抓。
+    design = "design"
 
 
 class Feed(Base):
@@ -142,6 +146,8 @@ class Feed(Base):
     # default: scoring the whole timeline would spend tokens reading release
     # notes. Reddit and MediaCrawler feeds turn it on when they are created.
     pain_scan: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
+    ai_page_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_page_prompt: Mapped[str | None] = mapped_column(Text, default=None)
 
     # 「常用源」：侧栏右键收藏的源，钉在分组上面。存在服务端而不是浏览器里，
     # 和分组一样换台设备也还在。
@@ -181,12 +187,40 @@ class Entry(Base):
     # Plain text, used for search, summarisation and translation.
     content_text: Mapped[str | None] = mapped_column(Text, default=None)
 
+    # Full web pages are cached separately from the publisher's feed excerpt.
+    # These fields also form a durable queue consumed by the browser service.
+    page_content_html: Mapped[str | None] = mapped_column(Text, default=None)
+    page_content_text: Mapped[str | None] = mapped_column(Text, default=None)
+    page_status: Mapped[str | None] = mapped_column(String(20), default=None)
+    page_error: Mapped[str | None] = mapped_column(Text, default=None)
+    page_final_url: Mapped[str | None] = mapped_column(String(2000), default=None)
+    page_method: Mapped[str | None] = mapped_column(String(80), default=None)
+    page_fetched_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    page_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    page_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    page_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    page_priority: Mapped[int] = mapped_column(Integer, default=0)
+
     summary: Mapped[str | None] = mapped_column(Text, default=None)
+    # A generated reading page is stored separately from the publisher's body.
+    ai_page_json: Mapped[str | None] = mapped_column(Text, default=None)
+    ai_page_prompt: Mapped[str | None] = mapped_column(Text, default=None)
+    ai_page_status: Mapped[str | None] = mapped_column(String(20), default=None)
+    ai_page_error: Mapped[str | None] = mapped_column(Text, default=None)
+    ai_page_source_hash: Mapped[str | None] = mapped_column(String(64), default=None)
+    ai_page_model: Mapped[str | None] = mapped_column(String(300), default=None)
+    ai_page_generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    ai_page_attempted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    ai_page_retry_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    ai_page_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    ai_page_priority: Mapped[int] = mapped_column(Integer, default=0)
 
     # Bilingual pair. The originals above are never overwritten; these hold the
     # translated versions so the reader can show both.
     title_translated: Mapped[str | None] = mapped_column(String(900), default=None)
     translation: Mapped[str | None] = mapped_column(Text, default=None)
+    translation_source_chars: Mapped[int | None] = mapped_column(Integer, default=None)
+    translation_target_lang: Mapped[str | None] = mapped_column(String(40), default=None)
 
     # Set once the auto-translator has considered this entry, whether or not it
     # produced anything. Without it, entries that are already in the target
@@ -716,6 +750,20 @@ class UserSession(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class IntegrationToken(Base):
+    """A revocable administrator credential for a limited set of API routes."""
+
+    __tablename__ = "integration_tokens"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    scopes: Mapped[str] = mapped_column(String(250))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class AIProvider(Base):
     """一家模型供应商（M4 AI 代理层，2026-10-09，docs/modules.md）。
 
@@ -789,3 +837,29 @@ class BuddyReceipt(Base):
     payload_hash: Mapped[str] = mapped_column(String(64))
     response_json: Mapped[str] = mapped_column(Text, default="{}")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ToolTopic(Base):
+    """热点工具选题（tool-scout 每天提出、在运营日报里挑、挑中后本机定时生成）。
+
+    status: proposed（候选）→ selected（选中待做）→ building → published / failed；skipped 是看过不做。
+    payload 是选题方案原文（JSON），result 是生成结果（工具地址等）。见 services/tool_topics.py。
+    """
+    __tablename__ = "tool_topics"
+    __table_args__ = (UniqueConstraint("day", "slug", name="uq_tool_topics_day_slug"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(Date, index=True)
+    slug: Mapped[str] = mapped_column(String(48))
+    rank: Mapped[int] = mapped_column(Integer, default=0)
+    title: Mapped[str] = mapped_column(String(120), default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    status: Mapped[str] = mapped_column(String(20), default="proposed", index=True)
+    note: Mapped[str | None] = mapped_column(Text, default=None)
+    result_json: Mapped[str | None] = mapped_column(Text, default=None)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    selected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())

@@ -15,8 +15,10 @@ import logging
 import time
 from dataclasses import dataclass
 from typing import Any
+from types import SimpleNamespace
 
 import httpx
+from openai import AsyncOpenAI
 from pydantic_ai import Agent
 from pydantic_ai.models.openai import OpenAIChatModel, OpenAIResponsesModel
 from pydantic_ai.providers.openai import OpenAIProvider
@@ -58,8 +60,12 @@ def provider_by_name(db: Session, name: str) -> AIProvider | None:
     return db.execute(select(AIProvider).where(AIProvider.name == name)).scalar_one_or_none()
 
 
-def _build(prov: AIProvider, model_name: str, client: httpx.AsyncClient):
-    provider = OpenAIProvider(base_url=prov.base_url.rstrip("/"), api_key=prov.api_key, http_client=client)
+def _build(prov: AIProvider, model_name: str, client: httpx.AsyncClient, *, no_retries: bool = False):
+    if no_retries:
+        sdk = AsyncOpenAI(base_url=prov.base_url.rstrip("/"), api_key=prov.api_key, http_client=client, max_retries=0)
+        provider = OpenAIProvider(openai_client=sdk)
+    else:
+        provider = OpenAIProvider(base_url=prov.base_url.rstrip("/"), api_key=prov.api_key, http_client=client)
     if prov.api_style == "responses":
         return OpenAIResponsesModel(model_name, provider=provider)
     return OpenAIChatModel(model_name, provider=provider)
@@ -123,7 +129,15 @@ def run_agent(
             proxy=proxy, timeout=httpx.Timeout(timeout, connect=30.0),
             event_hooks={"response": [counted.hook]},
         ) as client:
-            return await agent.run(prompt, model=_build(prov, s.model, client), model_settings=model_settings)
+            model = _build(prov, s.model, client, no_retries=purpose == 'ai_page')
+            if purpose == 'ai_page':
+                async def consume():
+                    async with agent.run_stream(prompt, model=model, model_settings=model_settings) as stream:
+                        output = await stream.get_output()
+                        usage = stream.usage()
+                    return SimpleNamespace(output=output, usage=lambda: usage)
+                return await asyncio.wait_for(consume(), timeout=timeout)
+            return await agent.run(prompt, model=model, model_settings=model_settings)
 
     started = time.monotonic()
     try:
@@ -152,6 +166,8 @@ class _RawUsage:
 
     async def hook(self, response: httpx.Response) -> None:
         if response.request.method != "POST" or response.status_code >= 400:
+            return
+        if 'text/event-stream' in response.headers.get('content-type', ''):
             return
         try:
             await response.aread()  # 读进缓存；SDK 之后再读拿的是同一份

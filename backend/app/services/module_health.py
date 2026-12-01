@@ -18,7 +18,7 @@ from ..services import heartbeat, runtime_settings
 # 心跳超过这么久没更新就算进程没在跑（各进程写心跳的间隔是 5~20 秒，助手空闲时 5 秒问一次活）。
 STALE = {"worker": 120, "browser": 120, "ops_runner": 180, "create_runner": 300}
 FEED_KINDS = {
-    "collect.feeds": (FeedKind.rss, FeedKind.github_trending, FeedKind.hackernews, FeedKind.reddit, FeedKind.v2ex,
+    "collect.feeds": (FeedKind.rss, FeedKind.website, FeedKind.github_trending, FeedKind.hackernews, FeedKind.reddit, FeedKind.v2ex,
                       FeedKind.epwk, FeedKind.telegram, FeedKind.douyin_hot, FeedKind.xhs_hot_60s, FeedKind.push),
     "collect.x": (FeedKind.twitter, FeedKind.x_search),
     "collect.social": (FeedKind.xhs_search, FeedKind.social_search),

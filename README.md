@@ -99,30 +99,59 @@ PDF 由 api 容器内的 WeasyPrint 排版，镜像包含中文字体 fonts-noto
 
 ### 需求雷达
 
-每天按关键词去几个地方搜「有人在找工具 / 愿意付钱 / 嫌手工太麻烦」的帖子，全部进痛点打分，
-在「痛点雷达」里看高分的。**一个源 = 一个搜索词**：想换方向就在侧栏加删源，不用改代码。
-第一次用：侧栏「＋」→ 最下面「需求雷达」，一键加一套 44 个源（已有的不会重复加）；
-或者 `docker compose run --rm -T worker python -m app.add_feeds --preset demand_radar`。
-预设在 [backend/app/presets/demand_radar.json](backend/app/presets/demand_radar.json)，可以照着写自己的。
+从 InfoHub 侧栏打开「需求雷达」。本机 Codex CLI 调用 `gpt-6.1-terra`，从最近 14 天的 Ask HN 公开帖子中整理软件工具和自动化机会。卡片附原帖、目标人群、工具构想和验证动作。管理员可点「生成新一轮」，宿主机也会在上一轮结束约 24 小时后自动生成。
 
-| 来源 | 源类型 | 要准备什么 | 默认频率 |
-| --- | --- | --- | --- |
-| Reddit 版块 / 全站搜索 | `reddit` | 无（要能出境） | 30 分钟 |
-| Ask HN 短语搜索 | `hackernews`（`ask:"短语"`） | 无 | 30 分钟 |
-| V2EX 节点 | `v2ex` | 无（要能出境） | 3 小时 |
-| 一品威客任务大厅 | `epwk` | 无（国内站，直连） | 1 天 |
-| X 搜索 | `x_search` | 一个 X 小号的 `auth_token`（设置 → 需求雷达） | 1 天 |
-| 小红书搜索 | `xhs_search` | 部署 xiaohongshu-mcp 边车并扫码，见 [ops/xhs-mcp/README.md](ops/xhs-mcp/README.md) | 1 天 |
+生成器在 [ops/demand_radar.py](ops/demand_radar.py)。运行宿主需要已登录的 Codex CLI 和现有的 `~/.config/infohub/runner.env` 机器口令。用 `bash ops/install-units.sh` 安装服务单元，再用 `systemctl --user enable --now infohub-demand-radar.timer` 启用生成。把服务的 InfoHub 地址和 Codex 路径设成宿主实际使用的值。
 
-频率都在「设置 → 需求雷达 / 抓取」里改。X 和小红书是拿一个登录的号去搜，**务必用小号**：
-平台用户协议不允许自动化采集，被限制的是那个号。按天的几类在一个间隔内最多搜一次，
-重启 worker 不会多搜一轮；碰到限流、验证页、未登录，本轮后面的词都不再请求，原因写在源上。
+旧「需求雷达」分组的订阅暂停采集和打分，历史条目保留在数据库，常规阅读列表隐藏旧分组及其内容。
 
-X 搜索用的是 [twscrape](https://github.com/vladkens/twscrape)（MIT）。只需要填 `auth_token`，
-对应的 `ct0` 由采集器自己向 x.com 换。搜索词就是 X 的高级搜索语法，引号里的短语会再核对一遍
-必须出现在正文里（X 的短语搜索也会命中引用推文和链接卡片）。
+### 审美专栏
 
-抖音没有接：找不到许可证允许商用、又能按关键词搜索的工具。
+侧栏「审美」分组：Behance 精选、Dribbble 热门、Awwwards 每日最佳网站，每天过了设定钟点各抓一轮
+（默认 Europe/London 早上 8 点，「设置中心 → 信息采集 → 审美专栏」可改），选中分组或其中的源时显示为按天分组的图片墙，
+点开是大图加中英对照，←/→ 切换、Esc 关闭。标题和说明走后台翻译。
+
+- Behance、Awwwards 用官方 RSS，在 worker 里抓（`collectors/design.py`）。两站网页对服务器出口返回 403；Behance RSS 不支持分类筛选，
+  内容是全站精选。
+- Dribbble 没有 RSS，要过人机校验，只有有头浏览器能通过，所以在 browser 容器里抓（`modules/browser/design.py`），只有标题、作者、点赞数和图。
+- Awwwards 的作品图有防盗链（浏览器跨站加载返回 403），由 `/api/design/image` 转发，只放行 awwwards.com。
+- 想加站点：新增一个 `design` 类订阅源，external_id 填 `behance` / `dribbble` / `awwwards`。
+
+### 本机自动化
+
+InfoHub 侧栏的「自动化」列出本机用户自定义的 systemd 定时器和 InfoHub 的日报、出片及自动发布开关。定时器开关同时修改当前运行状态和开机状态。已开始执行的任务继续运行，开关控制后续调度。
+
+宿主机用 `~/.config/infohub/runner.env` 的现有机器口令启动 [infohub-local-automations.service](ops/systemd/infohub-local-automations.service)。在本机安装该单元并用 `systemctl --user enable --now infohub-local-automations.service` 启动。普通 API 令牌无法领取宿主机任务或回写运行结果。
+
+### 给外部工具接入 InfoHub
+
+管理员在「设置中心 → API 与令牌」为每个工具创建令牌，可选权限和 1–365 天的有效期。令牌只在创建时显示，随时可以撤销。调用时加请求头 `Authorization: Bearer <token>`。
+
+| 用途 | 已开放的接口示例 |
+| --- | --- |
+| 查看当前令牌可用的接口 | `GET /api/integrations/api/catalog`、`GET /api/integrations/api/openapi.json` |
+| 读分组和订阅 | `GET /api/folders`、`GET /api/folders/{folder_id}/feeds`、`GET /api/feeds/{feed_id}` |
+| 读文章 | `GET /api/folders/{folder_id}/entries`、`GET /api/feeds/{feed_id}/entries`、`GET /api/entries/{entry_id}` |
+| 记资料 | `POST /api/folders`、`POST /api/feeds`（`kind: "push"`）、`POST /api/feeds/{feed_id}/entries` |
+| 提交和查看出片 | `POST /api/createhub/tasks`（传 `entry_id` 或 `report_date`）、`GET /api/createhub/tasks/{task_id}` |
+| 提交视频发布 | `POST /api/desk/{task_id}/approve`（选择平台与账号，传 `publish: true`） |
+| 提交知乎或 CSDN 图文 | `POST /api/articles`，在 `targets` 选择账号，`mode` 可设为 `draft` 或 `publish` |
+| 读发布数据 | `GET /api/publish/log`、`GET /api/publishhub/jobs`、`GET /api/publishhub/metrics/overview` 和 `GET /api/publishhub/metrics/works` |
+| 从本地媒体提交 PublishHub 任务 | `POST /api/publishhub/upload`（multipart 字段 `files`）、`POST /api/publishhub/jobs`（`media_paths` 用上传返回的路径，`targets` 指定 `platform`、`account_ref`） |
+| 查看本机任务状态或开关任务 | `GET /api/automations`、`PUT /api/automations/{automation_id}`（传 `enabled`） |
+
+例如，先创建一个外部推送订阅，再把记录写入它。相同 `external_id` 可以重试，服务端按订阅去重。
+
+```bash
+curl -sS "$INFOHUB_URL/api/feeds/123/entries" \
+  -H "Authorization: Bearer $INFOHUB_API_TOKEN" \
+  -H 'Content-Type: application/json' \
+  --data '{"entries":[{"external_id":"meeting-2026-11-26","title":"项目记录","content_text":"今天确认了发布流程。"}]}'
+```
+
+### 手动添加搜索源
+
+关键词搜索用的设置在「设置中心 → 信息采集 → 搜索采集」。
 
 还有一种接法：不由服务器抓，外部程序往 `外部推送`（`push`）源推条目 ——
 `POST /api/feeds/{id}/entries`，请求头带 `X-Push-Token`（`.env` 里的 `INFOHUB_PUSH_TOKEN`，
@@ -139,6 +168,25 @@ X 搜索用的是 [twscrape](https://github.com/vladkens/twscrape)（MIT）。�
 源、分组头、条目列表都能**右键**（滴答清单式菜单）：移到分组（二级菜单，可当场新建）、
 设为常用（`feeds.is_favorite`，钉在侧栏「常用源」）、全部已读、痛点扫描、暂停、重命名、删除。
 菜单内容统一在 `web/src/lib/menus.ts`，哪儿右键都是同一套动作。
+
+列表顶部「全部已读」会处理当前来源、分组、收藏、雷达及搜索条件下的全部未读文章，
+包含尚未加载的分页；勾选文章后，按钮只处理勾选项。列表显示匹配总数和未读数，搜索支持原文与译文。
+列表内不再重复显示品类标题；搜索框随文章列表滚动收起，回到顶部或切换品类、筛选时重新显示。
+阅读区支持原文、译文、双语对照；旧版或后台生成的部分译文可用「补全译文」翻译完整正文。
+手机上点文章进入正文，用「列表」返回；左下角导航按钮打开订阅源。
+
+国内热榜中的抖音与小红书遵循配置的 HTTP 代理，以支持容器里的 fake-IP DNS 网络。
+小红书主接口不可用时会尝试 60s 项目公布的备用实例，正文注明实际来源。
+热榜连接失败、限流和服务端临时错误会显示原因并在下一轮重试，不会因此自动停用订阅源。
+
+添加订阅源会打开独立弹窗，可填写网址、名称和分组。默认自动识别 RSS / Atom；
+没有 RSS 的网站可以使用「网页订阅」，收集列表中的文章链接或保存单页内容变化。
+新增网站会立即安排首次抓取，之后按设置中的间隔更新。
+
+文章阅读器会自动补抓原网页正文，支持通用正文提取、站点适配、结构化数据和浏览器渲染后备。
+完整正文单独缓存，阅读、翻译、摘要、日报和创作素材使用同一份正文；抓取失败保留已有内容并显示原因。
+后台默认预取每个网站来源最新 2 篇，历史文章打开时补抓。
+开关在「设置中心 → 信息采集」，扩展方式与边界见 [网页抓取框架](docs/webpages.md)。
 
 ### 首页、来源类型、设置中心
 
@@ -164,6 +212,9 @@ as a fallback.
 If both are rate limited where you run this, set `libre` with
 `INFOHUB_TRANSLATE_URL` pointing at your own LibreTranslate, or `none` to hide
 the button.
+
+按需全文翻译默认允许在免费服务不可用时使用已配置的 AI 默认模型，用量记入 AI 统计，
+可在翻译设置关闭。后台批量任务不使用这个备用；主动选择 `ai` 服务才会让后台也使用模型。
 
 ### Behind a proxy
 

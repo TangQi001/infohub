@@ -2,6 +2,7 @@ const BASE = import.meta.env.VITE_API_BASE ?? '/api'
 
 export type FeedKind =
   | 'rss'
+  | 'website'
   | 'telegram'
   | 'github_trending'
   | 'hackernews'
@@ -16,6 +17,7 @@ export type FeedKind =
   | 'social_search'
   | 'v2ex'
   | 'epwk'
+  | 'design'
 
 export interface Feed {
   id: number
@@ -28,6 +30,8 @@ export interface Feed {
   sort_order: number
   /** Whether the pain-point scorer reads this feed's entries. */
   pain_scan: boolean
+  ai_page_enabled: boolean
+  ai_page_prompt: string | null
   /** 「常用源」：右键收藏的源，侧栏钉在分组上面。 */
   is_favorite: boolean
   /** 自己设的图标：emoji 或图片地址；null 用默认（网站 favicon / 来源类型的图标）。 */
@@ -62,6 +66,16 @@ export interface PainVerdict {
   score?: number
 }
 
+export interface AIReadingPage {
+  html?: string | null
+  title: string
+  lead: string
+  facts: { label: string; value: string }[]
+  sections: { heading: string; paragraphs: string[]; bullets: string[] }[]
+  links: { label: string; url: string }[]
+  limitations: string[]
+}
+
 export interface Entry {
   id: number
   feed_id: number
@@ -73,7 +87,26 @@ export interface Entry {
   url: string | null
   author: string | null
   content_html: string | null
+  content_text: string | null
+  page_status?: 'pending' | 'running' | 'ready' | 'failed' | null
+  page_error?: string | null
+  page_fetched_at?: string | null
+  page_final_url?: string | null
+  page_method?: string | null
+  translation_is_partial: boolean
+  translation_target_lang: string | null
   summary: string | null
+  ai_page?: AIReadingPage | null
+  ai_page_enabled?: boolean
+  ai_page_status?: 'pending' | 'running' | 'ready' | 'failed' | 'stale' | null
+  ai_page_error?: string | null
+  ai_page_model?: string | null
+  ai_page_generated_at?: string | null
+  ai_page_prompt?: string | null
+  ai_page_feed_prompt?: string | null
+  source_text_chars?: number
+  source_image_count?: number
+  source_excerpt?: string | null
   translation: string | null
   published_at: string
   is_read: boolean
@@ -126,8 +159,12 @@ export interface Report {
 }
 
 export interface ClientConfig {
+  ai_page_enabled?: boolean
+  ai_page_default_view?: boolean
+  webpage_fetch_enabled?: boolean
   ai_enabled: boolean
   translate_enabled: boolean
+  translate_ai_fallback?: boolean
   translate_target_lang: string
   telegram_enabled: boolean
   report_enabled: boolean
@@ -437,9 +474,10 @@ export const GROUP_LABEL: Record<string, string> = {
   createhub: 'CreateHub 视频',
   models: '模型',
   collection: '抓取',
-  radar: '需求雷达',
+  radar: '搜索采集',
   publish: '发布',
   articles: '图文发布',
+  design: '审美专栏',
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -469,17 +507,102 @@ export interface EntryQuery {
   painMin?: number
   search?: string
   before?: string
+  beforeId?: number
   beforeScore?: number
   limit?: number
 }
 
+function entryParams(q: EntryQuery): URLSearchParams {
+  const p = new URLSearchParams()
+  const fields = {
+    feed_id: q.feedId, folder: q.folder, kind: q.kind,
+    unread_only: q.unreadOnly, starred_only: q.starredOnly,
+    pain_only: q.painOnly, pain_min: q.painMin, search: q.search,
+    before: q.before, before_id: q.beforeId, before_score: q.beforeScore, limit: q.limit,
+  }
+  for (const [key, value] of Object.entries(fields)) {
+    if (value != null && value !== false && value !== '') p.set(key, String(value))
+  }
+  return p
+}
+
+export interface DemandRadarState {
+  model: string
+  status: 'idle' | 'pending' | 'running' | 'done' | 'failed'
+  generated_at: string | null
+  error: string | null
+  report: {
+    source_count: number
+    items: {
+      title: string
+      audience: string
+      demand: string
+      opportunity: string
+      validation: string
+      sources: { title: string; url: string; published_at: string }[]
+    }[]
+  } | null
+}
+
+export interface Automation {
+  id: string
+  name: string
+  description: string
+  kind: 'timer' | 'infohub'
+  enabled: boolean
+  active?: boolean
+  enabled_at_boot?: boolean
+  controllable?: boolean
+  pending: boolean
+  error: string | null
+}
+
+export interface AutomationState {
+  host_online: boolean
+  updated_at: string | null
+  items: Automation[]
+}
+
+export interface IntegrationToken {
+  id: number
+  name: string
+  scopes: string[]
+  created_at: string
+  expires_at: string
+}
+
+export interface IntegrationCatalog {
+  auth: string
+  openapi: string
+  scopes: { id: string; label: string; description: string }[]
+  endpoints: { method: string; path: string; scopes: string[] }[]
+}
+
 export const api = {
+  automations: () => request<AutomationState>('/automations'),
+  toggleAutomation: (id: string, enabled: boolean) =>
+    request<{ status: string }>(`/automations/${encodeURIComponent(id)}`, {
+      method: 'PUT', body: JSON.stringify({ enabled }),
+    }),
+  integrationCatalog: () => request<IntegrationCatalog>('/integrations/api/catalog'),
+  integrationTokens: () => request<{ tokens: IntegrationToken[] }>('/integrations/api/tokens'),
+  createIntegrationToken: (body: { name: string; scopes: string[]; days: number }) =>
+    request<IntegrationToken & { token: string }>('/integrations/api/tokens', { method: 'POST', body: JSON.stringify(body) }),
+  revokeIntegrationToken: (id: number) =>
+    request<void>(`/integrations/api/tokens/${id}`, { method: 'DELETE' }),
+  demandRadar: () => request<DemandRadarState>('/demand-radar'),
+  generateDemandRadar: () =>
+    request<{ status: DemandRadarState['status'] }>('/demand-radar/generate', { method: 'POST' }),
   config: () => request<ClientConfig>('/config'),
 
   feeds: () => request<Feed[]>('/feeds'),
 
   addFeed: (body: { kind: FeedKind; external_id: string; title?: string; folder?: string }) =>
     request<Feed>('/feeds', { method: 'POST', body: JSON.stringify(body) }),
+
+  discoverFeed: (url: string) => request<{ candidates: { kind: FeedKind; external_id: string; title: string; site_url: string }[]; message: string }>('/feeds/discover', {
+    method: 'POST', body: JSON.stringify({ url }),
+  }),
 
   presets: () => request<Preset[]>('/presets'),
 
@@ -495,6 +618,8 @@ export const api = {
       folder?: string | null
       is_active?: boolean
       pain_scan?: boolean
+      ai_page_enabled?: boolean
+      ai_page_prompt?: string
       is_favorite?: boolean
     },
   ) => request<Feed>(`/feeds/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -524,28 +649,23 @@ export const api = {
       body: JSON.stringify({ folder_ids: folderIds }),
     }),
 
-  entries: (q: EntryQuery = {}) => {
-    const p = new URLSearchParams()
-    if (q.feedId != null) p.set('feed_id', String(q.feedId))
-    if (q.folder) p.set('folder', q.folder)
-    if (q.kind) p.set('kind', q.kind)
-    if (q.unreadOnly) p.set('unread_only', 'true')
-    if (q.starredOnly) p.set('starred_only', 'true')
-    if (q.painOnly) p.set('pain_only', 'true')
-    if (q.painMin != null) p.set('pain_min', String(q.painMin))
-    if (q.search) p.set('search', q.search)
-    if (q.before) p.set('before', q.before)
-    if (q.beforeScore != null) p.set('before_score', String(q.beforeScore))
-    p.set('limit', String(q.limit ?? 50))
-    return request<Entry[]>(`/entries?${p.toString()}`)
-  },
+  entries: (q: EntryQuery = {}) => request<Entry[]>(`/entries?${entryParams(q)}`),
+
+  entryStats: (q: EntryQuery = {}) =>
+    request<{ total: number; unread: number }>(`/entries/stats?${entryParams(q)}`),
+
+  markQueryRead: (q: EntryQuery) => request<{ updated: number }>('/entries/mark-all-read', {
+    method: 'POST', body: JSON.stringify(Object.fromEntries(entryParams({ ...q, limit: undefined }))),
+  }),
 
   entry: (id: number) => request<Entry>(`/entries/${id}`),
+
+  fetchContent: (id: number, force = false) => request<Entry>(`/entries/${id}/fetch-content${force ? '?force=true' : ''}`, { method: 'POST' }),
 
   update: (id: number, body: { is_read?: boolean; is_starred?: boolean }) =>
     request<Entry>(`/entries/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
-  /** 把这几条标为已读（或未读）。列表头上的 ✓ 用它：只动勾选的 / 当前列表里显示的。 */
+  /** Only the explicitly selected articles. */
   markRead: (ids: number[], read = true) =>
     request<{ updated: number }>('/entries/mark-read', { method: 'POST', body: JSON.stringify({ ids, read }) }),
 
@@ -558,8 +678,11 @@ export const api = {
   summarize: (id: number) =>
     request<{ summary: string }>(`/entries/${id}/summarize`, { method: 'POST' }),
 
+  aiPage: (id: number, force = false, prompt?: string) =>
+    request<Entry>(`/entries/${id}/ai-page${force ? '?force=true' : ''}`, { method: 'POST', ...(prompt !== undefined ? {body: JSON.stringify({prompt})} : {}) }),
+
   translate: (id: number, target?: string) =>
-    request<{ translation: string }>(
+    request<Pick<Entry, 'translation' | 'title_translated' | 'translation_is_partial' | 'translation_target_lang'>>(
       `/entries/${id}/translate${target ? `?target=${encodeURIComponent(target)}` : ''}`,
       { method: 'POST' },
     ),
@@ -955,6 +1078,7 @@ export interface SystemOverview {
 }
 
 export const KIND_LABEL: Record<FeedKind, string> = {
+  website: '网站网页',
   rss: 'RSS',
   telegram: '电报',
   github_trending: 'GitHub',
@@ -970,6 +1094,7 @@ export const KIND_LABEL: Record<FeedKind, string> = {
   social_search: '国内平台搜索',
   v2ex: 'V2EX',
   epwk: '一品威客',
+  design: '审美',
 }
 
 /**

@@ -39,6 +39,17 @@ def _instructions(data: dict) -> list:
     try:
         return data["data"]["search_by_raw_query"]["search_timeline"]["timeline"]["instructions"]
     except (KeyError, TypeError):
+        # 2026-11-26：X 给被封的账号关掉了搜索（时间线还能看），回的是空 search_timeline 加一条
+        # "ProductDisabled: Closed gate ... (LatestTabSrpDenySuspendedUsers)"。以前一律报「改版了」，
+        # 让人去查接口；把 X 自己的错误说出来，才知道该换的是账号。
+        messages = " ".join(str(e.get("message") or "") for e in (data or {}).get("errors") or [] if isinstance(e, dict))
+        if "SuspendedUsers" in messages:
+            raise TransientFetchError(
+                "X 搜索不可用：用来抓取的 X 账号被封了（X 不给被封账号搜索），"
+                "到「设置 → 需求雷达」换一个正常账号的 auth_token"
+            ) from None
+        if messages:
+            raise TransientFetchError(f"X 搜索被拒绝：{messages[:300]}") from None
         raise TransientFetchError("X 搜索返回了认不出的结构（接口可能又改版了）") from None
 
 

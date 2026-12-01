@@ -1,3 +1,4 @@
+import Icon from './Icon'
 import { useMemo } from 'react'
 import type { Report, ReportStatus } from '../lib/api'
 
@@ -58,7 +59,7 @@ export default function ReportList({
   const quick = [yesterday, today].filter((d) => !have.has(d))
 
   return (
-    <section className="flex w-[26rem] shrink-0 flex-col border-r border-line">
+    <section className="report-list flex w-[26rem] shrink-0 flex-col border-r border-line">
       <header className="flex items-center gap-2 border-b border-line px-3 py-2.5">
         <span className="flex-1 text-sm font-semibold">日报</span>
         <button
@@ -66,7 +67,7 @@ export default function ReportList({
           className="rounded-md px-1.5 py-1.5 text-ink-soft hover:bg-surface-alt"
           title="刷新"
         >
-          ↻
+          <Icon name="refresh" size={16} />
         </button>
       </header>
 
@@ -110,7 +111,7 @@ export default function ReportList({
           <article
             key={report.date}
             onClick={() => onSelect(report.date)}
-            className={`cursor-pointer border-b border-line/60 px-3.5 py-3 transition-colors ${
+            className={`report-list-card cursor-pointer border-b border-line/60 px-3.5 py-3 transition-colors ${
               report.date === activeDate ? 'bg-accent/10' : 'hover:bg-surface-alt/70'
             }`}
           >

@@ -11,10 +11,9 @@ Two things that are easy to get wrong:
   answers **HTTP 200 with an empty body**. So "200" means nothing here: an empty
   body or a missing ``data.word_list`` is treated as a real (counted) failure,
   never as "no new items".
-* It must NOT go through the egress proxy: the proxy cannot reach domestic
-  sites (``SSL UNEXPECTED_EOF``). The client is built here with ``proxy=None``
-  and ``trust_env=False`` instead of ``base.http_client()``, which would inject
-  ``INFOHUB_HTTP_PROXY``.
+* Use the configured HTTP proxy when present. In a fake-IP DNS deployment,
+  containers cannot connect directly to the synthetic address returned by DNS;
+  the proxy resolves and routes the original hostname.
 
 No cookies, no login. Keyword search needs a login and is deliberately not
 implemented. The feed's external_id is informational (use ``hot``).
@@ -22,12 +21,13 @@ implemented. The feed's external_id is informational (use ``hot``).
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from html import escape
 from zoneinfo import ZoneInfo
 
 import httpx
 
 from ..models import Feed
-from .base import USER_AGENT, Collector, EntryDraft
+from .base import Collector, EntryDraft, TransientFetchError, http_client
 
 HOT_URL = "https://www.douyin.com/aweme/v1/web/hot/search/list/"
 PARAMS = {
@@ -44,20 +44,18 @@ class DouyinHotCollector(Collector):
     kind = "douyin_hot"
 
     def fetch(self, feed: Feed) -> list[EntryDraft]:
-        with httpx.Client(
-            timeout=self.timeout,
-            follow_redirects=True,
-            proxy=None,
-            trust_env=False,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Referer": "https://www.douyin.com/",
-                "Accept": "application/json, text/plain, */*",
-            },
-        ) as client:
-            resp = client.get(HOT_URL, params=PARAMS)
-            resp.raise_for_status()
-            body = resp.text.strip()
+        try:
+            with http_client(self.timeout, url=HOT_URL) as client:
+                resp = client.get(HOT_URL, params=PARAMS, headers={
+                    "Referer": "https://www.douyin.com/",
+                    "Accept": "application/json, text/plain, */*",
+                })
+                if resp.status_code == 429 or resp.status_code >= 500:
+                    raise TransientFetchError(f"抖音热榜 HTTP {resp.status_code}，下一轮自动重试")
+                resp.raise_for_status()
+                body = resp.text.strip()
+        except httpx.RequestError as exc:
+            raise TransientFetchError(f"抖音热榜连接失败（{type(exc).__name__}），下一轮自动重试") from exc
 
         if not body:
             raise RuntimeError("抖音热榜返回空响应（HTTP 200 但无内容，多半是请求头被拒）")
@@ -100,7 +98,7 @@ class DouyinHotCollector(Collector):
                 meta.append(f"上榜 {started}")
             text = f"{word}\n\n" + " · ".join(meta)
             url = f"https://www.douyin.com/hot/{sentence_id}"
-            html = f"<p>{word}</p><p><small>{' · '.join(meta)}</small></p><p><a href=\"{url}\">{url}</a></p>"
+            html = f"<p>{escape(word)}</p><p><small>{escape(' · '.join(meta))}</small></p><p><a href=\"{url}\">{url}</a></p>"
             drafts.append(
                 EntryDraft(
                     external_id=f"{sentence_id}@{bucket}",

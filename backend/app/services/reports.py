@@ -65,7 +65,9 @@ def day_bounds(day: date, tz: ZoneInfo) -> tuple[datetime, datetime]:
 
 
 def _excerpt(entry: Entry) -> str:
-    text = entry.translation or entry.content_text or ""
+    from .webpages import effective_content
+    _, body = effective_content(entry)
+    text = body if getattr(entry, "page_content_text", None) and entry.translation_source_chars == 0 else entry.translation or body or ""
     text = _WS.sub(" ", _TAGS.sub(" ", text)).strip()
     return text[:EXCERPT_CHARS]
 

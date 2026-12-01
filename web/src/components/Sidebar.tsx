@@ -1,10 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { api, KIND_LABEL, type ClientConfig, type Feed, type FeedKind, type Folder, type Preset } from '../lib/api'
 import FeedIcon from './FeedIcon'
+import Modal from './Modal'
+import Icon, { HubMark, SymbolIcon } from './Icon'
 import { AccountButton } from './Auth'
 import { useContextMenu } from './ContextMenu'
 import { feedMenuItems, groupMenuItems } from '../lib/menus'
 import type { Mode, Theme } from '../lib/prefs'
+import { PUBLISH_PAGES, type PublishPage } from '../lib/publishhubApi'
+import { WORKSPACES } from './WorkspaceLauncher'
 import { DATA_PAGES, lastDataPage, type WorkbenchPage } from './Workbench'
 import type { VideoTab } from './CreateHub'
 
@@ -14,6 +18,8 @@ export type Selection =
   | { type: 'starred' }
   | { type: 'report' }
   | { type: 'pain' }
+  | { type: 'demand-radar' }
+  | { type: 'automations' }
   /** CreateHub 的视频页：素材、日报、教程、上传、文件做的视频都在这一页，tab 是顶上的横向标签。 */
   | { type: 'videos'; tab?: VideoTab }
   /** CreateHub 工作台（2026-10-03）：上传素材、素材库、审核与成片、出片引擎。 */
@@ -23,6 +29,8 @@ export type Selection =
   /** CreateHub 总览（2026-10-10）：素材 → 处理 → 制作 → 发布 四个阶段各有多少、卡在哪。 */
   | { type: 'stages' }
   | { type: 'pipeline' }
+  /** PublishHub（2026-10-31）：独立发布中台，内嵌在主内容区。 */
+  | { type: 'publishhub'; page?: PublishPage }
   | { type: 'system' }
   | { type: 'kind'; kind: FeedKind }
   | { type: 'folder'; folder: string }
@@ -38,8 +46,10 @@ export const SIDEBAR_MODULES: { id: string; icon: string; label: string; hint: s
 ]
 
 interface Props {
+  onCollapse?: () => void
   mode: Mode
   onToggleMode: () => void
+  onWorkspace: (mode: Mode) => void
   feeds: Feed[]
   folders: Folder[]
   selection: Selection
@@ -60,7 +70,6 @@ interface Props {
   lastKind: FeedKind | null
 }
 
-const THEME_ICON: Record<Theme, string> = { light: '☀️', dark: '🌙', system: '🖥️' }
 const THEME_NAME: Record<Theme, string> = { light: '浅色', dark: '深色', system: '跟随系统' }
 
 /** The bucket for feeds with no group. Not a Folder row -- it has no identity to
@@ -74,6 +83,7 @@ function same(a: Selection, b: Selection): boolean {
   if (a.type === 'feed' && b.type === 'feed') return a.feedId === b.feedId
   if (a.type === 'folder' && b.type === 'folder') return a.folder === b.folder
   if (a.type === 'kind' && b.type === 'kind') return a.kind === b.kind
+  if (a.type === 'publishhub' && b.type === 'publishhub') return (a.page || 'overview') === (b.page || 'overview')
   if (a.type === 'workbench' && b.type === 'workbench') return a.page === b.page
   return true
 }
@@ -81,9 +91,10 @@ function same(a: Selection, b: Selection): boolean {
 type Drag = { kind: 'feed'; id: number } | { kind: 'folder'; id: number }
 
 export default function Sidebar({
-  mode, onToggleMode, feeds, folders, selection, config, collapsed, createCounts,
+  mode, onToggleMode, onWorkspace, feeds, folders, selection, config, collapsed, createCounts,
   onToggleCollapse, onSelect, onChanged, telegramEnabled, theme, onCycleTheme, onOpenSettings,
-  hidden, lastKind,
+  hidden,
+  onCollapse,
 }: Props) {
   const ctx = useContextMenu()
   const shown = (id: string) => !hidden.includes(id)
@@ -129,8 +140,6 @@ export default function Sidebar({
     return loose.length ? [...named, { folder: null, feeds: loose }] : named
   }, [order])
 
-  const totalUnread = visible.reduce((n, f) => n + f.unread, 0)
-  const kinds = useMemo(() => [...new Set(visible.map((f) => f.kind))] as FeedKind[], [visible])
   const favorites = useMemo(
     () => visible.filter((f) => f.is_favorite).sort((a, b) => a.title.localeCompare(b.title)),
     [visible],
@@ -153,7 +162,7 @@ export default function Sidebar({
   }
 
   const rowClass = (selected: boolean) =>
-    `group/row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
+    `nav-row ${selected ? 'is-active' : ''} group/row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
       selected ? 'bg-accent/12 text-accent font-medium' : 'hover:bg-surface-alt'
     }`
 
@@ -262,31 +271,40 @@ export default function Sidebar({
   }
 
   return (
-    <aside className="flex w-64 shrink-0 flex-col border-r border-line bg-surface-alt/40">
-      <div className="flex items-center justify-between px-4 py-3.5">
+    <aside className="app-sidebar flex w-64 shrink-0 flex-col" aria-label="工作空间导航">
+      <div className="sidebar-brand flex items-center justify-between px-4 py-3.5">
         {/* The brand is the mode switch: one click moves between the reader
             and the video workbench, and the choice persists per browser. */}
         <button
-          onClick={onToggleMode}
-          className="text-base font-semibold tracking-tight transition-colors hover:text-accent"
-          title={mode === 'infohub' ? '切换到 CreateHub（视频生成）' : '切换回 InfoHub（阅读）'}
+          onClick={() => onWorkspace(mode)}
+          className="flex items-center gap-2.5 text-base font-semibold tracking-tight transition-colors hover:text-accent"
+          title="返回当前工作区"
         >
-          {mode === 'infohub' ? 'InfoHub' : 'CreateHub'}
+          <HubMark size={29} /><span>{WORKSPACES.find(w => w.id === mode)?.name}<span className="brand-caption">{WORKSPACES.find(w => w.id === mode)?.description}</span></span>
         </button>
+        <div className="flex items-center gap-1">
         {mode === 'infohub' && (
           <button
-            onClick={() => setAdding((v) => !v)}
+            onClick={() => setAdding(true)}
+            aria-haspopup="dialog"
+            aria-expanded={adding}
             className="rounded-md px-2 py-1 text-lg leading-none text-ink-soft hover:bg-surface-alt hover:text-ink"
             title="添加订阅源"
           >
-            +
+            <Icon name="plus" size={17} />
           </button>
         )}
+        {onCollapse && <button className="panel-collapse-button" onClick={onCollapse} aria-label="收起导航" title="收起导航"><Icon name="back" size={15} /></button>}
+        </div>
       </div>
 
-      {mode === 'createhub' ? (
+      {mode === 'publishhub' ? (
+        <nav className="sidebar-nav flex-1 overflow-y-auto text-sm" aria-label="PublishHub 导航">
+          {PUBLISH_PAGES.map(p => <button key={p.id} className={rowClass(selection.type === 'publishhub' && (selection.page || 'overview') === p.id)} onClick={() => onSelect({type:'publishhub', page:p.id})}><Icon name={p.icon} size={18}/><span>{p.label}</span></button>)}
+        </nav>
+      ) : mode === 'createhub' ? (
         // CreateHub 按「素材 → 处理 → 制作 → 发布」四个阶段排（2026-10-10，docs/modules.md）。页面都是原来的，只是换了归类。
-        <nav className="flex-1 overflow-y-auto px-2 pb-4 text-sm">
+        <nav className="sidebar-nav flex-1 overflow-y-auto px-3 pb-4 text-sm">
           <CreateRow sel={selection} target={{ type: 'stages' }} icon="🧭" label="总览" hint="四个阶段各有多少、卡在哪，点一格进到那一步" onSelect={onSelect} />
 
           <StageTitle text="① 素材" />
@@ -297,7 +315,7 @@ export default function Sidebar({
             icon="📚" label="资料" hint="文件、文章存档、上传素材包，进去后顶上切换" onSelect={onSelect}
           />
           <button className={rowClass(false)} onClick={onToggleMode} title="切到阅读器：订阅的信息源、按分组和来源类型看抓到的内容">
-            <span>📡</span>
+            <SymbolIcon symbol="📡" />
             <span className="flex-1">信息源（阅读器）</span>
           </button>
           <CreateRow sel={selection} target={{ type: 'starred' }} icon="⭐" label="收藏" hint="阅读器里收藏的文章" onSelect={onSelect} />
@@ -320,8 +338,20 @@ export default function Sidebar({
           />
           <StageTitle text="④ 审核与发布" />
           <CreateRow sel={selection} target={{ type: 'workbench', page: 'factory' }} icon="🗂️" label="审核与成片" hint="预览成片、核对文案、通过、退回和重做" onSelect={onSelect} />
-          <CreateRow sel={selection} target={{ type: 'workbench', page: 'articles' }} icon="📝" label="图文发布" hint="把文章发到知乎、CSDN" onSelect={onSelect} />
-          <CreateRow sel={selection} target={{ type: 'workbench', page: 'publish-log' }} icon="🚀" label="发布记录" hint="查看发布队列、各平台结果和失败原因" onSelect={onSelect} />
+          {/* PublishHub 作为发布模块的主入口（2026-10-31）。
+              它内部自带发布台 / 数据看板 / 作品数据 / 账号矩阵 / 添加平台，
+              所以只留一个入口——把子页平铺会让侧栏变成两套导航并存。 */}
+          <CreateRow
+            sel={selection}
+            target={{ type: 'publishhub' }}
+            icon="📤" label="发布与数据"
+            hint="多平台发布 + 各平台数据看板：一条内容一次发到抖音、小红书、B站、微博等 10 个平台，并在同一处看播放、点赞、粉丝变化"
+            onSelect={onSelect}
+          />
+          {/* InfoHub 自带的旧发布链路，和 PublishHub 并行存在，保留入口不删，
+              否则原有队列就没法进。语义上它们是「以前那套」。 */}
+          <CreateRow sel={selection} target={{ type: 'workbench', page: 'articles' }} icon="📝" label="图文发布（旧）" hint="InfoHub 原生的文章发布，发到知乎、CSDN" onSelect={onSelect} />
+          <CreateRow sel={selection} target={{ type: 'workbench', page: 'publish-log' }} icon="🚀" label="发布记录（旧）" hint="InfoHub 原生发布队列的结果与失败原因" onSelect={onSelect} />
           <StageTitle text="设置与总览" />
           <CreateRow
             sel={selection}
@@ -335,6 +365,7 @@ export default function Sidebar({
         <>
       {adding && (
         <AddFeed
+          onCancel={() => setAdding(false)}
           telegramEnabled={telegramEnabled}
           xSearchEnabled={config?.x_search_enabled ?? false}
           searchPlatforms={config?.search_platforms ?? {}}
@@ -346,67 +377,9 @@ export default function Sidebar({
         />
       )}
 
-      <nav className="flex-1 overflow-y-auto px-2 pb-4 text-sm" onDragEnd={endDrag}>
-        <button className={rowClass(same(selection, { type: 'home' }))} onClick={() => onSelect({ type: 'home' })}>
-          <span>🏠</span>
-          <span className="flex-1">首页</span>
-        </button>
-
-        <button className={rowClass(same(selection, { type: 'all' }))} onClick={() => onSelect({ type: 'all' })}>
-          <span>🗞️</span>
-          <span className="flex-1">全部</span>
-          {totalUnread > 0 && <span className="text-xs text-ink-soft">{totalUnread}</span>}
-        </button>
-
-        {shown('report') && (
-          <button
-            className={rowClass(same(selection, { type: 'report' }))}
-            onClick={() => onSelect({ type: 'report' })}
-            title="每日日报"
-          >
-            <span>📰</span>
-            <span className="flex-1">日报</span>
-          </button>
-        )}
-
-        {shown('pain') && config?.pain_enabled && (
-          <button
-            className={rowClass(same(selection, { type: 'pain' }))}
-            onClick={() => onSelect({ type: 'pain' })}
-            title="按痛点分数排序的社区内容"
-          >
-            <span>🎯</span>
-            <span className="flex-1">痛点雷达</span>
-          </button>
-        )}
-
-        {shown('starred') && (
-          <button
-            className={rowClass(same(selection, { type: 'starred' }))}
-            onClick={() => onSelect({ type: 'starred' })}
-          >
-            <span>⭐</span>
-            <span className="flex-1">收藏</span>
-          </button>
-        )}
-
-        {/* 来源类型收成一个入口：点进去在顶栏切 RSS / Reddit / HN …，侧栏留给自己的分组。 */}
-        {shown('kinds') && kinds.length > 0 && (
-          <button
-            className={rowClass(selection.type === 'kind')}
-            onClick={() =>
-              onSelect({ type: 'kind', kind: lastKind && kinds.includes(lastKind) ? lastKind : kinds[0] })
-            }
-            title="按来源类型浏览，进去后在顶栏切换类型"
-          >
-            <span>🧩</span>
-            <span className="flex-1">来源类型</span>
-            <span className="text-xs text-ink-soft">
-              {selection.type === 'kind' ? KIND_LABEL[selection.kind] : `${kinds.length} 类`}
-            </span>
-          </button>
-        )}
-
+      <nav className="sidebar-nav flex-1 overflow-y-auto px-3 pb-4 text-sm" onDragEnd={endDrag}>
+        <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="Codex 生成的需求与机会" onSelect={onSelect} />
+        <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关本机任务" onSelect={onSelect} />
         {shown('favorites') && favorites.length > 0 && (
           <>
             <p className="mt-4 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
@@ -508,9 +481,9 @@ export default function Sidebar({
                   className="text-[10px] text-ink-soft hover:text-ink"
                   title={isCollapsed ? '展开' : '折叠'}
                 >
-                  {isCollapsed ? '▸' : '▾'}
+                  <Icon name={isCollapsed ? 'right' : 'down'} size={12} />
                 </button>
-                {folder?.icon && <span className="text-xs">{folder.icon}</span>}
+                <Icon name="folder" size={13} className="text-ink-soft" />
                 <button
                   className="flex-1 truncate text-left text-[11px] font-semibold uppercase tracking-wider text-ink-soft hover:text-ink"
                   onClick={() => folder && onSelect({ type: 'folder', folder: folder.name })}
@@ -525,7 +498,7 @@ export default function Sidebar({
                     className="rounded px-1 text-ink-soft opacity-0 hover:bg-surface-alt hover:text-ink group-hover/header:opacity-100"
                     title="分组操作"
                   >
-                    ⋯
+                    <Icon name="more" size={14} />
                   </button>
                 )}
               </div>
@@ -550,11 +523,25 @@ export default function Sidebar({
                       key={feed.id}
                       draggable
                       onDragStart={(ev) => {
+                        // The group container is draggable too and wraps every
+                        // row, so an un-stopped dragstart overwrites dragRef
+                        // with the *folder* payload and every row drop is then
+                        // thrown away as "a folder was dragged". Stop here.
+                        ev.stopPropagation()
                         dragRef.current = { kind: 'feed', id: feed.id }
                         ev.dataTransfer.effectAllowed = 'move'
                       }}
-                      onDragOver={(ev) => allowDrop(ev, hint)}
-                      onDragLeave={() => setDropHint((h) => (h === hint ? null : h))}
+                      onDragOver={(ev) => {
+                        // Same reason: letting this bubble to the group's
+                        // onDragOver replaces the row hint with the group hint,
+                        // so the insert line never lights up.
+                        ev.stopPropagation()
+                        allowDrop(ev, hint)
+                      }}
+                      onDragLeave={(ev) => {
+                        ev.stopPropagation()
+                        setDropHint((h) => (h === hint ? null : h))
+                      }}
                       onDrop={(ev) => onFeedDrop(ev, feed)}
                       className={dropHint === hint ? 'border-t-2 border-accent' : 'border-t-2 border-transparent'}
                     >
@@ -563,27 +550,27 @@ export default function Sidebar({
                         onContextMenu={(ev) => openFeedMenu(ev, feed)}
                       >
                         <span className="cursor-grab text-ink-soft opacity-0 group-hover/row:opacity-60" title="拖动排序或换分组">
-                          ⠿
+                          <Icon name="grip" size={12} />
                         </span>
                         <button
                           className="flex min-w-0 flex-1 items-center gap-2"
                           onClick={() => onSelect({ type: 'feed', feedId: feed.id })}
-                          title={feed.last_error ?? feed.external_id}
+                          title={`${feed.title}${feed.last_error ? ` · ${feed.last_error}` : ''}`}
                         >
                           <FeedIcon kind={feed.kind} siteUrl={feed.site_url} icon={feed.icon} />
                           <span className={`flex-1 truncate text-left ${feed.is_active ? '' : 'line-through opacity-50'}`}>
                             {feed.title}
                           </span>
                         </button>
-                        {feed.pain_scan && <span title="已开启痛点扫描">🎯</span>}
-                        {feed.last_error && <span title={feed.last_error}>⚠️</span>}
+                        {feed.pain_scan && <span title="已开启痛点扫描"><Icon name="radar" size={12} /></span>}
+                        {feed.last_error && <span title={feed.last_error} className="source-warning-dot" aria-label="来源暂不可用" />}
                         {feed.unread > 0 && <span className="text-xs text-ink-soft">{feed.unread}</span>}
                         <button
                           onClick={() => setMenuFor(menuFor === hint ? null : hint)}
                           className="rounded px-1 text-ink-soft opacity-0 hover:bg-surface-alt hover:text-ink group-hover/row:opacity-100"
                           title="订阅源操作"
                         >
-                          ⋯
+                          <Icon name="more" size={14} />
                         </button>
                       </div>
                       {menuFor === hint && (
@@ -619,13 +606,13 @@ export default function Sidebar({
       </>
       )}
 
-      <footer className="flex items-center gap-1 border-t border-line px-3 py-2">
+      <footer className="sidebar-footer flex items-center gap-1 border-t border-line px-3 py-3">
         <button
           onClick={onCycleTheme}
           className="rounded-md px-2 py-1.5 text-sm hover:bg-surface-alt"
           title={`主题：${THEME_NAME[theme]} —— 点击切换`}
         >
-          {THEME_ICON[theme]}
+          <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'monitor'} size={17} />
         </button>
         {busy && <span className="text-[11px] text-ink-soft">保存中…</span>}
         <button
@@ -633,14 +620,14 @@ export default function Sidebar({
           className="ml-auto rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink"
           title="系统总览：服务器上各个服务的状态和连接关系"
         >
-          🗺️
+          <Icon name="activity" size={17} />
         </button>
         <button
           onClick={onOpenSettings}
           className="rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink"
           title="设置（,）"
         >
-          ⚙️
+          <Icon name="settings" size={17} />
         </button>
         <AccountButton />
       </footer>
@@ -910,9 +897,10 @@ function FeedMenu({
 }
 
 function AddFeed({
-  onDone, telegramEnabled, xSearchEnabled, searchPlatforms, folders,
+  onDone, onCancel, telegramEnabled, xSearchEnabled, searchPlatforms, folders,
 }: {
   onDone: () => void
+  onCancel: () => void
   telegramEnabled: boolean
   xSearchEnabled: boolean
   /** 哪些平台有能拿来搜的号（小红书 / 抖音 / 快手要登录，B 站不用）。 */
@@ -920,6 +908,11 @@ function AddFeed({
   folders: Folder[]
 }) {
   const [kind, setKind] = useState<FeedKind>('rss')
+  const [autoDetect, setAutoDetect] = useState(true)
+  const [title, setTitle] = useState('')
+  const [discovery, setDiscovery] = useState<Awaited<ReturnType<typeof api.discoverFeed>> | null>(null)
+  const [candidate, setCandidate] = useState('')
+  const [discovering, setDiscovering] = useState(false)
   const [value, setValue] = useState('')
   const [folder, setFolder] = useState('')
   const [busy, setBusy] = useState(false)
@@ -945,6 +938,7 @@ function AddFeed({
   }
 
   const placeholder: Record<FeedKind, string> = {
+    website: 'https://example.com/blog',
     rss: 'https://example.com/feed.xml',
     telegram: '-1001234567890 或 @频道名',
     github_trending: 'python:daily（留空 = 全部语言）',
@@ -960,15 +954,17 @@ function AddFeed({
     xhs_search: '有没有工具能（搜索词）',
     v2ex: 'qna:ask 或 outsourcing 或 jobs:gig（节点名[:过滤]）',
     epwk: 'all 或 qtkf（任务大厅分类路径）',
+    design: 'behance / dribbble / awwwards（三选一）',
   }
 
   const hint: Partial<Record<FeedKind, string>> = {
+    website: '定期读取此网页。列表页会收集能识别的文章链接；单篇网页内容变化时保存新版本。',
     hackernews:
       'search:"短语" 搜全部帖子，ask:"短语" 只搜 Ask HN；短语要加英文引号，不加会按单词匹配、结果很杂。这两种默认开痛点扫描。',
     push: '不由服务器抓取：外部程序带 X-Push-Token 往 /api/feeds/{id}/entries 推条目（口令在 .env 的 INFOHUB_PUSH_TOKEN）。',
     x_search: xSearchEnabled
       ? '一个源 = 一个搜索词，默认一天搜一轮。引号里的短语会再核对一遍必须出现在正文里。'
-      : '还没填 X 账号的 auth_token（设置中心 → 信息采集 → 需求雷达），填之前这类源不会抓取。',
+      : '还没填 X 账号的 auth_token（设置中心 → 信息采集 → 搜索采集），填之前这类源不会抓取。',
     xhs_search: searchPlatforms.xiaohongshu
       ? '一个源 = 一个搜索词，按最新排取一页；标题像在求助的会开详情取正文。用小红书的搜索号（标识 radar）去搜。'
       : '还没有登录好的小红书号：在「设置 → 发布 → 自媒体账号」加一个标识为 radar 的小红书号并扫码（专门拿来搜，不拿来发）。',
@@ -979,11 +975,28 @@ function AddFeed({
         : ''),
     v2ex: '过滤可选 ask（只留求工具 / 有偿类）、gig（只留外包兼职）或不填（全收）。',
     epwk: '外包悬赏任务，只能匿名看第一页，一天一轮；只留软件 / AI / 工具类。',
+    design: '审美专栏：每天固定钟点（设置中心 → 信息采集 → 审美专栏）抓一轮当天的新作品，图片墙展示、标题和说明自动翻译。',
     reddit:
       'Reddit 对这台机器限流很紧，一轮里每个版块之间会等一分多钟，版块越多一轮越久。',
-    douyin_hot: '抖音网页热搜榜（匿名接口，直连）。每小时一次，返回空内容会记为失败。',
+    douyin_hot: '抖音网页热搜榜，每小时更新，临时连接失败会自动重试。',
     xhs_hot_60s:
       '⚠ 第三方来源：经公开接口 60s.viki.moe 获取小红书热榜，随时可能失效；失败会计入错误数。不想依赖它就停用这个源。',
+  }
+
+  const identify = async () => {
+    setDiscovering(true)
+    setError(null)
+    try {
+      const result = await api.discoverFeed(value.trim())
+      setDiscovery(result)
+      setCandidate(result.candidates[0]?.external_id || '')
+      return result
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+      return null
+    } finally {
+      setDiscovering(false)
+    }
   }
 
   const submit = async (ev: React.FormEvent) => {
@@ -991,10 +1004,13 @@ function AddFeed({
     setBusy(true)
     setError(null)
     try {
+      const detected = autoDetect ? discovery || await identify() : null
+      if (autoDetect && !detected) return
+      const source = detected?.candidates.find((c) => c.external_id === candidate) || detected?.candidates[0]
       await api.addFeed({
-        kind,
-        external_id: value.trim() || (kind === 'douyin_hot' || kind === 'xhs_hot_60s' ? 'hot' : ''),
-        title: kind === 'douyin_hot' ? '抖音热榜' : kind === 'xhs_hot_60s' ? '小红书热榜（第三方 60s 接口）' : undefined,
+        kind: source?.kind || kind,
+        external_id: source?.external_id || value.trim() || (kind === 'douyin_hot' || kind === 'xhs_hot_60s' ? 'hot' : kind === 'github_trending' ? ':daily' : ''),
+        title: title.trim() || source?.title || (kind === 'douyin_hot' ? '抖音热榜' : kind === 'xhs_hot_60s' ? '小红书热榜（第三方 60s 接口）' : undefined),
         folder: folder.trim() || undefined,
       })
       onDone()
@@ -1006,23 +1022,33 @@ function AddFeed({
   }
 
   return (
-    <form onSubmit={submit} className="mx-2 mb-2 space-y-2 rounded-lg border border-line bg-surface p-3 text-sm">
+    <Modal labelId="add-feed-title" onClose={onCancel} canClose={!busy && !discovering}>
+    <form onSubmit={submit} className="space-y-5 p-6 text-sm">
+      <header className="flex items-start gap-3">
+        <span className="rounded-xl bg-surface-alt p-3 text-accent"><Icon name="rss" size={21} /></span>
+        <div className="min-w-0 flex-1"><h2 id="add-feed-title" className="text-lg font-semibold">添加订阅源</h2><p className="mt-1 text-xs leading-relaxed text-ink-soft">把你关注的网站、博客或社区带到这里。</p></div>
+        <button type="button" onClick={onCancel} disabled={busy || discovering} className="tool-button" aria-label="关闭添加订阅源"><Icon name="close" size={18} /></button>
+      </header>
+      <label className="feed-dialog-field"><span>来源类型</span>
       <select
-        value={kind}
-        onChange={(e) => setKind(e.target.value as FeedKind)}
-        className="w-full rounded-md border border-line bg-surface px-2 py-1.5"
+        value={autoDetect ? 'auto' : kind}
+        onChange={(e) => { setAutoDetect(e.target.value === 'auto'); setKind(e.target.value === 'auto' ? 'rss' : e.target.value as FeedKind); setDiscovery(null); setError(null) }}
+        disabled={busy || discovering}
       >
+        <option value="auto">网站网址（自动识别）</option>
         <option value="rss">RSS / Atom</option>
+        <option value="website">网页订阅（无 RSS）</option>
         <option value="github_trending">GitHub Trending</option>
         <option value="hackernews">Hacker News</option>
         <option value="reddit">Reddit</option>
         <option value="douyin_hot">抖音热榜</option>
         <option value="xhs_hot_60s">小红书热榜（第三方 60s 接口，可能失效）</option>
         <option value="twitter">X (Twitter)</option>
+        <option value="design">审美专栏（Behance / Dribbble / Awwwards）</option>
         <option value="telegram" disabled={!telegramEnabled}>
           Telegram{telegramEnabled ? '' : '（未在 .env 中启用）'}
         </option>
-        <optgroup label="需求雷达（按关键词搜求助帖）">
+        <optgroup label="按关键词搜求助帖">
           <option value="x_search">X 搜索</option>
           <option value="xhs_search">小红书搜索</option>
           <option value="social_search">国内平台搜索（抖音 / B站 / 快手 / 小红书）</option>
@@ -1031,18 +1057,25 @@ function AddFeed({
           <option value="push">外部推送</option>
         </optgroup>
       </select>
+      </label>
+      <label className="feed-dialog-field"><span>{autoDetect || kind === 'rss' || kind === 'website' ? '网站或订阅地址' : '来源标识'}</span>
       <input
         value={value}
-        onChange={(e) => setValue(e.target.value)}
-        placeholder={placeholder[kind]}
-        className="w-full rounded-md border border-line bg-surface px-2 py-1.5"
+        onChange={(e) => { setValue(e.target.value); setDiscovery(null); setError(null) }}
+        placeholder={autoDetect ? 'https://huggingface.co/blog 或任意网站网址' : placeholder[kind]}
+        disabled={busy || discovering}
         autoFocus
       />
-      {hint[kind] && <p className="text-[11px] leading-relaxed text-ink-soft">{hint[kind]}</p>}
+      </label>
+      {autoDetect && <div className="space-y-2"><p className="text-xs leading-relaxed text-ink-soft">粘贴普通网页或 RSS 地址，自动查找订阅；文章打开后会补全正文。</p><button type="button" onClick={() => void identify()} disabled={busy || discovering || !value.trim()} className="rounded-lg border border-line px-3 py-2 text-xs hover:bg-surface-alt disabled:opacity-40">{discovering ? '正在识别…' : '识别订阅地址'}</button></div>}
+      {autoDetect && discovery && <div className="space-y-2 rounded-lg border border-line bg-surface-alt p-3"><p className="text-xs leading-relaxed text-ink-soft">{discovery.message}</p><label className="feed-dialog-field"><span>识别结果</span><select value={candidate} onChange={(e) => setCandidate(e.target.value)}>{discovery.candidates.map((c) => <option key={c.external_id} value={c.external_id}>{c.title} · {KIND_LABEL[c.kind]}</option>)}</select></label><p className="break-all text-[11px] text-ink-soft">{candidate}</p></div>}
+      {!autoDetect && hint[kind] && <p className="text-xs leading-relaxed text-ink-soft">{hint[kind]}</p>}
+      <label className="feed-dialog-field"><span>显示名称 <span className="text-ink-soft/70">（可选）</span></span><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="留空使用网站名称" maxLength={300} disabled={busy || discovering} /></label>
+      <label className="feed-dialog-field"><span>添加到分组</span>
       <select
         value={folder}
         onChange={(e) => setFolder(e.target.value)}
-        className="w-full rounded-md border border-line bg-surface px-2 py-1.5"
+        disabled={busy || discovering}
       >
         <option value="">未分组</option>
         {folders.map((f) => (
@@ -1051,17 +1084,21 @@ function AddFeed({
           </option>
         ))}
       </select>
-      {error && <p className="text-xs text-accent">{error}</p>}
+      </label>
+      {error && <p role="alert" className="rounded-lg bg-accent/5 p-3 text-xs text-accent">{error}</p>}
+      <div className="flex justify-end gap-2 border-t border-line pt-4">
+      <button type="button" onClick={onCancel} disabled={busy || discovering} className="rounded-lg border border-line px-4 py-2 text-sm disabled:opacity-40">取消</button>
       <button
         type="submit"
-        disabled={busy || (kind !== 'github_trending' && kind !== 'douyin_hot' && kind !== 'xhs_hot_60s' && !value.trim())}
-        className="w-full rounded-md bg-accent px-2 py-1.5 font-medium text-white disabled:opacity-40"
+        disabled={busy || discovering || ((autoDetect || !['github_trending', 'douyin_hot', 'xhs_hot_60s'].includes(kind)) && !value.trim())}
+        className="rounded-lg bg-accent px-4 py-2 font-medium text-white disabled:opacity-40"
       >
-        {busy ? '添加中…' : '添加'}
+        {discovering ? '正在识别…' : busy ? '添加中…' : '添加订阅源'}
       </button>
+      </div>
       {presets.length > 0 && (
-        <div className="space-y-1.5 border-t border-line pt-2">
-          <p className="text-[11px] text-ink-soft">或者一次加一整套：</p>
+        <details className="space-y-1.5 border-t border-line pt-3">
+          <summary className="cursor-pointer text-xs text-ink-soft">从预设批量添加</summary>
           {presets.map((p) => (
             <button
               key={p.name}
@@ -1076,9 +1113,10 @@ function AddFeed({
               <span className="mt-0.5 block text-[11px] leading-snug text-ink-soft">{p.description}</span>
             </button>
           ))}
-        </div>
+        </details>
       )}
     </form>
+    </Modal>
   )
 }
 
@@ -1103,13 +1141,13 @@ function CreateRow({
   const on = active ?? same(sel, target)
   return (
     <button
-      className={`group/row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
+      className={`nav-row ${on ? 'is-active' : ''} group/row flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors ${
         on ? 'bg-accent/12 text-accent font-medium' : 'hover:bg-surface-alt'
       }`}
       onClick={() => onSelect(target)}
       title={hint}
     >
-      <span>{icon}</span>
+      <SymbolIcon symbol={icon} />
       <span className="flex-1">{label}</span>
       {badge && <span className="text-xs text-ink-soft">{badge}</span>}
     </button>

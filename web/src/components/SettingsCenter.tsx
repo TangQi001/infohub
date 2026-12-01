@@ -5,14 +5,17 @@ import { useContextMenu } from './ContextMenu'
 import { feedMenuItems } from '../lib/menus'
 import { FieldControl, Row, Section, Toggle } from './Settings'
 import FeedIcon from './FeedIcon'
+import { SymbolIcon } from './Icon'
 import BeatreelModels from './BeatreelModels'
 import AIProviders from './AIProviders'
 import Personal from './Personal'
 import EngineSettings from './EngineSettings'
 import AccountsPage from './Accounts'
 import ModulesPage from './Modules'
+import IntegrationSettings from './IntegrationSettings'
 import { HOME_CARDS } from './Home'
 import { SIDEBAR_MODULES } from './Sidebar'
+import AIPageSources from './AIPageSources'
 
 /**
  * 设置中心：左边一列模块，每个模块顶上一排标签页切换。
@@ -24,7 +27,7 @@ import { SIDEBAR_MODULES } from './Sidebar'
 
 type Render =
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
-  | 'modules' | 'personal'
+  | 'modules' | 'personal' | 'integrations'
 
 interface TabDef {
   id: string
@@ -60,21 +63,23 @@ const MODULES: ModuleDef[] = [
     id: 'collect',
     icon: '📡',
     label: '信息采集',
-    desc: '各类来源多久抓一轮、抓回来留多久，以及需求雷达的搜索账号。',
+    desc: '各类来源多久抓一轮、抓回来留多久，以及关键词搜索用的账号。',
     tabs: [
       { id: 'collection', label: '抓取频率', group: 'collection' },
-      { id: 'radar', label: '需求雷达', group: 'radar' },
+      { id: 'radar', label: '搜索采集', group: 'radar' },
+      { id: 'design', label: '审美专栏', group: 'design' },
     ],
   },
   {
     id: 'process',
     icon: '🧠',
     label: '内容处理',
-    desc: '抓回来之后的提取：翻译、摘要、痛点打分，以及各环节用哪个模型。',
+    desc: '翻译、摘要、AI 页面转写与痛点打分，为每个环节选择渠道、模型和思考强度。',
     tabs: [
       { id: 'translation', label: '翻译', group: 'translation' },
-      { id: 'ai', label: 'AI 摘要', group: 'ai', hint: '模型都写成「供应商/模型」，网关和 key 在「出片引擎与模型 → AI 供应商」里。' },
-      { id: 'pain', label: '痛点雷达', group: 'pain', hint: '打分模型在「出片引擎与模型 → 日报与 AI」里选。' },
+      { id: 'ai', label: 'AI 摘要', group: 'ai', keys: ['ai_enabled', 'ai_model', 'ai_reasoning_effort'], hint: '选择摘要使用的渠道和模型。渠道在「出片引擎与模型 → AI 供应商」中管理。' },
+      { id: 'ai_page', label: 'AI 页面', group: 'ai_page', hint: '将来源内容整理为完整的中文阅读页；下方可为每个信息源单独开启自动转写并补充展示要求。' },
+      { id: 'pain', label: '痛点雷达', group: 'pain' },
     ],
   },
   {
@@ -99,7 +104,7 @@ const MODULES: ModuleDef[] = [
       {
         id: 'info',
         label: '日报与 AI',
-        keys: ['model_infohub_report', 'ai_model', 'pain_model'],
+        keys: ['model_infohub_report'],
         hint: '日报、摘要、痛点打分、AI 挑选、写文章、挑号都由 InfoHub 的 AI 代理层（PydanticAI）调用，模型的网关和 key 在「AI 供应商」里，每次调用的用量也记在那一页。',
       },
     ],
@@ -152,6 +157,13 @@ const MODULES: ModuleDef[] = [
         hint: '知乎、CSDN 等图文平台。账号在「自媒体账号」这一页添加、扫码登录。',
       },
     ],
+  },
+  {
+    id: 'integrations',
+    icon: '🔀',
+    label: 'API 与令牌',
+    desc: '为外部工具发放令牌，查看可调用的接口。',
+    tabs: [{ id: 'tokens', label: '访问令牌', render: 'integrations' }],
   },
   {
     id: 'platform',
@@ -314,9 +326,9 @@ export default function SettingsCenter({
   const render = tab.render ?? 'fields'
 
   return (
-    <section className="flex min-w-[24rem] flex-1 overflow-hidden">
+    <section className="settings-page flex min-w-0 flex-1 overflow-hidden">
       {/* ---- 侧栏：模块 ---- */}
-      <aside className="flex w-52 shrink-0 flex-col border-r border-line bg-surface-alt/30 py-3">
+      <aside className="settings-navigation flex w-52 shrink-0 flex-col border-r border-line bg-surface-alt/30 py-3">
         <p className="px-4 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">设置中心</p>
         {modules.map((m) => {
           const dirty = serverModule(m) && m.tabs.some(tabDirty)
@@ -328,7 +340,7 @@ export default function SettingsCenter({
                 m.id === module.id ? 'bg-accent/12 font-medium text-accent' : 'hover:bg-surface-alt'
               }`}
             >
-              <span>{m.icon}</span>
+              <SymbolIcon symbol={m.icon} size={16} />
               <span className="flex-1">{m.label}</span>
               {dirty && <span className="h-1.5 w-1.5 rounded-full bg-accent" title="有没保存的改动" />}
             </button>
@@ -345,7 +357,7 @@ export default function SettingsCenter({
           <div className="flex items-center gap-3">
             <div className="min-w-0 flex-1">
               <h2 className="text-sm font-semibold">
-                {module.icon} {module.label}
+                <span className="inline-flex items-center gap-2"><SymbolIcon symbol={module.icon} size={17} />{module.label}</span>
               </h2>
               <p className="mt-0.5 truncate text-xs text-ink-soft">{module.desc}</p>
             </div>
@@ -393,6 +405,7 @@ export default function SettingsCenter({
                     <div key={f.key}>
                       <Row
                         label={f.label}
+                        stacked={f.kind !== 'bool' && f.kind !== 'int'}
                         help={f.kind === 'secret' && f.is_set ? `${f.help} （已保存密钥，留空则不改动）` : f.help}
                       >
                         <FieldControl
@@ -416,6 +429,7 @@ export default function SettingsCenter({
                   )}
                 </Section>
               )}
+              {tab.id === 'ai_page' && <AIPageSources feeds={feeds} onChanged={onFeedsChanged} />}
             </div>
           )}
 
@@ -428,6 +442,7 @@ export default function SettingsCenter({
           )}
 
           {render === 'accounts' && <AccountsPage />}
+          {render === 'integrations' && <IntegrationSettings />}
 
           {render === 'modules' && (
             <ModulesPage

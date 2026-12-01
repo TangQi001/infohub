@@ -1,0 +1,12 @@
+<resources>
+    <color name="native_surface">#181D15</color>
+    <color name="native_edge">#343F2E</color>
+    <color name="native_icon">#D5E7C5</color>
+    <color name="native_accent">#B5D77A</color>
+
+    <style name="Theme.InfoHub" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:colorAccent">@color/native_accent</item>
+        <item name="android:windowBackground">@color/native_surface</item>
+        <item name="android:windowActionModeOverlay">true</item>
+    </style>
+</resources>

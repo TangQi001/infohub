@@ -16,7 +16,7 @@ from time import mktime
 import feedparser
 
 from ..models import Feed
-from .base import Collector, EntryDraft, TransientFetchError, http_client
+from .base import Collector, EntryDraft, NEUTRAL_USER_AGENT, TransientFetchError, http_client
 
 _TAG_RE = re.compile(r"<[^>]+>")
 
@@ -57,10 +57,11 @@ class RssCollector(Collector):
         # hand the bytes to feedparser.
         # A dropped TLS connection or timeout does not mean the URL is dead.
         # Retry briefly, then leave the subscription enabled for the next pass.
+        headers = None
         for attempt in range(3):
             try:
                 with http_client(timeout=self.timeout, url=feed.external_id) as client:
-                    resp = client.get(feed.external_id)
+                    resp = client.get(feed.external_id, headers=headers)
                     resp.raise_for_status()
                     parsed = feedparser.parse(resp.content)
                 break
@@ -71,9 +72,18 @@ class RssCollector(Collector):
                     ) from exc
                 time.sleep(0.5 * (attempt + 1))
             except httpx.HTTPStatusError as exc:
-                if exc.response.status_code in {408, 425, 429, 500, 502, 503, 504}:
+                code = exc.response.status_code
+                # 419 = "your cookies expired" from a handful of Django-ish hosts,
+                # and news.ycombinator.com/rss answers it to every browser UA
+                # while accepting a plain product token (measured 20/20). A
+                # browser UA is still right for the rest of the web, so retry
+                # once with the neutral one instead of giving the feed up.
+                if code == 419 and headers is None:
+                    headers = {"User-Agent": NEUTRAL_USER_AGENT}
+                    continue
+                if code in {408, 425, 429, 500, 502, 503, 504}:
                     raise TransientFetchError(
-                        f"RSS 服务暂时不可用（HTTP {exc.response.status_code}），下一轮自动重试"
+                        f"RSS 服务暂时不可用（HTTP {code}），下一轮自动重试"
                     ) from exc
                 raise
 

@@ -117,7 +117,9 @@ def material(db: Session, item: dict) -> dict:
         e = db.get(Entry, item["entry_id"])
         if e is None:
             raise RuntimeError("这篇文章已经被清理了")
-        body = (e.content_text or _strip_html(e.content_html or "") or e.summary or "").strip()
+        from .webpages import effective_content
+        html, text = effective_content(e)
+        body = (text or _strip_html(html or "") or e.summary or "").strip()
         if len(body) < 200:
             raise RuntimeError(f"「{(e.title or '')[:30]}」正文太短（{len(body)} 字），写不成文章")
         return {

@@ -30,6 +30,8 @@ from .collectors.twitter import TwitterCollector
 from .collectors.v2ex import V2exCollector
 from .collectors.x_search import XSearchCollector
 from .collectors.xhs_hot_60s import XhsHot60sCollector
+from .collectors.website import WebsiteCollector
+from .collectors import design as design_sites
 from .config import settings
 from .db import init_db, session_scope
 from .models import DailyReport, Entry, Feed, FeedKind
@@ -38,8 +40,11 @@ from .services import archive
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("infohub.worker")
+# APScheduler 每跑一个任务记两行 INFO（每分钟二十来行、一天三万行），真正的告警被淹掉。只留 WARNING 以上。
+logging.getLogger("apscheduler").setLevel(logging.WARNING)
 
 COLLECTORS = {
+    FeedKind.website: WebsiteCollector(),
     FeedKind.rss: RssCollector(),
     FeedKind.github_trending: GithubTrendingCollector(),
     FeedKind.hackernews: HackerNewsCollector(),
@@ -48,6 +53,8 @@ COLLECTORS = {
     # 第三方接口（60s.viki.moe），随时可能失效；失败会计入错误数，不会静默。
     FeedKind.xhs_hot_60s: XhsHot60sCollector(),
     FeedKind.v2ex: V2exCollector(),
+    # 审美专栏：定时由 design_pass 管（每天固定钟点），这里登记是为了「立即抓取」和新加源的首抓。
+    FeedKind.design: design_sites.DesignCollector(),
 }
 
 
@@ -112,6 +119,35 @@ def collect_kind(kind: FeedKind) -> None:
                 total += run_collector(db, collector, feed)
 
     logger.info("pass done kind=%s feeds=%d added=%d", kind.value, len(feed_ids), total)
+
+
+# 审美专栏：RSS 失败（403 / 超时）后隔多久再试。只在进程里记，重启就清。
+DESIGN_RETRY_SECONDS = 30 * 60
+_design_retry_at: dict[int, float] = {}
+
+
+def design_pass() -> None:
+    """审美专栏：每天过了设定钟点，把今天还没抓的站点各抓一轮。Dribbble 归 browser 容器。"""
+    try:
+        with session_scope() as db:
+            conf = runtime_settings.load(db)
+            feeds = db.execute(
+                select(Feed).where(Feed.kind == FeedKind.design, Feed.is_active.is_(True)).order_by(Feed.id)
+            ).scalars().all()
+            due = [f.id for f in feeds
+                   if not design_sites.browser_only(f) and design_sites.is_due(f, conf)
+                   and _design_retry_at.get(f.id, 0) <= time.time()]
+        collector = design_sites.DesignCollector()
+        for feed_id in due:
+            with session_scope() as db:
+                feed = db.get(Feed, feed_id)
+                if feed is None or not feed.is_active:
+                    continue
+                run_collector(db, collector, feed)
+                if feed.last_error:
+                    _design_retry_at[feed_id] = time.time() + DESIGN_RETRY_SECONDS
+    except Exception:
+        logger.exception("design pass failed")
 
 
 def collect_telegram_pass() -> None:
@@ -363,6 +399,7 @@ def prune() -> None:
 
 # Job id -> settings key holding its interval.
 INTERVAL_KEYS = {
+    "website": "website_interval_minutes",
     "rss": "rss_interval_minutes",
     "hn": "hackernews_interval_minutes",
     "gh": "github_interval_minutes",
@@ -407,12 +444,29 @@ def apply_schedule(scheduler) -> None:
         logger.info("rescheduled %s to every %d min", job_id, minutes)
 
 
+def publishhub_report_pass() -> None:
+    try:
+        from .services import publishhub_reports
+        with session_scope() as db:
+            publishhub_reports.run_due(db)
+    except Exception:
+        logger.exception("PublishHub daily report failed; will retry on the next pass")
+
+
 def main() -> None:
     init_db()
     # 先迁移、再起定时器：迁移要在 pipeline_pass 第一次跑之前关掉旧开关。
     flows_startup()
     desk_startup()
     scheduler = BackgroundScheduler(timezone="UTC")
+    from .services.ai_pages import run_pass as ai_page_pass
+    from .services.webpages.github import run_pass as github_page_pass
+    scheduler.add_job(github_page_pass, "interval", seconds=20, id="github_readmes",
+                      max_instances=1, coalesce=True,
+                      next_run_time=datetime.now(timezone.utc) + timedelta(seconds=10))
+    scheduler.add_job(ai_page_pass, "interval", minutes=1, id="ai_pages",
+                      max_instances=1, coalesce=True,
+                      next_run_time=datetime.now(timezone.utc) + timedelta(seconds=90))
 
     # 日报代理（M4）：排了队的日报两分钟内开写。一份要几分钟，max_instances=1 不会叠着跑。
     scheduler.add_job(
@@ -423,6 +477,11 @@ def main() -> None:
         collect_kind, "interval", minutes=settings.rss_interval_minutes,
         args=[FeedKind.rss], id="rss", max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=10),
+    )
+    scheduler.add_job(
+        collect_kind, "interval", minutes=60, args=[FeedKind.website], id="website",
+        max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=15),
     )
     scheduler.add_job(
         collect_kind, "interval", minutes=settings.hackernews_interval_minutes,
@@ -472,6 +531,10 @@ def main() -> None:
             next_run_time=datetime.now(timezone.utc) + timedelta(seconds=45),
         )
     scheduler.add_job(
+        design_pass, "interval", minutes=10, id="design", max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=45),
+    )
+    scheduler.add_job(
         auto_translate_pass, "interval", minutes=2, id="auto_translate",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=75),
@@ -516,6 +579,8 @@ def main() -> None:
     scheduler.add_job(write_snapshot, 'interval', minutes=1, id='system_snapshot',
                       max_instances=1, coalesce=True,
                       next_run_time=datetime.now(timezone.utc) + timedelta(seconds=5))
+    scheduler.add_job(publishhub_report_pass, "interval", minutes=1, id="publishhub_report", max_instances=1, coalesce=True,
+                      next_run_time=datetime.now(timezone.utc) + timedelta(seconds=15))
     scheduler.start()
     apply_schedule(scheduler)
     logger.info("worker started; jobs=%s", [j.id for j in scheduler.get_jobs()])

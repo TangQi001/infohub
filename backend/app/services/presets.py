@@ -1,10 +1,7 @@
 """Feed presets: a named bundle of feeds added in one go.
 
-A preset is a JSON file in app/presets/. It exists so that a use case which
-needs forty feeds -- the demand radar searches a dozen phrases on six sources
--- is one click in the sidebar (or one command) on a fresh install instead of
-forty trips through the add-feed form. After that the feeds are ordinary
-feeds: rename, delete or add more in the sidebar as usual.
+A preset is a JSON file in app/presets/. The sidebar and the bulk-add script
+can install a named bundle, after which the feeds are ordinary subscriptions.
 
 Re-applying a preset is safe. A feed that already exists (same kind and
 external_id) is left exactly as it is, so edits made since are kept.

@@ -1,3 +1,4 @@
+import Icon, { HubMark } from './Icon'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
 import { authApi, HttpError, UNAUTHORIZED_EVENT, watchUnauthorized, type Me, type Role, type UserRow } from '../lib/authApi'
 
@@ -90,13 +91,22 @@ function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
   }
 
   return (
-    <div className="flex h-full items-center justify-center bg-surface-alt/40 px-4">
-      <form onSubmit={submit} className="w-full max-w-sm space-y-3 rounded-xl border border-line bg-surface p-6 shadow-sm">
+    <div className="login-layout">
+      <aside className="login-story">
+        <div className="login-wordmark"><HubMark size={35} /><span>InfoHub</span></div>
+        <div className="login-story-content"><p className="eyebrow">A HOME FOR YOUR CURIOSITY</p><h2>好信息，<br />值得有个好去处。</h2><p>让分散的信息在此汇合。<br />从阅读、思考，到下一次创作。</p><div className="login-reading-card"><Icon name="book" size={22} /><span>每天，发现一点新的可能。</span><Icon name="arrowUp" size={20} /></div></div>
+        <p className="login-story-footer">READ. REFLECT. CREATE.</p>
+      </aside>
+      <div className="login-form-area">
+      <form onSubmit={submit} className="login-form w-full max-w-sm">
         <div>
-          <h1 className="text-lg font-semibold">InfoHub · CreateHub</h1>
-          <p className="mt-0.5 text-xs text-ink-soft">登录后使用。账号由管理员分配。</p>
+          <HubMark size={34} /><p className="eyebrow mt-8">YOUR PERSONAL WORKSPACE</p><h1 className="mt-3 text-2xl font-semibold tracking-tight">欢迎回来。</h1>
+          <p className="mt-0.5 text-xs text-ink-soft">登录你的信息空间，继续上一次的好奇。</p>
         </div>
+        <div className="login-field">
+        <label className="login-field-label" htmlFor="login-username">用户名</label>
         <input
+          id="login-username"
           autoFocus
           autoComplete="username"
           value={username}
@@ -104,7 +114,11 @@ function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
           placeholder="用户名"
           className={input}
         />
+        </div>
+        <div className="login-field">
+        <label className="login-field-label" htmlFor="login-password">密码</label>
         <input
+          id="login-password"
           type="password"
           autoComplete="current-password"
           value={password}
@@ -112,11 +126,14 @@ function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
           placeholder="密码"
           className={input}
         />
+        </div>
         {error && <p className="text-xs text-accent">{error}</p>}
         <button type="submit" disabled={busy || !username.trim() || !password} className={btnPrimary + ' w-full py-2 text-sm'}>
-          {busy ? '登录中…' : '登录'}
+          <span>{busy ? '登录中…' : '登录工作空间'}</span><Icon name="arrow" size={16} />
         </button>
+        <p className="login-note">账号由管理员分配。如需帮助，请联系管理员。</p>
       </form>
+      </div>
     </div>
   )
 }
@@ -130,7 +147,7 @@ export function AccountButton({ className = '' }: { className?: string }) {
       className={`rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink ${className}`}
       title={`账号：${me.display_name}（${me.role === 'admin' ? '管理员' : '成员'}）`}
     >
-      👤
+      <span className="account-avatar">{(me.display_name || me.username || 'U').slice(0, 1).toUpperCase()}</span>
     </button>
   )
 }

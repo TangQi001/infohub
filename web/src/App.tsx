@@ -23,12 +23,21 @@ import PipelineMap from './components/PipelineMap'
 import Workbench from './components/Workbench'
 import ShortcutHelp from './components/ShortcutHelp'
 import Home from './components/Home'
+import DemandRadar from './components/DemandRadar'
+import Automations from './components/Automations'
+import DesignGallery from './components/DesignGallery'
 import SettingsCenter from './components/SettingsCenter'
 import StageOverview from './components/StageOverview'
+import PublishHub from './components/PublishHub'
+import WorkspaceLauncher from './components/WorkspaceLauncher'
+import { publishPage } from './lib/publishhubApi'
 import FeedIcon from './components/FeedIcon'
+import Icon from './components/Icon'
 import { useContextMenu } from './components/ContextMenu'
 import { entryMenuItems } from './lib/menus'
-import { usePrefs } from './lib/prefs'
+import { usePrefs, type Mode } from './lib/prefs'
+import { usePanels } from './lib/panels'
+import ResizablePanel from './components/ResizablePanel'
 
 const PAGE = 50
 const AUTO_REFRESH_MS = 5 * 60 * 1000
@@ -42,9 +51,14 @@ export default function App() {
   const [config, setConfig] = useState<ClientConfig | null>(null)
   const { prefs, update: updatePref } = usePrefs()
   // InfoHub 打开先落在首页；上次停在 CreateHub 的就回到 CreateHub 总览（素材 → 处理 → 制作 → 发布）。
-  const [selection, setSelection] = useState<Selection>(() =>
-    prefs.mode === 'createhub' ? { type: 'stages' } : { type: 'home' },
-  )
+  const [selection, setSelection] = useState<Selection>(() => {
+    const params = new URLSearchParams(window.location.search)
+    const view = params.get('view')
+    if (view === 'automations') return { type: 'automations' }
+    if (view === 'demand-radar') return { type: 'demand-radar' }
+    if (prefs.mode === 'publishhub') return { type: 'publishhub', page: publishPage(params.get('section')) }
+    return prefs.mode === 'createhub' ? { type: 'stages' } : { type: 'all' }
+  })
   const [entries, setEntries] = useState<Entry[]>([])
   const [activeId, setActiveId] = useState<number | null>(null)
   // An entry opened from a daily report may not be in the loaded page at all.
@@ -52,6 +66,16 @@ export default function App() {
   const [pinned, setPinned] = useState<Entry | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [search, setSearch] = useState('')
+  const [debouncedSearch, setDebouncedSearch] = useState('')
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedSearch(search), 250)
+    return () => window.clearTimeout(timer)
+  }, [search])
+  const [stats, setStats] = useState<{ total: number; unread: number } | null>(null)
+  const [markingRead, setMarkingRead] = useState(false)
+  const markingRef = useRef(false)
+  const [sidebarOpen, setSidebarOpen] = useState(false)
+  const panels = usePanels()
   const [loading, setLoading] = useState(false)
   const [loadingMore, setLoadingMore] = useState(false)
   const [hasMore, setHasMore] = useState(true)
@@ -74,10 +98,24 @@ export default function App() {
   const isHome = selection.type === 'home'
   const isReports = selection.type === 'report'
   const isPain = selection.type === 'pain'
+  const isDemandRadar = selection.type === 'demand-radar'
+  const isAutomations = selection.type === 'automations'
   // 设置中心和系统总览也归在 CreateHub 这一侧：它们都没有条目列表，
   // 沿用 isCreate，加载条目、j/k 快捷键这些逻辑就会一起跳过。
   const isCreateSettings = selection.type === 'create-settings'
   const isSystem = selection.type === 'system'
+  // PublishHub 是独立服务，内嵌在主内容区。归到 isCreate 这一侧：它没有条目列表，
+  // 走同一条「不加载条目、不绑 j/k」的路径。
+  const isPublishHub = selection.type === 'publishhub'
+  useEffect(() => {
+    const url = new URL(window.location.href)
+    url.searchParams.set('workspace', prefs.mode)
+    if (isDemandRadar || isAutomations) url.searchParams.set('view', selection.type)
+    else url.searchParams.delete('view')
+    if (selection.type === 'publishhub') url.searchParams.set('section', selection.page || 'overview')
+    else url.searchParams.delete('section')
+    window.history.replaceState(null, '', url)
+  }, [prefs.mode, selection, isDemandRadar, isAutomations])
   // 老的「视频管线」页（工作台 pipelines）并进了产线流程图：书签点进来也落到流程图上。
   const isPipeline = selection.type === 'pipeline' || (selection.type === 'workbench' && selection.page === 'pipelines')
   const isWorkbench = selection.type === 'workbench'
@@ -89,7 +127,10 @@ export default function App() {
     isCreateSettings ||
     isPipeline ||
     isWorkbench ||
-    isSystem
+    isPublishHub ||
+    isSystem ||
+    isDemandRadar ||
+    isAutomations
 
   const active = useMemo(() => {
     const found = entries.find((e) => e.id === activeId)
@@ -108,7 +149,7 @@ export default function App() {
   }, [])
 
   const query = useMemo<EntryQuery>(() => {
-    const q: EntryQuery = { unreadOnly, search: search.trim() || undefined, limit: PAGE }
+    const q: EntryQuery = { unreadOnly, search: debouncedSearch.trim() || undefined, limit: PAGE }
     if (selection.type === 'feed') q.feedId = selection.feedId
     if (selection.type === 'folder') q.folder = selection.folder
     if (selection.type === 'kind') q.kind = selection.kind
@@ -121,51 +162,81 @@ export default function App() {
       q.unreadOnly = false
     }
     return q
-  }, [selection, unreadOnly, search, config])
+  }, [selection, unreadOnly, debouncedSearch, config])
+
+  const queryRef = useRef(query)
+  queryRef.current = query
+  const loadedQuery = useRef<EntryQuery | null>(null)
+  const listGeneration = useRef(0)
+  const moreRequest = useRef<object | null>(null)
+  const statsGeneration = useRef(0)
+  const refreshStats = useCallback(async () => {
+    const generation = ++statsGeneration.current
+    try {
+      const next = await api.entryStats(query)
+      if (queryRef.current === query && generation === statsGeneration.current) setStats(next)
+    } catch { /* The list keeps working when a count request fails. */ }
+  }, [query])
 
   const loadEntries = useCallback(async () => {
     if (isReports || isCreate || isHome) return
+    const generation = ++listGeneration.current
+    moreRequest.current = null
+    setLoadingMore(false)
+    if (loadedQuery.current !== query) {
+      loadedQuery.current = query
+      setEntries([])
+      setStats(null)
+    }
     setLoading(true)
     setError(null)
+    void refreshStats()
     try {
       const rows = await api.entries(query)
+      if (queryRef.current !== query || generation !== listGeneration.current) return
       setEntries(rows)
-      // A short page means we reached the end; no need for a separate count call.
       setHasMore(rows.length === PAGE)
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
+      if (queryRef.current === query && generation === listGeneration.current)
+        setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setLoading(false)
+      if (queryRef.current === query && generation === listGeneration.current) setLoading(false)
     }
-  }, [query, isReports, isCreate, isHome])
+  }, [query, isReports, isCreate, isHome, refreshStats])
 
   const entriesRef = useRef(entries)
   entriesRef.current = entries
 
   const loadMore = useCallback(async () => {
     const current = entriesRef.current
-    if (loadingMore || !hasMore || current.length === 0 || isReports || isCreate || isHome) return
+    if (loading || markingRef.current || moreRequest.current || !hasMore || current.length === 0 || isReports || isCreate || isHome) return
+    const token = {}
+    const generation = listGeneration.current
+    moreRequest.current = token
     setLoadingMore(true)
+    setError(null)
     try {
       const last = current[current.length - 1]
       const rows = await api.entries({
-        ...query,
-        before: last.published_at,
-        // The radar is ordered by score, so its cursor has to be a score.
+        ...query, before: last.published_at, beforeId: last.id,
         beforeScore: isPain ? (last.pain_score ?? 0) : undefined,
       })
+      if (queryRef.current !== query || generation !== listGeneration.current) return
       setEntries((prev) => {
-        // Entries sharing a timestamp with the cursor can come back again.
         const seen = new Set(prev.map((e) => e.id))
         return [...prev, ...rows.filter((r) => !seen.has(r.id))]
       })
       setHasMore(rows.length === PAGE)
-    } catch {
-      setHasMore(false)
+    } catch (err) {
+      if (queryRef.current === query && generation === listGeneration.current)
+        setError(`加载失败，可点击重试：${err instanceof Error ? err.message : String(err)}`)
     } finally {
-      setLoadingMore(false)
+      if (moreRequest.current === token) {
+        moreRequest.current = null
+        setLoadingMore(false)
+      }
     }
-  }, [query, hasMore, loadingMore, isReports, isPain, isCreate, isHome])
+  }, [query, hasMore, loading, isReports, isPain, isCreate, isHome])
 
   useEffect(() => {
     void loadFeeds()
@@ -283,10 +354,18 @@ export default function App() {
     const next = prefs.mode === 'infohub' ? 'createhub' : 'infohub'
     updatePref('mode', next)
     // Land on something meaningful instead of whatever the other mode had open.
-    setSelection(next === 'createhub' ? { type: 'stages' } : { type: 'home' })
+    setSelection(next === 'createhub' ? { type: 'stages' } : { type: 'all' })
     setActiveId(null)
     setPinned(null)
   }, [prefs.mode, updatePref])
+
+  const switchWorkspace = useCallback((mode: Mode) => {
+    updatePref('mode', mode)
+    setSelection(mode === 'publishhub' ? {type:'publishhub', page:'overview'} : mode === 'createhub' ? {type:'stages'} : {type:'all'})
+    setSidebarOpen(false)
+    setActiveId(null)
+    setPinned(null)
+  }, [updatePref])
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -315,8 +394,9 @@ export default function App() {
     [feeds],
   )
   useEffect(() => {
-    document.title = totalUnread > 0 ? `(${totalUnread}) InfoHub` : 'InfoHub'
-  }, [totalUnread])
+    const label = {infohub:'InfoHub',createhub:'CreateHub',publishhub:'PublishHub'}[prefs.mode]
+    document.title = prefs.mode === 'infohub' && totalUnread > 0 ? `(${totalUnread}) ${label}` : label
+  }, [totalUnread, prefs.mode])
 
   // Patch one entry in place instead of refetching the list -- refetching while
   // "unread only" is on would yank the row out from under the reader.
@@ -334,11 +414,12 @@ export default function App() {
       try {
         await api.update(entry.id, { is_read: true })
         void loadFeeds()
+        void refreshStats()
       } catch {
         patch(entry.id, { is_read: false })
       }
     },
-    [patch, loadFeeds, markReadOnOpen],
+    [patch, loadFeeds, markReadOnOpen, refreshStats],
   )
 
   const toggleRead = useCallback(
@@ -348,11 +429,12 @@ export default function App() {
       try {
         await api.update(entry.id, { is_read: next })
         void loadFeeds()
+        void refreshStats()
       } catch {
         patch(entry.id, { is_read: !next })
       }
     },
-    [patch, loadFeeds],
+    [patch, loadFeeds, refreshStats],
   )
 
   const toggleStar = useCallback(
@@ -363,6 +445,7 @@ export default function App() {
         const updated = await api.update(entry.id, { is_starred: next })
         // The server enqueues CreateHub material on this edge; surface it so
         // the star visibly did something beyond turning gold.
+        void refreshStats()
         if (updated.create_task) {
           showToast('已收藏，并加入 CreateHub 视频生成队列 🎬')
         }
@@ -370,7 +453,7 @@ export default function App() {
         patch(entry.id, { is_starred: !next })
       }
     },
-    [patch, showToast],
+    [patch, showToast, refreshStats],
   )
 
   /** 看到一条想做成视频的内容：直接排进 CreateHub 队列（手动排，不看自动出片的开关）。 */
@@ -421,21 +504,34 @@ export default function App() {
     [entries],
   )
 
-  /**
-   * 列表头上的 ✓。原来在「全部」「收藏」「搜索结果」这些视图里会把**整个库**都标成已读；
-   * 现在有勾选就只标勾选的，没勾选就只标当前列表里显示出来的未读。
-   * 要把一个源、一个分组整个标掉，右键它选「全部标为已读」。
-   */
   const markRead = useCallback(async () => {
-    const ids = picked.size ? [...picked] : entries.filter((e) => !e.is_read).map((e) => e.id)
-    if (!ids.length) return
-    await api.markRead(ids)
-    const done = new Set(ids)
-    setEntries((list) => list.map((e) => (done.has(e.id) ? { ...e, is_read: true } : e)))
-    setPicked(new Set())
-    showToast(`已把 ${ids.length} 条标为已读`)
-    await loadFeeds()
-  }, [picked, entries, loadFeeds, showToast])
+    if (markingRef.current || loading || search.trim() !== debouncedSearch.trim() || loadedQuery.current !== query) return
+    markingRef.current = true
+    setMarkingRead(true)
+    const ids = picked.size ? [...picked] : null
+    try {
+      const { updated } = ids ? await api.markRead(ids) : await api.markQueryRead(query)
+      if (queryRef.current === query) {
+        const done = ids ? new Set(ids) : null
+        setEntries((list) => list.map((e) => (!done || done.has(e.id) ? { ...e, is_read: true } : e)))
+        setPinned((entry) => entry && entries.some((e) => e.id === entry.id) && (!done || done.has(entry.id))
+          ? { ...entry, is_read: true } : entry)
+        setPicked(new Set())
+        if (query.unreadOnly) {
+          const opened = entries.find((e) => e.id === activeId)
+          if (opened) setPinned({ ...opened, is_read: !done || done.has(opened.id) || opened.is_read })
+          await loadEntries()
+        } else void refreshStats()
+      }
+      showToast(`已将 ${updated} 篇文章标为已读${ids ? '（勾选项）' : '（当前筛选的全部文章）'}`)
+      await loadFeeds()
+    } catch (err) {
+      showToast(`标记失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      markingRef.current = false
+      setMarkingRead(false)
+    }
+  }, [picked, query, entries, activeId, loadEntries, refreshStats, loadFeeds, showToast, loading, search, debouncedSearch])
 
   const toggleCollapse = useCallback(
     (folder: string) => {
@@ -458,6 +554,7 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
+      if (document.querySelector('dialog[open]')) return
       const el = ev.target as HTMLElement | null
       if (el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) {
         if (ev.key === 'Escape') el.blur()
@@ -539,10 +636,14 @@ export default function App() {
       : s.type === 'create-settings' && s.module === 'publish' && s.tab === 'log'
         ? { type: 'workbench', page: 'publish-log' }
         : s
+    if (next.type === 'publishhub') updatePref('mode', 'publishhub')
+    else if (['home','all','feed','folder','kind','starred','report','pain','demand-radar','automations'].includes(next.type)) updatePref('mode', 'infohub')
+    else if (prefs.mode === 'publishhub') updatePref('mode', 'createhub')
     setSelection(next)
+    setSidebarOpen(false)
     setActiveId(null)
     setPinned(null)
-  }, [])
+  }, [prefs.mode, updatePref])
 
   const openSettings = useCallback((module?: string, tab?: string) => select({ type: 'create-settings', module, tab }), [select])
 
@@ -564,6 +665,22 @@ export default function App() {
 
   const entryCtx = useContextMenu()
   const feedById = useMemo(() => new Map(feeds.map((f) => [f.id, f])), [feeds])
+  // 审美专栏：选中的源全是 design 类（分组、单个源或「来源类型 → 审美」）就换成图片墙。
+  const isDesign = useMemo(() => {
+    if (selection.type === 'kind') return selection.kind === 'design'
+    if (selection.type === 'feed') return feedById.get(selection.feedId)?.kind === 'design'
+    if (selection.type === 'folder') {
+      const inFolder = feeds.filter((f) => f.folder === selection.folder)
+      return inFolder.length > 0 && inFolder.every((f) => f.kind === 'design')
+    }
+    return false
+  }, [selection, feeds, feedById])
+  const selectDesignFeed = useCallback((feedId: number | null) => {
+    if (feedId != null) { select({ type: 'feed', feedId }); return }
+    const current = selection.type === 'feed' ? feedById.get(selection.feedId) : null
+    if (current?.folder) select({ type: 'folder', folder: current.folder })
+    else if (selection.type === 'feed') select({ type: 'kind', kind: 'design' })
+  }, [select, selection, feedById])
   const onEntryMenu = useCallback(
     (ev: React.MouseEvent, entry: Entry) =>
       entryCtx.open(
@@ -593,10 +710,16 @@ export default function App() {
   )
 
   return (
-    <div className="flex h-full text-[15px]">
+    <div className="app-shell flex h-full min-w-0 text-[14px]">
+
+      {sidebarOpen && <button aria-label="关闭导航" className="fixed inset-0 z-30 bg-black/30 lg:hidden" onClick={() => setSidebarOpen(false)} />}
+      <div className={`sidebar-shell ${sidebarOpen ? 'flex' : 'hidden'} fixed inset-y-0 left-0 z-40 lg:static lg:flex`}>
+      <ResizablePanel id="navigation" label="导航" width={panels.widths.navigation} collapsed={panels.layout.navigation.collapsed} onWidth={width => panels.update('navigation', { width })} onExpand={() => panels.update('navigation', { collapsed: false })}>
       <Sidebar
+        onCollapse={() => { if (window.matchMedia('(min-width:1024px)').matches) panels.toggle('navigation'); else setSidebarOpen(false) }}
         mode={prefs.mode}
         onToggleMode={toggleMode}
+        onWorkspace={switchWorkspace}
         feeds={feeds}
         folders={folders}
         selection={selection}
@@ -618,7 +741,15 @@ export default function App() {
         hidden={prefs.sidebarHidden}
         lastKind={(prefs.lastKind as FeedKind | null) ?? null}
       />
+      </ResizablePanel>
+      </div>
+      <WorkspaceLauncher mode={prefs.mode} theme={prefs.theme} onMode={switchWorkspace} onSelect={select}
+        onTheme={() => updatePref('theme', prefs.theme === 'dark' ? 'light' : 'dark')}
+        onSidebar={() => { if (window.matchMedia('(min-width:1024px)').matches) panels.toggle('navigation'); else setSidebarOpen(v => !v) }}
+        lastKind={(prefs.lastKind as FeedKind | null) ?? null} hidden={prefs.sidebarHidden} painEnabled={config?.pain_enabled ?? false} />
+      <main className="workspace-main flex min-w-0 flex-1 flex-col overflow-hidden">
 
+        <div className="workspace-content flex min-h-0 min-w-0 flex-1 overflow-hidden">
       {isHome ? (
         <Home
           hidden={prefs.homeHidden}
@@ -627,12 +758,20 @@ export default function App() {
           onOpenSettings={openSettings}
           onOpenCreate={openCreate}
         />
+      ) : isAutomations ? (
+        <Automations onTokens={() => openSettings('integrations', 'tokens')} />
+      ) : isDemandRadar ? (
+        <DemandRadar />
       ) : isStages ? (
         <StageOverview onSelect={select} />
       ) : isSystem ? (
         <SystemOverview onOpenSettings={openSettings} />
       ) : isPipeline ? (
         <PipelineMap onOpenSettings={openSettings} />
+      ) : isPublishHub ? (
+        <PublishHub page={selection.type === 'publishhub' ? selection.page || 'overview' : 'overview'}
+          onPage={page => select({type:'publishhub', page})} onCreate={openCreate}
+          onReadReport={(feedId, entryId) => { select({type:'feed', feedId}); void loadFeeds(); if (entryId) void openEntryById(entryId, 'feed') }} />
       ) : selection.type === 'workbench' ? (
         <Workbench key={selection.page + String(selection.taskId ?? '')} taskId={selection.taskId} onOpenSettings={openSettings} page={selection.page} onQueued={() => void loadCreateTasks()} onPage={(page) => select({ type: 'workbench', page })} />
       ) : isCreateSettings ? (
@@ -661,7 +800,7 @@ export default function App() {
           onOpenEntry={openEntryById}
         />
       ) : isReports ? (
-        <>
+        <div className="reports-workspace flex min-h-0 min-w-0 flex-1">
           <ReportList
             reports={reports}
             activeDate={activeDate}
@@ -679,7 +818,7 @@ export default function App() {
             onRegenerate={generateReport}
             onOpenEntry={openEntryById}
           />
-        </>
+        </div>
       ) : (
         <div className="flex min-w-0 flex-1 flex-col">
           {selection.type === 'kind' && (
@@ -687,7 +826,7 @@ export default function App() {
             // 类型多（十几种），换行排开，不出横向滚动条。
             <nav className="flex shrink-0 flex-wrap items-center gap-1.5 border-b border-line bg-surface px-3 py-2">
               <span className="mr-1 shrink-0 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
-                🧩 来源类型
+                <Icon name="panels" size={13} className="mr-1 inline" /> 来源类型
               </span>
               {kindTabs.map(({ kind, unread }) => (
                 <button
@@ -710,16 +849,43 @@ export default function App() {
               ))}
             </nav>
           )}
-          <div className="flex min-h-0 flex-1">
+          {isDesign ? (
+            <DesignGallery
+              entries={entries}
+              feeds={feeds}
+              activeFeedId={selection.type === 'feed' ? selection.feedId : null}
+              active={active}
+              loading={loading}
+              loadingMore={loadingMore}
+              hasMore={hasMore}
+              error={error}
+              unreadOnly={Boolean(query.unreadOnly)}
+              stats={stats}
+              onToggleUnreadOnly={() => setUnreadOnly((v) => !v)}
+              onRefresh={() => void loadEntries()}
+              onLoadMore={loadMore}
+              onSelectFeed={selectDesignFeed}
+              onOpen={open}
+              onClose={() => setActiveId(null)}
+              onToggleStar={toggleStar}
+              onEntryMenu={onEntryMenu}
+            />
+          ) : (
+          <div className={`reader-layout flex min-h-0 min-w-0 flex-1 ${active ? 'has-active-entry' : ''}`}>
+          <ResizablePanel id="articles" label="文章" width={panels.widths.articles} collapsed={panels.layout.articles.collapsed} onWidth={width => panels.update('articles', { width })} onExpand={() => panels.update('articles', { collapsed: false })}>
           <EntryList
+            onCollapse={() => panels.toggle('articles')}
             entries={entries}
             feeds={feeds}
             activeId={activeId}
-            loading={loading}
+            loading={loading || search.trim() !== debouncedSearch.trim()}
             loadingMore={loadingMore}
             hasMore={hasMore}
             error={error}
-            unreadOnly={unreadOnly}
+            stats={stats}
+            query={query}
+            markingRead={markingRead}
+            unreadOnly={Boolean(query.unreadOnly)}
             search={search}
             onSearch={setSearch}
             onToggleUnreadOnly={() => setUnreadOnly((v) => !v)}
@@ -734,8 +900,10 @@ export default function App() {
             onLoadMore={loadMore}
             onEntryMenu={onEntryMenu}
           />
-
+          </ResizablePanel>
           <Reader
+            key={active?.id ?? 'empty'}
+            onBack={() => setActiveId(null)}
             entry={active}
             config={config}
             prefs={prefs}
@@ -746,14 +914,18 @@ export default function App() {
             onShowHelp={() => setShowHelp(true)}
           />
           </div>
+          )}
         </div>
       )}
+
+        </div>
+      </main>
 
       {showHelp && <ShortcutHelp onClose={() => setShowHelp(false)} />}
       {entryCtx.menu}
       <FeedEditHost />
       {toast && (
-        <div className="fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-full bg-accent px-4 py-2 text-sm text-white shadow-lg">
+        <div role="status" className="app-toast fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-accent px-4 py-3 text-sm text-white shadow-lg">
           {toast}
         </div>
       )}

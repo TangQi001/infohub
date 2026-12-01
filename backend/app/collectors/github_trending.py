@@ -3,10 +3,17 @@
 GitHub publishes no API for the trending page, so this parses the HTML. The
 feed's external_id encodes the query: "" for all languages, "python" for a
 language, optionally suffixed with a window -- "python:weekly".
+
+"search:<GitHub search query>" switches to the public search API instead, e.g.
+"search:topic:agent-skills". It finds repos created in the last 90 days, ordered
+by stars, and records each repo's licence -- workbuddy-creator only adapts
+permissively licensed projects, and the trending page does not show licences.
+Unauthenticated search allows 10 requests a minute, plenty for a few feeds.
 """
 from __future__ import annotations
 
 import re
+from html import escape
 from datetime import date, datetime, time, timedelta, timezone
 
 from bs4 import BeautifulSoup
@@ -26,6 +33,8 @@ class GithubTrendingCollector(Collector):
     kind = "github_trending"
 
     def fetch(self, feed: Feed) -> list[EntryDraft]:
+        if (feed.external_id or "").startswith("search:"):
+            return self._search(feed)
         language, since = _parse_spec(feed.external_id)
         url = f"https://github.com/trending/{language}" if language else "https://github.com/trending"
 
@@ -89,4 +98,60 @@ class GithubTrendingCollector(Collector):
             )
         if not drafts:
             raise RuntimeError("trending page returned no repositories (layout changed?)")
+        return drafts
+
+    SEARCH_WINDOW_DAYS = 90
+
+    def _search(self, feed: Feed) -> list[EntryDraft]:
+        query = feed.external_id[len("search:"):].strip()
+        if not query:
+            raise RuntimeError("empty GitHub search query")
+        since = (date.today() - timedelta(days=self.SEARCH_WINDOW_DAYS)).isoformat()
+        with http_client() as client:
+            resp = client.get(
+                "https://api.github.com/search/repositories",
+                params={"q": f"{query} created:>={since}", "sort": "stars", "order": "desc", "per_page": 30},
+                headers={"Accept": "application/vnd.github+json"},
+            )
+            resp.raise_for_status()
+            items = resp.json().get("items") or []
+
+        if not feed.site_url:
+            feed.site_url = f"https://github.com/search?q={query}&type=repositories&s=stars"
+
+        bucket = date.today().isoformat()
+        midnight = datetime.combine(date.today(), time.min, tzinfo=timezone.utc)
+        drafts: list[EntryDraft] = []
+        for rank, repo in enumerate(items, start=1):
+            full_name = repo.get("full_name")
+            if not full_name or repo.get("fork") or repo.get("archived"):
+                continue
+            description = (repo.get("description") or "").strip()
+            licence = ((repo.get("license") or {}).get("spdx_id") or "NOASSERTION").strip()
+            created = (repo.get("created_at") or "")[:10]
+            topics = ", ".join((repo.get("topics") or [])[:8])
+            meta = " · ".join(x for x in (
+                repo.get("language") or "",
+                f"★ {repo.get('stargazers_count', 0):,}",
+                f"License: {licence}",
+                f"created {created}" if created else "",
+            ) if x)
+            text = "\n\n".join(x for x in (description, meta, f"Topics: {topics}" if topics else "") if x)
+            html = (
+                f"<p>{escape(description)}</p>"
+                f"<p><small>{escape(meta)}</small></p>"
+                + (f"<p><small>Topics: {escape(topics)}</small></p>" if topics else "")
+                + f'<p><a href="https://github.com/{full_name}">github.com/{full_name}</a></p>'
+            )
+            drafts.append(EntryDraft(
+                external_id=f"{full_name}@{bucket}",
+                title=f"#{rank} {full_name}",
+                url=f"https://github.com/{full_name}",
+                author=full_name.split("/")[0],
+                content_html=html,
+                content_text=text,
+                published_at=midnight - timedelta(seconds=rank),
+            ))
+        if not drafts:
+            raise RuntimeError(f"GitHub search returned no repositories for {query!r}")
         return drafts

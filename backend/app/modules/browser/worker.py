@@ -189,6 +189,12 @@ async def collect_tick() -> None:
         await collect_pass()
     except Exception:  # noqa: BLE001 - 一轮搜坏了等下一轮
         log.exception("search pass crashed")
+    from .design import design_pass
+
+    try:
+        await design_pass()
+    except Exception:  # noqa: BLE001 - 审美专栏抓坏了等下一轮
+        log.exception("design pass crashed")
 
 
 async def publish_tick() -> None:
@@ -240,6 +246,8 @@ async def main() -> None:
             log.warning("startup hit a database lock (%s), retrying", str(exc).splitlines()[0][:120])
             await asyncio.sleep(5)
     log.info("browser worker started (DISPLAY=%s, publish every %ss)", os.environ.get("DISPLAY"), PUBLISH_EVERY)
+    from ...services.webpages.worker import run_worker as run_page_worker
+    _spawn(run_page_worker())
     last_publish = 0.0
     loop = asyncio.get_running_loop()
     last_collect = loop.time() - COLLECT_EVERY + 90  # 启动 90 秒后第一轮，别和导入、发布挤在一起

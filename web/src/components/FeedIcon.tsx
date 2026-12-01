@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react'
 import type { FeedKind } from '../lib/api'
+import Icon, { type IconName } from './Icon'
 
 /** Per-kind fallback, used when a feed has no site of its own to ask. */
 export const KIND_EMOJI: Record<FeedKind, string> = {
+  website: '🌐',
   rss: '📡',
   telegram: '✈️',
   github_trending: '🐙',
@@ -18,6 +20,7 @@ export const KIND_EMOJI: Record<FeedKind, string> = {
   social_search: '🔎',
   v2ex: '💬',
   epwk: '💼',
+  design: '🎨',
 }
 
 function faviconFor(siteUrl: string | null | undefined): string | null {
@@ -44,7 +47,7 @@ interface Props {
 export default function FeedIcon({ kind, siteUrl, icon, size = 16, className = '' }: Props) {
   const custom = icon?.trim() || null
   const customUrl = custom && /^https?:\/\//i.test(custom) ? custom : null
-  const src = customUrl ?? (custom ? null : kind === 'rss' ? faviconFor(siteUrl) : null)
+  const src = customUrl ?? (custom ? null : kind === 'rss' || kind === 'website' ? faviconFor(siteUrl) : null)
   const [broken, setBroken] = useState(false)
   // 换了图标地址要重新试一次，不能沿用上一张图坏掉的状态。
   useEffect(() => setBroken(false), [src])
@@ -68,7 +71,7 @@ export default function FeedIcon({ kind, siteUrl, icon, size = 16, className = '
         style={{ width: size, height: size, fontSize: size * 0.85, lineHeight: 1 }}
         aria-hidden
       >
-        {KIND_EMOJI[kind]}
+        <Icon name={kind === 'github_trending' ? 'github' : kind === 'telegram' ? 'send' : kind === 'rss' ? 'rss' : kind.endsWith('search') ? 'search' : kind === 'push' ? 'inbox' : 'globe' satisfies IconName} size={size} />
       </span>
     )
   }

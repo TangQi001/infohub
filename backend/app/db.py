@@ -41,11 +41,37 @@ def init_db() -> None:
 # additive and idempotent; anything that needs a real migration (renames, type
 # changes, backfills) is the point at which to bring in Alembic.
 _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
+    ("entries", "ai_page_prompt", "TEXT"),
+    ("feeds", "ai_page_enabled", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("feeds", "ai_page_prompt", "TEXT"),
+    ("entries", "ai_page_json", "TEXT"),
+    ("entries", "ai_page_status", "VARCHAR(20)"),
+    ("entries", "ai_page_error", "TEXT"),
+    ("entries", "ai_page_source_hash", "VARCHAR(64)"),
+    ("entries", "ai_page_model", "VARCHAR(300)"),
+    ("entries", "ai_page_generated_at", "TIMESTAMP WITH TIME ZONE"),
+    ("entries", "ai_page_attempted_at", "TIMESTAMP WITH TIME ZONE"),
+    ("entries", "ai_page_retry_at", "TIMESTAMP WITH TIME ZONE"),
+    ("entries", "ai_page_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("entries", "ai_page_priority", "INTEGER NOT NULL DEFAULT 0"),
+    ("entries", "page_content_html", "TEXT"),
+    ("entries", "page_content_text", "TEXT"),
+    ("entries", "page_status", "VARCHAR(20)"),
+    ("entries", "page_error", "TEXT"),
+    ("entries", "page_final_url", "VARCHAR(2000)"),
+    ("entries", "page_method", "VARCHAR(80)"),
+    ("entries", "page_fetched_at", "TIMESTAMP WITH TIME ZONE"),
+    ("entries", "page_attempted_at", "TIMESTAMP WITH TIME ZONE"),
+    ("entries", "page_retry_at", "TIMESTAMP WITH TIME ZONE"),
+    ("entries", "page_attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("entries", "page_priority", "INTEGER NOT NULL DEFAULT 0"),
     ("ai_providers", "pricing", "TEXT NOT NULL DEFAULT '{}'"),
     ("ai_usage", "cost_usd", "DOUBLE PRECISION"),
     ("video_pipelines", "owner_id", "INTEGER"),
     ("create_tasks", "lease_at", "TIMESTAMP WITH TIME ZONE"),
     ("entries", "title_translated", "VARCHAR(900)"),
+    ("entries", "translation_source_chars", "INTEGER"),
+    ("entries", "translation_target_lang", "VARCHAR(40)"),
     ("entries", "translated_at", "TIMESTAMP WITH TIME ZONE"),
     ("feeds", "cursor", "VARCHAR(200)"),
     ("entries", "pain_score", "INTEGER"),
@@ -85,6 +111,13 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
 def _add_missing_columns(conn) -> None:
     for table, column, ddl in _ADDED_COLUMNS:
         conn.execute(text(f'ALTER TABLE {table} ADD COLUMN IF NOT EXISTS "{column}" {ddl}'))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_entries_page_queue ON entries (page_status, page_priority, page_retry_at) WHERE page_status IS NOT NULL"))
+    # 2026-11-24：ai_pages 的队列每分钟查一次 ai_page_status，没有索引时每次全表扫 entries（160MB，~32ms，
+    # 一周一万多次，还把缓存挤掉）；后台翻译按 published_at 倒序找 translated_at 为空的行，积压清空后
+    # 同样会退化成整表扫。两条都是只覆盖少数行的部分索引，几乎不占空间。
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_entries_ai_page_queue ON entries (ai_page_status, ai_page_retry_at) "
+                      "WHERE ai_page_status IN ('pending', 'failed', 'running')"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_entries_untranslated ON entries (published_at) WHERE translated_at IS NULL"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_video_pipelines_owner_id ON video_pipelines (owner_id)"))
     # create_all() does not add indexes to a table that already exists either.
     conn.execute(

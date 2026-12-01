@@ -11,10 +11,10 @@ from urllib.parse import quote
 from xml.sax.saxutils import escape
 
 import httpx
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, update, and_, or_
 from sqlalchemy.orm import Session
 
 from ..collectors.base import EntryDraft, http_client, upsert_entries
@@ -33,10 +33,14 @@ from ..models import (
     User,
 )
 from ..services import auth as authsvc
-from ..services import user_preferences, createhub, desk, flows, heartbeat, llm, pipelines, presets, report_pdf, reports, runtime_settings
+from ..services import ai_pages, user_preferences, createhub, desk, flows, heartbeat, llm, pipelines, presets, report_pdf, reports, runtime_settings
 from .auth import principal_of
 from ..services.ai import SummaryUnavailable, summarise
-from ..services.translate import TranslationUnavailable, translate
+from ..services.translate import TranslationUnavailable, article_text, single_ai_call, translate, translate_article
+from ..services.auto_translate import _TITLE_IS_IDENTIFIER_KINDS as _IDENTIFIER_KINDS, identifier_gloss, should_translate_title
+from ..services.webpages import PageFetchError, effective_content
+from ..services.webpages.queue import enqueue as enqueue_page
+from ..services.webpages.network import validate_url
 
 router = APIRouter()
 
@@ -90,6 +94,8 @@ class FeedOut(BaseModel):
     is_active: bool
     sort_order: int
     pain_scan: bool
+    ai_page_enabled: bool = False
+    ai_page_prompt: str | None = None
     is_favorite: bool = False
     # 自己设的图标：一个 emoji，或者一张图片的地址。空就用网站的 favicon / 来源类型的默认图标。
     icon: str | None = None
@@ -103,6 +109,7 @@ def _feed_out(feed: Feed, unread: int = 0) -> FeedOut:
         id=feed.id, kind=feed.kind, external_id=feed.external_id, title=feed.title,
         site_url=feed.site_url, folder=feed.folder, is_active=feed.is_active,
         sort_order=feed.sort_order, pain_scan=feed.pain_scan,
+        ai_page_enabled=bool(feed.ai_page_enabled), ai_page_prompt=feed.ai_page_prompt,
         is_favorite=bool(feed.is_favorite), icon=feed.icon_url or None, unread=unread,
         last_fetched_at=feed.last_fetched_at, last_error=feed.last_error,
     )
@@ -118,7 +125,26 @@ class EntryOut(BaseModel):
     url: str | None
     author: str | None
     content_html: str | None
+    content_text: str | None
+    page_status: str | None = None
+    page_error: str | None = None
+    page_fetched_at: datetime | None = None
+    page_final_url: str | None = None
+    page_method: str | None = None
+    translation_is_partial: bool = False
+    translation_target_lang: str | None = None
     summary: str | None
+    ai_page: ai_pages.ReadingPage | None = None
+    ai_page_enabled: bool = False
+    ai_page_status: str | None = None
+    ai_page_error: str | None = None
+    ai_page_model: str | None = None
+    ai_page_generated_at: datetime | None = None
+    ai_page_prompt: str | None = None
+    ai_page_feed_prompt: str | None = None
+    source_text_chars: int = 0
+    source_image_count: int = 0
+    source_excerpt: str | None = None
     translation: str | None
     published_at: datetime
     is_read: bool
@@ -131,19 +157,66 @@ class EntryOut(BaseModel):
 
 
 def _entry_out(entry: Entry, feed: Feed) -> EntryOut:
+    html, text = effective_content(entry)
+    body = article_text(text, html)
+    try:
+        ai_page = ai_pages.ReadingPage.model_validate_json(entry.ai_page_json) if entry.ai_page_json else None
+    except ValueError:
+        ai_page = None
+    if ai_page is not None:
+        from ..services.ai_page_html import fallback, sanitize
+        source = ai_pages.source_for(entry, feed, {})
+        ai_page.html = sanitize(ai_page.html, source) if ai_page.html else fallback(ai_page, source)
     return EntryOut(
         id=entry.id, feed_id=entry.feed_id, feed_title=feed.title, feed_kind=feed.kind,
         title=entry.title, title_translated=entry.title_translated,
-        url=entry.url, author=entry.author, content_html=entry.content_html,
+        url=entry.url, author=entry.author, content_html=html,
+        content_text=body or None,
+        page_status=entry.page_status, page_error=entry.page_error,
+        page_fetched_at=entry.page_fetched_at, page_final_url=entry.page_final_url,
+        page_method=entry.page_method,
+        translation_is_partial=bool(entry.translation) and (
+            (entry.translation_source_chars if entry.translation_source_chars is not None else 4000)
+            < len(body or (entry.title or "").strip())
+        ),
+        translation_target_lang=entry.translation_target_lang,
         summary=entry.summary, translation=entry.translation,
+        ai_page=ai_page, ai_page_enabled=bool(feed.ai_page_enabled),
+        ai_page_status=entry.ai_page_status, ai_page_error=entry.ai_page_error,
+        ai_page_model=entry.ai_page_model, ai_page_generated_at=entry.ai_page_generated_at,
+        ai_page_prompt=entry.ai_page_prompt, ai_page_feed_prompt=feed.ai_page_prompt,
+        source_text_chars=len(body),
+        source_image_count=len(re.findall(r'<img\b', html or '', flags=re.I)),
+        source_excerpt=article_text(entry.content_text, entry.content_html) if feed.kind == FeedKind.github_trending else None,
         published_at=entry.published_at, is_read=entry.is_read, is_starred=entry.is_starred,
         pain_score=entry.pain_score, pain=_loads(entry.pain_json),
     )
 
 
+# The old preset is retired. Keep its rows for recovery while excluding the
+# preset's posts from normal reader views and stopping automated collection.
+LEGACY_RADAR_FOLDER = "需求雷达"
+READER_FEEDS = Feed.folder.is_distinct_from(LEGACY_RADAR_FOLDER)
+
+
+def retire_legacy_radar(db: Session) -> None:
+    db.execute(
+        update(Feed)
+        .where(Feed.folder == LEGACY_RADAR_FOLDER, or_(Feed.is_active.is_(True), Feed.pain_scan.is_(True)))
+        .values(is_active=False, pain_scan=False)
+    )
+
+
 # ----------------------------------------------------------------------- feeds
 @router.get("/feeds", response_model=list[FeedOut])
-def list_feeds(db: Session = Depends(get_db)) -> list[FeedOut]:
+def list_feeds(db: Session = Depends(get_db), folder: str | None = None) -> list[FeedOut]:
+    return _feeds_in(db, folder)
+
+
+def _feeds_in(db: Session, folder: str | None) -> list[FeedOut]:
+    conditions = [READER_FEEDS]
+    if folder is not None:
+        conditions.append(Feed.folder == folder)
     unread_counts = dict(
         db.execute(
             select(Entry.feed_id, func.count(Entry.id))
@@ -153,8 +226,17 @@ def list_feeds(db: Session = Depends(get_db)) -> list[FeedOut]:
     )
     # sort_order first so the sidebar reflects what the user dragged; title
     # breaks ties, which is what every feed added before ordering existed has.
-    feeds = db.execute(select(Feed).order_by(Feed.folder, Feed.sort_order, Feed.title)).scalars()
+    feeds = db.execute(select(Feed).where(*conditions).order_by(Feed.folder, Feed.sort_order, Feed.title)).scalars()
     return [_feed_out(f, unread_counts.get(f.id, 0)) for f in feeds]
+
+
+@router.get("/feeds/{feed_id}", response_model=FeedOut)
+def get_feed(feed_id: int, db: Session = Depends(get_db)) -> FeedOut:
+    feed = db.scalar(select(Feed).where(Feed.id == feed_id, READER_FEEDS))
+    if feed is None:
+        raise HTTPException(404, "没有这个订阅")
+    unread = db.scalar(select(func.count(Entry.id)).where(Entry.feed_id == feed_id, Entry.is_read.is_(False)))
+    return _feed_out(feed, unread or 0)
 
 
 # Community sources exist to be mined, so they arrive with scanning already on;
@@ -172,8 +254,46 @@ def _pain_by_default(kind: FeedKind, external_id: str) -> bool:
     return kind in _PAIN_BY_DEFAULT
 
 
+class DiscoverFeedIn(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/feeds/discover")
+def discover_feed(payload: DiscoverFeedIn) -> dict:
+    from ..services.webpages.discovery import discover
+    try:
+        return discover(payload.url)
+    except PageFetchError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+def _initial_feed_fetch(feed_id: int) -> None:
+    from ..db import session_scope
+    from ..worker import _collector_for
+    from ..collectors.base import run_collector
+    try:
+        with session_scope() as db:
+            feed = db.get(Feed, feed_id)
+            if feed is not None and feed.kind in {FeedKind.rss, FeedKind.website}:
+                run_collector(db, _collector_for(feed.kind, runtime_settings.load(db)), feed)
+    except Exception:
+        logger.exception("initial collection failed feed=%s", feed_id)
+
+
 @router.post("/feeds", response_model=FeedOut, status_code=201)
-def add_feed(payload: FeedIn, db: Session = Depends(get_db)) -> FeedOut:
+def add_feed(payload: FeedIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)) -> FeedOut:
+    if payload.kind in {FeedKind.rss, FeedKind.website}:
+        try:
+            payload.external_id = validate_url(payload.external_id, resolve=False)
+        except PageFetchError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    design_spec = None
+    if payload.kind is FeedKind.design:
+        from ..collectors.design import SITES
+        payload.external_id = payload.external_id.strip().lower()
+        design_spec = SITES.get(payload.external_id)
+        if design_spec is None:
+            raise HTTPException(422, f"审美站点只支持：{', '.join(SITES)}")
     existing = db.execute(
         select(Feed).where(Feed.kind == payload.kind, Feed.external_id == payload.external_id)
     ).scalar_one_or_none()
@@ -191,10 +311,44 @@ def add_feed(payload: FeedIn, db: Session = Depends(get_db)) -> FeedOut:
         sort_order=_next_feed_order(db, payload.folder),
         pain_scan=_pain_by_default(payload.kind, payload.external_id),
     )
+    feed.ai_page_enabled = ai_pages.github_source(feed)
+    if design_spec is not None:
+        feed.site_url = design_spec["site_url"]
+        if not payload.title:
+            feed.title = design_spec["title"]
     db.add(feed)
     db.commit()
     db.refresh(feed)
+    background_tasks.add_task(_initial_feed_fetch, feed.id)
     return _feed_out(feed)
+
+
+# 审美专栏的图片转发。Awwwards 的作品图防盗链：浏览器跨站加载图片（Sec-Fetch-Site: cross-site）一律 403，
+# 所以 <img> 直连在阅读器里永远是破图。服务器端用中性 UA 去取（实测：假装 Chrome 却没有浏览器那套请求头
+# 也是 403，中性 UA 是 200）。只放行防盗链的那几个域名，别成了谁都能用的开放代理。
+_DESIGN_IMAGE_HOSTS = ("awwwards.com",)
+_DESIGN_IMAGE_MAX = 8 * 1024 * 1024
+
+
+@router.get("/design/image")
+def design_image(url: str = Query(min_length=8, max_length=2000)) -> Response:
+    from urllib.parse import urlsplit
+    from ..collectors.base import NEUTRAL_USER_AGENT
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not any(host == h or host.endswith("." + h) for h in _DESIGN_IMAGE_HOSTS):
+        raise HTTPException(400, "只转发审美专栏里防盗链站点的图片")
+    try:
+        with http_client(30, url) as client:
+            resp = client.get(url, headers={"User-Agent": NEUTRAL_USER_AGENT, "Accept": "image/*"})
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"取图失败：{type(exc).__name__}") from exc
+    media = resp.headers.get("content-type", "").split(";")[0].strip().lower()
+    if resp.status_code != 200 or not media.startswith("image/"):
+        raise HTTPException(502, f"图片站返回 HTTP {resp.status_code}")
+    if len(resp.content) > _DESIGN_IMAGE_MAX:
+        raise HTTPException(502, "图片超过 8 MB")
+    return Response(resp.content, media_type=media, headers={"Cache-Control": "private, max-age=604800, immutable"})
 
 
 class FeedPatch(BaseModel):
@@ -204,6 +358,8 @@ class FeedPatch(BaseModel):
     folder: str | None = Field(default=None, max_length=120)
     is_active: bool | None = None
     pain_scan: bool | None = None
+    ai_page_enabled: bool | None = None
+    ai_page_prompt: str | None = Field(default=None, max_length=3000)
     is_favorite: bool | None = None
 
 
@@ -230,6 +386,10 @@ def update_feed(feed_id: int, payload: FeedPatch, db: Session = Depends(get_db))
             feed.last_error = None
     if payload.pain_scan is not None:
         feed.pain_scan = payload.pain_scan
+    if payload.ai_page_enabled is not None:
+        feed.ai_page_enabled = payload.ai_page_enabled
+    if payload.ai_page_prompt is not None:
+        feed.ai_page_prompt = payload.ai_page_prompt.strip() or None
     if payload.is_favorite is not None:
         feed.is_favorite = payload.is_favorite
     if payload.folder is not None:
@@ -311,13 +471,15 @@ class PushPayload(BaseModel):
 def push_entries(
     feed_id: int,
     body: PushPayload,
+    request: Request,
     db: Session = Depends(get_db),
     x_push_token: str | None = Header(default=None),
 ) -> dict[str, int]:
-    if not settings.push_token:
-        raise HTTPException(503, "push is disabled: INFOHUB_PUSH_TOKEN is not set")
-    if not x_push_token or not secrets.compare_digest(x_push_token, settings.push_token):
-        raise HTTPException(401, "bad push token")
+    if not getattr(request.state, "integration_access_checked", False):
+        if not settings.push_token:
+            raise HTTPException(503, "push is disabled: INFOHUB_PUSH_TOKEN is not set")
+        if not x_push_token or not secrets.compare_digest(x_push_token, settings.push_token):
+            raise HTTPException(401, "bad push token")
     feed = db.get(Feed, feed_id)
     if feed is None:
         raise HTTPException(404, "feed not found")
@@ -385,61 +547,92 @@ def feed_as_rss(feed_id: int, db: Session = Depends(get_db)) -> Response:
 
 
 # --------------------------------------------------------------------- entries
+class EntryFilters(BaseModel):
+    feed_id: int | None = None
+    folder: str | None = None
+    folder_id: int | None = Field(default=None, ge=1)
+    kind: FeedKind | None = None
+    unread_only: bool = False
+    starred_only: bool = False
+    pain_only: bool = False
+    pain_min: int | None = Field(default=None, ge=0, le=100)
+    search: str | None = None
+
+
+def _entry_conditions(filters: EntryFilters) -> list:
+    """One scope for listing, counts and bulk actions, independent of pagination."""
+    conditions = [READER_FEEDS]
+    if filters.feed_id is not None:
+        conditions.append(Entry.feed_id == filters.feed_id)
+    if filters.folder_id is not None:
+        conditions.append(Feed.folder == select(Folder.name).where(Folder.id == filters.folder_id).scalar_subquery())
+    if filters.folder is not None:
+        conditions.append(Feed.folder == filters.folder)
+    if filters.kind is not None:
+        conditions.append(Feed.kind == filters.kind)
+    if filters.unread_only:
+        conditions.append(Entry.is_read.is_(False))
+    if filters.starred_only:
+        conditions.append(Entry.is_starred.is_(True))
+    if filters.pain_only or filters.pain_min is not None:
+        threshold = filters.pain_min if filters.pain_min is not None else 1
+        conditions.append(Entry.pain_score >= threshold)
+    if filters.search and filters.search.strip():
+        # Treat typed % and _ literally, rather than as SQL wildcard operators.
+        value = filters.search.strip().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        pattern = f"%{value}%"
+        conditions.append(or_(*(column.ilike(pattern, escape="\\") for column in (
+            Entry.title, Entry.title_translated, Entry.content_text, Entry.page_content_text, Entry.translation,
+        ))))
+    return conditions
+
+
 @router.get("/entries", response_model=list[EntryOut])
 def list_entries(
     db: Session = Depends(get_db),
-    feed_id: int | None = None,
-    folder: str | None = None,
-    kind: FeedKind | None = None,
-    unread_only: bool = False,
-    starred_only: bool = False,
-    pain_only: bool = False,
-    pain_min: int | None = Query(default=None, ge=0, le=100),
-    search: str | None = None,
+    filters: EntryFilters = Depends(),
     limit: int = Query(default=50, ge=1, le=200),
     before: datetime | None = None,
     before_score: int | None = Query(default=None, ge=0, le=100),
+    before_id: int | None = Query(default=None, ge=1),
 ) -> list[EntryOut]:
-    stmt = select(Entry, Feed).join(Feed, Feed.id == Entry.feed_id)
-
-    if feed_id is not None:
-        stmt = stmt.where(Entry.feed_id == feed_id)
-    if folder:
-        stmt = stmt.where(Feed.folder == folder)
-    if kind:
-        stmt = stmt.where(Feed.kind == kind)
-    if unread_only:
-        stmt = stmt.where(Entry.is_read.is_(False))
-    if starred_only:
-        stmt = stmt.where(Entry.is_starred.is_(True))
-    if pain_only:
-        threshold = pain_min if pain_min is not None else 1
-        stmt = stmt.where(Entry.pain_score.is_not(None), Entry.pain_score >= threshold)
-    elif pain_min is not None:
-        stmt = stmt.where(Entry.pain_score >= pain_min)
-    if search:
-        pattern = f"%{search}%"
-        stmt = stmt.where(Entry.title.ilike(pattern) | Entry.content_text.ilike(pattern))
+    stmt = select(Entry, Feed).join(Feed, Feed.id == Entry.feed_id).where(*_entry_conditions(filters))
     if before:
-        stmt = stmt.where(Entry.published_at < before)
-
-    if pain_only:
-        # The radar ranks by score, so it has to paginate by score too --
-        # paging a score-ordered list with a timestamp cursor silently drops
-        # rows. id breaks ties within a score.
-        if before_score is not None:
-            stmt = stmt.where(Entry.pain_score <= before_score)
-            if before:
-                stmt = stmt.where(
-                    (Entry.pain_score < before_score) | (Entry.published_at < before)
-                )
+        older = Entry.published_at < before
+        if before_id is not None:
+            older = or_(older, and_(Entry.published_at == before, Entry.id < before_id))
+        if filters.pain_only and before_score is not None:
+            # A lower score belongs on the next page even when its date is newer.
+            stmt = stmt.where(or_(Entry.pain_score < before_score, and_(Entry.pain_score == before_score, older)))
+        else:
+            stmt = stmt.where(older)
+    if filters.pain_only:
         stmt = stmt.order_by(Entry.pain_score.desc(), Entry.published_at.desc(), Entry.id.desc())
     else:
-        # id breaks ties so pagination stays stable when a batch shares a timestamp.
         stmt = stmt.order_by(Entry.published_at.desc(), Entry.id.desc())
+    return [_entry_out(e, f) for e, f in db.execute(stmt.limit(limit)).all()]
 
-    rows = db.execute(stmt.limit(limit)).all()
-    return [_entry_out(e, f) for e, f in rows]
+
+@router.get("/feeds/{feed_id}/entries", response_model=list[EntryOut])
+def feed_entries(
+    feed_id: int,
+    db: Session = Depends(get_db),
+    limit: int = Query(default=50, ge=1, le=200),
+    before: datetime | None = None,
+    before_id: int | None = Query(default=None, ge=1),
+) -> list[EntryOut]:
+    if db.scalar(select(Feed.id).where(Feed.id == feed_id, READER_FEEDS)) is None:
+        raise HTTPException(404, "没有这个订阅")
+    return list_entries(db, EntryFilters(feed_id=feed_id), limit, before, None, before_id)
+
+
+@router.get("/entries/stats")
+def entry_stats(filters: EntryFilters = Depends(), db: Session = Depends(get_db)) -> dict[str, int]:
+    total, unread = db.execute(
+        select(func.count(Entry.id), func.count(Entry.id).filter(Entry.is_read.is_(False)))
+        .join(Feed, Feed.id == Entry.feed_id).where(*_entry_conditions(filters))
+    ).one()
+    return {"total": total, "unread": unread}
 
 
 @router.get("/entries/{entry_id}", response_model=EntryOut)
@@ -497,11 +690,7 @@ def update_entry(entry_id: int, payload: MarkPayload, db: Session = Depends(get_
     return out
 
 
-class MarkAllPayload(BaseModel):
-    feed_id: int | None = None
-    folder: str | None = None
-    # 「来源类型」视图里的全部已读只动这一类，不能把别的类型也一起标掉。
-    kind: FeedKind | None = None
+class MarkAllPayload(EntryFilters):
     before: datetime | None = None
 
 
@@ -512,8 +701,7 @@ class MarkReadPayload(BaseModel):
 
 @router.post("/entries/mark-read")
 def mark_read(payload: MarkReadPayload, db: Session = Depends(get_db)) -> dict[str, int]:
-    """把勾选的这几条标为已读（或未读）。列表头上的 ✓ 走这里：只动选中的、或者当前列表里显示的，
-    不再像 mark-all-read 那样在「全部」视图里把整个库都标掉。"""
+    """Only update explicitly selected IDs."""
     result = db.execute(
         update(Entry).where(Entry.id.in_(payload.ids), Entry.is_read.is_not(payload.read)).values(is_read=payload.read)
     )
@@ -523,15 +711,10 @@ def mark_read(payload: MarkReadPayload, db: Session = Depends(get_db)) -> dict[s
 
 @router.post("/entries/mark-all-read")
 def mark_all_read(payload: MarkAllPayload, db: Session = Depends(get_db)) -> dict[str, int]:
-    stmt = update(Entry).where(Entry.is_read.is_(False))
-    if payload.feed_id is not None:
-        stmt = stmt.where(Entry.feed_id == payload.feed_id)
-    if payload.folder:
-        feed_ids = select(Feed.id).where(Feed.folder == payload.folder)
-        stmt = stmt.where(Entry.feed_id.in_(feed_ids))
-    if payload.kind is not None:
-        stmt = stmt.where(Entry.feed_id.in_(select(Feed.id).where(Feed.kind == payload.kind)))
-    stmt = stmt.where(Entry.published_at < (payload.before or datetime.now(timezone.utc)))
+    matching = select(Entry.id).join(Feed, Feed.id == Entry.feed_id).where(*_entry_conditions(payload))
+    if payload.before is not None:
+        matching = matching.where(Entry.published_at < payload.before)
+    stmt = update(Entry).where(Entry.id.in_(matching), Entry.is_read.is_(False))
 
     result = db.execute(stmt.values(is_read=True))
     db.commit()
@@ -539,6 +722,54 @@ def mark_all_read(payload: MarkAllPayload, db: Session = Depends(get_db)) -> dic
 
 
 # ------------------------------------------------------------------ enrichment
+@router.post("/entries/{entry_id}/fetch-content", response_model=EntryOut)
+def fetch_entry_content(entry_id: int, background_tasks: BackgroundTasks, force: bool = False, db: Session = Depends(get_db)) -> EntryOut:
+    entry = db.scalar(select(Entry).where(Entry.id == entry_id).with_for_update())
+    if entry is None:
+        raise HTTPException(404, "no such entry")
+    if not runtime_settings.load(db).get("webpage_fetch_enabled", True):
+        raise HTTPException(409, "网页正文抓取已在设置中关闭")
+    try:
+        enqueue_page(db, entry, force=force)
+    except PageFetchError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    db.commit()
+    if db.get(Feed, entry.feed_id).kind == FeedKind.github_trending and entry.page_status == 'pending':
+        from ..services.webpages.github import process_one as fetch_github
+        background_tasks.add_task(fetch_github, entry_id)
+    return _entry_out(entry, db.get(Feed, entry.feed_id))
+
+
+class AIPageIn(BaseModel):
+    prompt: str | None = Field(default=None, max_length=6000)
+
+
+@router.post("/entries/{entry_id}/ai-page", response_model=EntryOut, status_code=202)
+def generate_ai_page(entry_id: int, background_tasks: BackgroundTasks, force: bool = False,
+                     payload: AIPageIn | None = None,
+                     db: Session = Depends(get_db)) -> EntryOut:
+    entry = db.scalar(select(Entry).where(Entry.id == entry_id).with_for_update())
+    if entry is None:
+        raise HTTPException(404, "no such entry")
+    conf = runtime_settings.load(db)
+    if not conf.get("ai_page_enabled"):
+        raise HTTPException(503, "请在设置 → 内容处理 → AI 页面中启用 AI 页面版。")
+    if not llm.available(conf, "ai_page_model", db):
+        raise HTTPException(503, "页面转写的渠道或模型不可用，请在内容处理 → AI 页面中选择已启用的渠道和模型。")
+    feed = db.get(Feed, entry.feed_id)
+    if payload is not None and payload.prompt is not None:
+        entry.ai_page_prompt = payload.prompt.strip() or None
+    from ..services.webpages.github import needs_repair
+    repair = feed.kind == FeedKind.github_trending and needs_repair(entry)
+    if repair:
+        enqueue_page(db, entry, force=True)
+    ai_pages.enqueue(db, entry, feed, conf, force=force or repair)
+    db.commit()
+    if entry.ai_page_status == "pending":
+        background_tasks.add_task(ai_pages.process_one, entry_id)
+    return _entry_out(entry, feed)
+
+
 @router.post("/entries/{entry_id}/summarize")
 def summarize_entry(entry_id: int, db: Session = Depends(get_db)) -> dict[str, str]:
     entry = db.get(Entry, entry_id)
@@ -547,7 +778,8 @@ def summarize_entry(entry_id: int, db: Session = Depends(get_db)) -> dict[str, s
     if entry.summary:
         return {"summary": entry.summary}
     try:
-        entry.summary = summarise(entry.title, entry.content_text or "", conf=runtime_settings.load(db))
+        html, text = effective_content(entry)
+        entry.summary = summarise(entry.title, article_text(text, html), conf=runtime_settings.load(db))
     except SummaryUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     db.commit()
@@ -557,22 +789,52 @@ def summarize_entry(entry_id: int, db: Session = Depends(get_db)) -> dict[str, s
 @router.post("/entries/{entry_id}/translate")
 def translate_entry(
     entry_id: int, target: str | None = None, db: Session = Depends(get_db)
-) -> dict[str, str]:
+) -> dict:
     entry = db.get(Entry, entry_id)
     if not entry:
         raise HTTPException(404, "no such entry")
-    # A stored translation is for the default language; an explicit target means
-    # the reader asked for a different one, so redo it.
-    if entry.translation and not target:
-        return {"translation": entry.translation}
+    conf = runtime_settings.load(db)
+    language = target or conf.get("translate_target_lang") or settings.translate_target_lang
+    html, text = effective_content(entry)
+    body = article_text(text, html, entry.title)
+    # Legacy background translations were capped at 4000 characters. Rebuild
+    # them on demand rather than returning a truncated cache forever.
+    cached_chars = entry.translation_source_chars if entry.translation_source_chars is not None else 4000
+    cache_valid = (
+        entry.translation and cached_chars >= len(body)
+        and entry.translation_target_lang == language
+    )
     try:
-        result = translate(entry.content_text or entry.title, target, conf=runtime_settings.load(db))
+        feed = db.get(Feed, entry.feed_id)
+        title = entry.title_translated
+        want_title = should_translate_title(feed.kind, entry.title) and (
+            not title or entry.translation_target_lang != language
+        )
+        if cache_valid:
+            result = entry.translation
+            if want_title:
+                title = translate(entry.title, language, conf=conf, allow_ai_fallback=True)[:900]
+        elif single_ai_call(conf):
+            title_tr, result = translate_article(entry.title, body, language, conf, want_title=want_title)
+            if want_title and title_tr:
+                title = title_tr[:900]
+        else:
+            result = translate(body, language, conf=conf, allow_ai_fallback=True)
+            if want_title:
+                title = translate(entry.title, language, conf=conf, allow_ai_fallback=True)[:900]
+        if feed.kind in _IDENTIFIER_KINDS and not title:
+            title = identifier_gloss(entry.title, result)
     except TranslationUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     if not target:
         entry.translation = result
+        entry.title_translated = title
+        entry.translation_source_chars = len(body)
+        entry.translation_target_lang = language
+        entry.translated_at = datetime.now(timezone.utc)
         db.commit()
-    return {"translation": result}
+    return {"translation": result, "title_translated": title,
+            "translation_is_partial": False, "translation_target_lang": language}
 
 
 # --------------------------------------------------------------------- folders
@@ -640,7 +902,9 @@ def list_folders(db: Session = Depends(get_db)) -> list[FolderOut]:
             .group_by(Feed.folder)
         ).all()
     )
-    folders = db.execute(select(Folder).order_by(Folder.sort_order, Folder.id)).scalars()
+    folders = db.execute(
+        select(Folder).where(Folder.name != LEGACY_RADAR_FOLDER).order_by(Folder.sort_order, Folder.id)
+    ).scalars()
     return [
         FolderOut(
             id=f.id, name=f.name, icon=f.icon, sort_order=f.sort_order,
@@ -648,6 +912,37 @@ def list_folders(db: Session = Depends(get_db)) -> list[FolderOut]:
         )
         for f in folders
     ]
+
+
+def _reader_folder(db: Session, folder_id: int) -> Folder:
+    folder = db.get(Folder, folder_id)
+    if folder is None or folder.name == LEGACY_RADAR_FOLDER:
+        raise HTTPException(404, "没有这个分组")
+    return folder
+
+
+@router.get("/folders/{folder_id}", response_model=FolderOut)
+def get_folder(folder_id: int, db: Session = Depends(get_db)) -> FolderOut:
+    folder = _reader_folder(db, folder_id)
+    count = db.scalar(select(func.count(Feed.id)).where(Feed.folder == folder.name))
+    return FolderOut(id=folder.id, name=folder.name, icon=folder.icon, sort_order=folder.sort_order, feed_count=count or 0)
+
+
+@router.get("/folders/{folder_id}/feeds", response_model=list[FeedOut])
+def folder_feeds(folder_id: int, db: Session = Depends(get_db)) -> list[FeedOut]:
+    return _feeds_in(db, _reader_folder(db, folder_id).name)
+
+
+@router.get("/folders/{folder_id}/entries", response_model=list[EntryOut])
+def folder_entries(
+    folder_id: int,
+    db: Session = Depends(get_db),
+    limit: int = Query(default=50, ge=1, le=200),
+    before: datetime | None = None,
+    before_id: int | None = Query(default=None, ge=1),
+) -> list[EntryOut]:
+    folder = _reader_folder(db, folder_id)
+    return list_entries(db, EntryFilters(folder=folder.name), limit, before, None, before_id)
 
 
 @router.post("/folders", response_model=FolderOut, status_code=201)
@@ -1028,6 +1323,12 @@ def enqueue_create_task(payload: CreateTaskIn, db: Session = Depends(get_db)) ->
     return {"task": _task_out(task).model_dump(mode="json"), "created": created}
 
 
+@router.get("/createhub/tasks/{task_id}", response_model=CreateTaskOut)
+def read_create_task(task_id: int, request: Request, db: Session = Depends(get_db)) -> CreateTaskOut:
+    p = principal_of(request)
+    return _task_out(_task_for(db, request, task_id), member=not p.is_admin)
+
+
 @router.post("/createhub/tasks/{task_id}/retry", response_model=CreateTaskOut)
 def retry_create_task(task_id: int, request: Request, db: Session = Depends(get_db)) -> CreateTaskOut:
     task = _task_for(db, request, task_id)
@@ -1146,8 +1447,12 @@ def client_config(db: Session = Depends(get_db)) -> dict[str, object]:
     pain_ok = llm.available(conf, "pain_model", db)
     return {
         "ai_enabled": bool(conf.get("ai_enabled") and has_key),
+        "ai_page_enabled": bool(conf.get("ai_page_enabled") and llm.available(conf, "ai_page_model", db)),
+        "ai_page_default_view": bool(conf.get("ai_page_default_view", True)),
         "translate_enabled": str(conf.get("translate_provider") or "none").lower() != "none",
+        "webpage_fetch_enabled": bool(conf.get("webpage_fetch_enabled", True)),
         "translate_target_lang": conf.get("translate_target_lang"),
+        "translate_ai_fallback": conf.get("translate_ai_fallback", True),
         "telegram_enabled": settings.telegram_enabled,
         "report_enabled": bool(conf.get("report_enabled")),
         "pain_enabled": bool(conf.get("pain_enabled") and pain_ok),
@@ -1425,7 +1730,7 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
     midnight = datetime.now(tz).replace(hour=0, minute=0, second=0, microsecond=0)
     day_ago = now - timedelta(days=1)
     pain_min = max(int(conf.get("pain_min_score") or 0), 1)
-    real_feed = Feed.external_id != SEEDED
+    real_feed = and_(Feed.external_id != SEEDED, READER_FEEDS)
 
     def count(*where) -> int:
         stmt = select(func.count(Entry.id)).join(Feed, Feed.id == Entry.feed_id).where(real_feed, *where)
@@ -1499,6 +1804,7 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
             select(Entry, Feed)
             .join(Feed, Feed.id == Entry.feed_id)
             .where(
+                READER_FEEDS,
                 Entry.pain_score.is_not(None),
                 Entry.pain_score >= pain_min,
                 Entry.pain_at >= now - timedelta(days=7),

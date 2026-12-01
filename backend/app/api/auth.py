@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from ..config import settings
 from ..db import get_db
 from ..models import CreateTask, User
-from ..services import auth
+from ..services import api_tokens, auth
 
 router = APIRouter(prefix="/auth")
 
@@ -22,7 +22,16 @@ def _resolve(request: Request, db: Session) -> auth.Principal | None:
     cached = getattr(request.state, "principal", None)
     if cached is not None:
         return cached
-    if auth.runner_token_ok(request.headers.get("authorization")):
+    authorization = request.headers.get("authorization")
+    token = api_tokens.from_header(authorization)
+    if token:
+        found = api_tokens.resolve(db, token)
+        if found is None:
+            return None
+        user, scopes = found
+        request.state.integration_scopes = scopes
+        principal = auth.Principal(user_id=user.id, username=user.username, role=user.role)
+    elif auth.runner_token_ok(authorization):
         principal = auth.RUNNER
     else:
         user = auth.user_for_session(db, request.cookies.get(auth.COOKIE))
@@ -38,6 +47,11 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> auth.P
     principal = _resolve(request, db)
     if principal is None:
         raise HTTPException(401, "请先登录")
+    if getattr(request.state, "integration_scopes", None) is not None:
+        # Uses of current_principal inside protected business routes have already
+        # passed the scope gate. Standalone account/session routes have not.
+        if not getattr(request.state, "integration_access_checked", False):
+            raise HTTPException(403, "API 令牌不能管理登录或账号")
     return principal
 
 
@@ -47,11 +61,17 @@ def require_access(request: Request, db: Session = Depends(get_db)) -> None:
     # HEAD 走的是 GET 的路由（视频播放器会先 HEAD 一下）。
     method = "GET" if request.method == "HEAD" else request.method
     key = (method, getattr(route, "path", ""))
-    if key in auth.OPEN_ROUTES:
+    if key in auth.OPEN_ROUTES and not api_tokens.from_header(request.headers.get("authorization")):
         return
     principal = _resolve(request, db)
     if principal is None:
         raise HTTPException(401, "请先登录")
+    scopes = getattr(request.state, "integration_scopes", None)
+    if scopes is not None:
+        if not api_tokens.allows(scopes, *key, proxy_path=request.path_params.get("path")):
+            raise HTTPException(403, "API 令牌未获此接口权限")
+        request.state.integration_access_checked = True
+        return
     if principal.is_admin or key in auth.MEMBER_ROUTES:
         return
     raise HTTPException(403, "没有权限")

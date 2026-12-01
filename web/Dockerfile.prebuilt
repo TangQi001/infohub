@@ -1,0 +1,16 @@
+# 用宿主机已构建的 dist 打镜像，不在容器里跑 npm。
+#
+# 为什么需要这个文件：这台机器上容器内的 npm 在安装阶段就会崩
+# （npm error Exit handler never called!，npm 自身 bug，换 registry 无效），
+# 而宿主机 node_modules 正常。所以构建放宿主机，镜像只装产物。
+#
+# 构建流程：
+#   cd web && npx tsc -b && npx vite build && rm -rf build-dist && cp -r dist build-dist
+#   docker compose build web
+#
+# 用 build-dist 而不是直接 COPY dist，是因为 .dockerignore 排除了 dist
+# （原多阶段构建不需要把它塞进上下文）。build-dist 是它的副本，不受忽略影响。
+FROM caddy:2-alpine
+COPY build-dist /usr/share/caddy
+COPY Caddyfile /etc/caddy/Caddyfile
+EXPOSE 80

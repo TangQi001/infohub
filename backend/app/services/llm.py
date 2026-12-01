@@ -77,7 +77,9 @@ def chat(
         settings["max_tokens"] = max_tokens
     # 思考强度（2026-10-21）：buddy 上的 deepseek-v4.1-flash 默认 high，写日报/长稿要 max。
     # 供应商不认这个字段会直接 400，所以只在设置里明确写了才传。
-    effort = str((conf or {}).get("ai_reasoning_effort") or "").strip()
+    effort_key = {"translate_model": "translate_reasoning_effort", "pain_model": "pain_reasoning_effort",
+                  "ai_page_model": "ai_page_reasoning_effort"}.get(model_key)
+    effort = str((conf or {}).get(effort_key) or (conf or {}).get("ai_reasoning_effort") or "").strip()
     if effort:
         settings["openai_reasoning_effort"] = effort
     try:
@@ -102,16 +104,22 @@ def parse_json(raw: str) -> Any:
     handles the rest. Anything past that is a real failure and says so.
     """
     text = _FENCE.sub("", raw.strip())
+    # strict=False: models often put literal newlines/tabs inside long string values
+    # (e.g. an HTML field); strict JSON rejects those as "Invalid control character".
     try:
-        return json.loads(text)
+        return json.loads(text, strict=False)
     except json.JSONDecodeError:
         pass
 
-    for opener, closer in (("[", "]"), ("{", "}")):
-        start, end = text.find(opener), text.rfind(closer)
-        if 0 <= start < end:
+    # Try the span that starts first, so an object containing arrays isn't mistaken for a bare array.
+    spans = sorted(
+        (text.find(o), o, c) for o, c in (("[", "]"), ("{", "}")) if text.find(o) >= 0
+    )
+    for start, _opener, closer in spans:
+        end = text.rfind(closer)
+        if start < end:
             try:
-                return json.loads(text[start : end + 1])
+                return json.loads(text[start : end + 1], strict=False)
             except json.JSONDecodeError:
                 continue
     raise LLMUnavailable(f"模型没有返回可解析的 JSON：{raw[:300]}")

@@ -84,7 +84,9 @@ def _material_extra(entry: Entry) -> str:
     than a raw English title.
     """
     parts: list[str] = []
-    body = (entry.summary or entry.content_text or "").strip()
+    from .webpages import effective_content
+    _, text = effective_content(entry)
+    body = (entry.summary or text or "").strip()
     if body:
         parts.append(body[:1500])
     if entry.title_translated and entry.title_translated != entry.title:

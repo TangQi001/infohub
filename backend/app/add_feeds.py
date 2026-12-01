@@ -14,9 +14,9 @@ title:
 Lines starting with # and blank lines are ignored. Existing feeds are skipped,
 so re-running the same list is safe.
 
-A whole preset from app/presets/ (the demand radar is one) goes in with:
+A named JSON preset from app/presets/ goes in with:
 
-    docker compose run --rm -T worker python -m app.add_feeds --preset demand_radar
+    docker compose run --rm -T worker python -m app.add_feeds --preset PRESET_NAME
 """
 from __future__ import annotations
 

@@ -24,7 +24,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import Entry, Feed, FeedKind
-from .translate import TranslationUnavailable, already_in_target, translate
+from .translate import TranslationUnavailable, already_in_target, article_text, single_ai_call, translate, translate_article
+from .webpages import effective_content
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,20 @@ def should_translate_title(kind: FeedKind, title: str) -> bool:
         return False
     return not _looks_like_identifier(title)
 
+_META_LINE = re.compile(r"^[^\n]*★[^\n]*$")
+
+
+def identifier_gloss(title: str, translation: str | None, limit: int = 40) -> str | None:
+    """`#4 owner/repo` stays verbatim; append the first line of the translated
+    description so the heading reads in Chinese without machine-translating the name."""
+    for line in (translation or "").splitlines():
+        line = line.strip()
+        if line and not _META_LINE.match(line):
+            line = line if len(line) <= limit else line[:limit].rstrip("，,。 ") + "…"
+            return f"{title} · {line}"
+    return None
+
+
 # Measured: 20 consecutive calls at 0.3s spacing all returned 200. Half a second
 # leaves margin without making a batch crawl.
 DELAY_SECONDS = 0.5
@@ -68,7 +83,8 @@ def translate_pending(db: Session, conf: dict, limit: int, max_chars: int) -> di
 
     translated = skipped = failed = 0
     for entry, kind in rows:
-        body = (entry.content_text or "").strip()
+        html, text = effective_content(entry)
+        body = article_text(text, html)
         need_title = (
             bool(entry.title)
             and should_translate_title(kind, entry.title)
@@ -82,12 +98,26 @@ def translate_pending(db: Session, conf: dict, limit: int, max_chars: int) -> di
             continue
 
         try:
-            if need_title:
-                entry.title_translated = translate(entry.title, target, conf)[:900]
-                time.sleep(DELAY_SECONDS)
+            # The AI provider translates the whole article once so opening it later
+            # finds a complete cache; free providers keep the per-pass character cap.
+            ai = single_ai_call(conf)
+            source = body if ai else body[:max(1, max_chars)]
+            if ai:
+                title_tr, body_tr = translate_article(
+                    entry.title, source if need_body else "", target, conf, want_title=need_title,
+                )
+            else:
+                title_tr = translate(entry.title, target, conf) if need_title else None
+                body_tr = translate(source, target, conf) if need_body else ""
+            if need_title and title_tr:
+                entry.title_translated = title_tr[:900]
             if need_body:
-                entry.translation = translate(body[:max_chars], target, conf)
-                time.sleep(DELAY_SECONDS)
+                entry.translation = body_tr
+                entry.translation_source_chars = len(source)
+                entry.translation_target_lang = target
+            if kind in _TITLE_IS_IDENTIFIER_KINDS and need_body and not entry.title_translated:
+                entry.title_translated = identifier_gloss(entry.title, body_tr)
+            time.sleep(DELAY_SECONDS)
         except TranslationUnavailable as exc:
             # Leave translated_at NULL so this entry is retried next pass, and
             # stop: pushing more requests at a rate limiter only deepens it.

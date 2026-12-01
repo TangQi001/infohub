@@ -57,13 +57,14 @@ def ensure_display() -> str | None:
 
 
 @asynccontextmanager
-async def browser(*, headless: bool = True) -> AsyncIterator[Any]:
+async def browser(*, headless: bool = True, proxy: str | None = None) -> AsyncIterator[Any]:
     from patchright.async_api import async_playwright
 
     if not headless and not os.environ.get("DISPLAY") and ensure_display() is None:
         headless = True  # 没屏就退回无头，总比起不来强
     async with async_playwright() as pw:
-        b = await pw.chromium.launch(headless=headless, channel="chromium", args=ARGS)
+        options = {"proxy": {"server": proxy}} if proxy else {}
+        b = await pw.chromium.launch(headless=headless, channel="chromium", args=ARGS, **options)
         try:
             yield b
         finally:
