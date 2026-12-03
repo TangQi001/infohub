@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useAuth, AccountButton } from './Auth'
 import AccountsPage from './Accounts'
-import Personal from './Personal'
+import Personal, { type PersonalSection } from './Personal'
 import MemberPipelines from './MemberPipelines'
 import DeskPage from './Desk'
 import PublishLogPage from './PublishLog'
@@ -18,7 +18,7 @@ type Tab = 'uploads' | 'desk' | 'accounts' | 'published' | 'pipelines' | 'person
 export default function MemberApp() {
   const { me, refresh } = useAuth()
   const [tab, setTab] = useState<Tab>('uploads')
-  const [settingsTab, setSettingsTab] = useState<'accounts' | 'personal'>('personal')
+  const [settingsTab, setSettingsTab] = useState<'accounts' | PersonalSection>('profile')
   const left = me.video_quota !== undefined ? Math.max(0, me.video_quota - (me.videos_today ?? 0)) : null
   return (
     <div className="flex h-full flex-col text-[15px]">
@@ -64,12 +64,14 @@ export default function MemberApp() {
             <section>
               <header className="sticky top-0 z-10 border-b border-line bg-surface px-5 py-3">
                 <h2 className="text-sm font-semibold">设置</h2>
-                <nav className="mt-3 flex gap-2 text-sm">
-                  <button className={settingsTab === 'personal' ? 'font-medium text-accent' : 'text-ink-soft'} onClick={() => setSettingsTab('personal')}>偏好与用量</button>
-                  <button className={settingsTab === 'accounts' ? 'font-medium text-accent' : 'text-ink-soft'} onClick={() => setSettingsTab('accounts')}>平台账号</button>
+                <nav className="mt-3 flex flex-wrap gap-3 text-sm">
+                  {([['profile', '个人与用量'], ['video', '视频生成'], ['source', '信息源提取'], ['creative', '内容创作'],
+                    ['publish', '发布节奏'], ['accounts', '平台账号']] as const).map(([id, label]) =>
+                    <button key={id} className={settingsTab === id ? 'font-medium text-accent' : 'text-ink-soft'}
+                      onClick={() => setSettingsTab(id)}>{label}</button>)}
                 </nav>
               </header>
-              {settingsTab === 'accounts' ? <AccountsPage member /> : <Personal />}
+              {settingsTab === 'accounts' ? <AccountsPage member /> : <Personal key={settingsTab} section={settingsTab} />}
             </section>
           ) : tab === 'pipelines' ? <MemberPipelines /> : <PublishLogPage />}</div>
         )}

@@ -46,7 +46,7 @@ class Field:
 # 这里只放一个兜底，表还空着的时候页面上至少有当前值和它。
 MODEL_CHOICES: tuple[str, ...] = ("nai-chat/deepseek-v4.1-flash",)
 # 下拉选项从 ai_providers 来的那几项。
-PROVIDER_MODEL_KEYS = ("model_infohub_report", "ai_model", "pain_model", "translate_model", "ai_page_model")
+PROVIDER_MODEL_KEYS = ("model_infohub_report", "model_createhub_storyboard", "ai_model", "pain_model", "translate_model", "ai_page_model")
 
 EDITABLE: tuple[Field, ...] = (
     # -- translation --------------------------------------------------------
@@ -206,6 +206,8 @@ EDITABLE: tuple[Field, ...] = (
           "日报写稿模型", MODEL_CHOICES,
           "每天把前一天的信息源汇总成日报。改完下一份日报生效。"
           "写成「供应商名/模型名」，下拉里是「AI 供应商」里登记的模型。"),
+    Field("model_createhub_storyboard", "choice", "", "models", "默认分镜写作模型", MODEL_CHOICES,
+          "管线设置和个人分镜模型优先。留空沿用原来的默认 AI 模型。"),
 
     # -- collection ---------------------------------------------------------
     Field("webpage_fetch_enabled", "bool", True, "collection", "自动补全网页正文", (),
@@ -243,6 +245,16 @@ EDITABLE: tuple[Field, ...] = (
           "https://your-rsshub/twitter/user/{handle}。两样都没有，X 源不抓取。"),
     Field("retention_days", "int", env.retention_days, "collection",
           "内容保留天数", (), "填 0 表示永久保留。加星的内容永远不会被清理。"),
+
+    # -- github issue -------------------------------------------------------
+    # 网页里按快捷键弹出「新建 Issue」，由后端带着 token 调 GitHub API（token 加密入库，不回传浏览器）。
+    Field("github_issue_token", "secret", "", "github", "GitHub Access Token", (),
+          "填了才能发 Issue。推荐用 Fine-grained token：只选下面那个仓库，权限里 Issues 设为 Read and write；"
+          "经典 token 则需要 repo（私有仓库）或 public_repo（公开仓库）。留空不改动已保存的 token。"),
+    Field("github_issue_repo", "str", "TangQi001/infohub", "github", "Issue 发到哪个仓库", (),
+          "格式 owner/repo，例如 TangQi001/infohub。"),
+    Field("github_issue_labels", "str", "", "github", "默认标签", (),
+          "逗号分隔，例如 bug,来自网页。标签在仓库里不存在时 GitHub 会自动创建。留空不加标签。"),
 
     # -- demand radar -------------------------------------------------------
     # 按关键词找「有人在求工具 / 愿意付钱」的帖子。搜索词本身是侧栏里的源（加删源就是改方向），
@@ -370,7 +382,7 @@ def describe(db: Session) -> list[dict[str, Any]]:
                 "kind": f.kind,
                 "group": f.group,
                 "label": f.label,
-                "choices": _provider_choices(db, value, allow_empty=f.key in {"pain_model", "translate_model", "ai_page_model"}) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
+                "choices": _provider_choices(db, value, allow_empty=f.key in {"pain_model", "translate_model", "ai_page_model", "model_createhub_storyboard"}) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
                 "help": f.help,
                 # Never send a stored secret back to the browser; just say whether one is set.
                 "value": "" if f.kind == "secret" else value,

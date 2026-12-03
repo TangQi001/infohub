@@ -9,6 +9,7 @@ import {
   type FeedKind,
   type Folder,
   type Report,
+  type SourceModule,
   KIND_LABEL,
 } from './lib/api'
 import Sidebar, { type Selection } from './components/Sidebar'
@@ -22,10 +23,13 @@ import SystemOverview from './components/SystemOverview'
 import PipelineMap from './components/PipelineMap'
 import Workbench from './components/Workbench'
 import ShortcutHelp from './components/ShortcutHelp'
+import IssueQuickCreate from './components/IssueQuickCreate'
+import { isPlainHotkey, matchesHotkey } from './lib/hotkey'
 import Home from './components/Home'
 import DemandRadar from './components/DemandRadar'
 import Automations from './components/Automations'
 import DesignGallery from './components/DesignGallery'
+import MobileChannelBar from './components/MobileChannelBar'
 import SettingsCenter from './components/SettingsCenter'
 import StageOverview from './components/StageOverview'
 import PublishHub from './components/PublishHub'
@@ -48,6 +52,7 @@ const REPORT_POLL_MS = 15 * 1000
 export default function App() {
   const [feeds, setFeeds] = useState<Feed[]>([])
   const [folders, setFolders] = useState<Folder[]>([])
+  const [modules, setModules] = useState<SourceModule[]>([])
   const [config, setConfig] = useState<ClientConfig | null>(null)
   const { prefs, update: updatePref } = usePrefs()
   // InfoHub 打开先落在首页；上次停在 CreateHub 的就回到 CreateHub 总览（素材 → 处理 → 制作 → 发布）。
@@ -81,6 +86,7 @@ export default function App() {
   const [hasMore, setHasMore] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [showHelp, setShowHelp] = useState(false)
+  const [showIssue, setShowIssue] = useState(false)
 
   const [reports, setReports] = useState<Report[]>([])
   const [reportsLoading, setReportsLoading] = useState(false)
@@ -140,9 +146,14 @@ export default function App() {
 
   const loadFeeds = useCallback(async () => {
     try {
-      const [nextFeeds, nextFolders] = await Promise.all([api.feeds(), api.folders()])
+      const [nextFeeds, nextFolders, nextModules] = await Promise.all([
+        api.feeds(), api.folders(),
+        // 模块拉不到（成员没权限、老服务端）不该连累整个侧栏。
+        api.sourceModules().catch(() => [] as SourceModule[]),
+      ])
       setFeeds(nextFeeds)
       setFolders(nextFolders)
+      setModules(nextModules)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     }
@@ -152,6 +163,7 @@ export default function App() {
     const q: EntryQuery = { unreadOnly, search: debouncedSearch.trim() || undefined, limit: PAGE }
     if (selection.type === 'feed') q.feedId = selection.feedId
     if (selection.type === 'folder') q.folder = selection.folder
+    if (selection.type === 'module') q.moduleId = selection.moduleId
     if (selection.type === 'kind') q.kind = selection.kind
     if (selection.type === 'starred') q.starredOnly = true
     if (selection.type === 'pain') {
@@ -543,6 +555,7 @@ export default function App() {
     },
     [prefs.collapsedFolders, updatePref],
   )
+  const setCollapsed = useCallback((names: string[]) => updatePref('collapsedFolders', names), [updatePref])
 
   // ---- keyboard ----------------------------------------------------------
   const activeIdRef = useRef(activeId)
@@ -625,6 +638,28 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [open, toggleRead, toggleStar, makeVideo, togglePick, loadEntries, loadFeeds, loadMore])
 
+  // 快速创建 GitHub Issue 的全局快捷键（设置中心可改）。带修饰键的组合在输入框里也生效；
+  // 单键组合在输入框里让路，免得打字时弹窗。
+  useEffect(() => {
+    const hotkey = prefs.issueHotkey
+    if (!hotkey) return
+    const onKey = (ev: KeyboardEvent) => {
+      if (!matchesHotkey(ev, hotkey)) return
+      if (isPlainHotkey(hotkey) && (ev.target as HTMLElement | null)?.closest('input, textarea, select, [contenteditable="true"]')) return
+      ev.preventDefault()
+      setShowHelp(false)
+      setShowIssue(true)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [prefs.issueHotkey])
+
+  const issueContext = useMemo(() => {
+    const lines = [`页面：${window.location.href}`]
+    if (active) lines.push(`正在看：${active.title}${active.url ? `（${active.url}）` : ''}`)
+    return lines.join('\n')
+  }, [active, showIssue]) // eslint-disable-line react-hooks/exhaustive-deps
+
   // 「来源类型」记住上次看的类型，下次从侧栏点进来接着看。
   useEffect(() => {
     if (selection.type === 'kind' && prefs.lastKind !== selection.kind) updatePref('lastKind', selection.kind)
@@ -637,8 +672,9 @@ export default function App() {
         ? { type: 'workbench', page: 'publish-log' }
         : s
     if (next.type === 'publishhub') updatePref('mode', 'publishhub')
-    else if (['home','all','feed','folder','kind','starred','report','pain','demand-radar','automations'].includes(next.type)) updatePref('mode', 'infohub')
-    else if (prefs.mode === 'publishhub') updatePref('mode', 'createhub')
+    else if (['home','all','feed','folder','module','kind','starred','report','pain','demand-radar','automations'].includes(next.type)) updatePref('mode', 'infohub')
+    // 设置中心按当前工作区显示那一块的设置（2026-12-03），打开它不切工作区。
+    else if (prefs.mode === 'publishhub' && next.type !== 'create-settings') updatePref('mode', 'createhub')
     setSelection(next)
     setSidebarOpen(false)
     setActiveId(null)
@@ -673,12 +709,23 @@ export default function App() {
       const inFolder = feeds.filter((f) => f.folder === selection.folder)
       return inFolder.length > 0 && inFolder.every((f) => f.kind === 'design')
     }
+    if (selection.type === 'module') {
+      const inModule = feeds.filter((f) => f.module_id === selection.moduleId)
+      return inModule.length > 0 && inModule.every((f) => f.kind === 'design')
+    }
     return false
+  }, [selection, feeds, feedById])
+  // 图片墙顶上的站点切换：在某个模块里看，就只列这个模块的站点。
+  const galleryFeeds = useMemo(() => {
+    const moduleId = selection.type === 'module' ? selection.moduleId
+      : selection.type === 'feed' ? feedById.get(selection.feedId)?.module_id : null
+    return moduleId ? feeds.filter((f) => f.module_id === moduleId) : feeds
   }, [selection, feeds, feedById])
   const selectDesignFeed = useCallback((feedId: number | null) => {
     if (feedId != null) { select({ type: 'feed', feedId }); return }
     const current = selection.type === 'feed' ? feedById.get(selection.feedId) : null
-    if (current?.folder) select({ type: 'folder', folder: current.folder })
+    if (current?.module_id) select({ type: 'module', moduleId: current.module_id })
+    else if (current?.folder) select({ type: 'folder', folder: current.folder })
     else if (selection.type === 'feed') select({ type: 'kind', kind: 'design' })
   }, [select, selection, feedById])
   const onEntryMenu = useCallback(
@@ -727,6 +774,8 @@ export default function App() {
         collapsed={prefs.collapsedFolders}
         createCounts={createCounts}
         onToggleCollapse={toggleCollapse}
+        onSetCollapsed={setCollapsed}
+        modules={modules}
         onSelect={select}
         onChanged={() => {
           void loadFeeds()
@@ -759,7 +808,7 @@ export default function App() {
           onOpenCreate={openCreate}
         />
       ) : isAutomations ? (
-        <Automations onTokens={() => openSettings('integrations', 'tokens')} />
+        <Automations onTokens={() => openSettings('profile', 'tokens')} />
       ) : isDemandRadar ? (
         <DemandRadar />
       ) : isStages ? (
@@ -781,6 +830,9 @@ export default function App() {
           openRequest={selection}
           feeds={feeds}
           folders={folders}
+          modules={modules}
+          workspace={prefs.mode}
+          config={config}
           prefs={prefs}
           onPrefChange={updatePref}
           onFeedsChanged={() => void loadFeeds()}
@@ -851,8 +903,10 @@ export default function App() {
           )}
           {isDesign ? (
             <DesignGallery
+              top={<MobileChannelBar feeds={feeds} folders={folders} modules={modules} selection={selection} onSelect={select}
+                onOpenNav={() => setSidebarOpen(true)} />}
               entries={entries}
-              feeds={feeds}
+              feeds={galleryFeeds}
               activeFeedId={selection.type === 'feed' ? selection.feedId : null}
               active={active}
               loading={loading}
@@ -875,6 +929,7 @@ export default function App() {
           <ResizablePanel id="articles" label="文章" width={panels.widths.articles} collapsed={panels.layout.articles.collapsed} onWidth={width => panels.update('articles', { width })} onExpand={() => panels.update('articles', { collapsed: false })}>
           <EntryList
             onCollapse={() => panels.toggle('articles')}
+            channels={{ folders, modules, selection, onSelect: select, onOpenNav: () => setSidebarOpen(true) }}
             entries={entries}
             feeds={feeds}
             activeId={activeId}
@@ -921,7 +976,8 @@ export default function App() {
         </div>
       </main>
 
-      {showHelp && <ShortcutHelp onClose={() => setShowHelp(false)} />}
+      {showHelp && <ShortcutHelp onClose={() => setShowHelp(false)} issueHotkey={prefs.issueHotkey} />}
+      {showIssue && <IssueQuickCreate context={issueContext} onClose={() => setShowIssue(false)} onOpenSettings={() => openSettings('github', 'issue')} />}
       {entryCtx.menu}
       <FeedEditHost />
       {toast && (

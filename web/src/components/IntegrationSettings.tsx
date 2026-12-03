@@ -76,6 +76,8 @@ export default function IntegrationSettings() {
           </div>
           <fieldset className="grid gap-2 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-medium">权限</legend>
+            {catalog?.scopes.some(scope => scope.id === 'channels') && <button type="button"
+              className="justify-self-start text-sm text-accent sm:col-span-2" onClick={() => setScopes(['channels'])}>只授权管理渠道</button>}
             {catalog?.scopes.map(scope => (
               <label key={scope.id} className="flex items-start gap-2 rounded-lg border border-line p-3">
                 <input type="checkbox" className="mt-1 accent-accent" checked={scopes.includes(scope.id)}
@@ -120,6 +122,7 @@ export default function IntegrationSettings() {
       <Section title="接口目录">
         <p className="break-all text-sm text-ink-soft">API 地址 <code>{apiBase}</code></p>
         <p className="text-sm text-ink-soft">请求头 <code>{catalog?.auth ?? 'Authorization: Bearer <token>'}</code></p>
+        <p className="text-sm text-ink-soft">添加渠道用 <code>POST /api/feeds</code>，查找 RSS 用 <code>POST /api/feeds/discover</code>，支持的审美网站见 <code>GET /api/channels/design-sites</code>。</p>
         {catalog && <div className="flex flex-wrap gap-4 text-sm text-accent">
           <a href="/api/integrations/api/catalog" target="_blank" rel="noreferrer" className="hover:underline">JSON 接口目录</a>
           <a href={catalog.openapi} target="_blank" rel="noreferrer" className="hover:underline">OpenAPI 说明</a>

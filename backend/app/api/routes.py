@@ -7,20 +7,21 @@ import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from email.utils import format_datetime
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape
 
-import httpx
 from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select, update, and_, or_
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from ..collectors.base import EntryDraft, http_client, upsert_entries
+from ..collectors.base import EntryDraft, upsert_entries
 from ..config import settings
 from ..db import get_db
 from ..models import (
+    ChannelModule,
     CreateTask,
     CreateTaskKind,
     CreateTaskStatus,
@@ -33,7 +34,7 @@ from ..models import (
     User,
 )
 from ..services import auth as authsvc
-from ..services import ai_pages, user_preferences, createhub, desk, flows, heartbeat, llm, pipelines, presets, report_pdf, reports, runtime_settings
+from ..services import ai_pages, user_preferences, createhub, design_images, desk, flows, heartbeat, llm, pipelines, presets, report_pdf, reports, runtime_settings
 from .auth import principal_of
 from ..services.ai import SummaryUnavailable, summarise
 from ..services.translate import TranslationUnavailable, article_text, single_ai_call, translate, translate_article
@@ -79,9 +80,13 @@ def _loads(raw: str | None) -> dict | None:
 # --------------------------------------------------------------------- schemas
 class FeedIn(BaseModel):
     kind: FeedKind
-    external_id: str = Field(min_length=1, max_length=500)
+    external_id: str = Field(min_length=1, max_length=500, description="RSS 地址、X 用户名/账号链接、X 搜索词或审美站点标识")
     title: str | None = Field(default=None, max_length=300)
     folder: str | None = Field(default=None, max_length=120)
+    is_active: bool = True
+    pain_scan: bool | None = None
+    ai_page_enabled: bool | None = None
+    module_id: int | None = Field(default=None, ge=1)
 
 
 class FeedOut(BaseModel):
@@ -99,6 +104,7 @@ class FeedOut(BaseModel):
     is_favorite: bool = False
     # 自己设的图标：一个 emoji，或者一张图片的地址。空就用网站的 favicon / 来源类型的默认图标。
     icon: str | None = None
+    module_id: int | None = None
     unread: int
     last_fetched_at: datetime | None
     last_error: str | None
@@ -110,7 +116,7 @@ def _feed_out(feed: Feed, unread: int = 0) -> FeedOut:
         site_url=feed.site_url, folder=feed.folder, is_active=feed.is_active,
         sort_order=feed.sort_order, pain_scan=feed.pain_scan,
         ai_page_enabled=bool(feed.ai_page_enabled), ai_page_prompt=feed.ai_page_prompt,
-        is_favorite=bool(feed.is_favorite), icon=feed.icon_url or None, unread=unread,
+        is_favorite=bool(feed.is_favorite), icon=feed.icon_url or None, module_id=feed.module_id, unread=unread,
         last_fetched_at=feed.last_fetched_at, last_error=feed.last_error,
     )
 
@@ -159,6 +165,8 @@ class EntryOut(BaseModel):
 def _entry_out(entry: Entry, feed: Feed) -> EntryOut:
     html, text = effective_content(entry)
     body = article_text(text, html)
+    if feed.kind == FeedKind.design:
+        html = design_images.local_html(entry.content_html)
     try:
         ai_page = ai_pages.ReadingPage.model_validate_json(entry.ai_page_json) if entry.ai_page_json else None
     except ValueError:
@@ -209,14 +217,16 @@ def retire_legacy_radar(db: Session) -> None:
 
 # ----------------------------------------------------------------------- feeds
 @router.get("/feeds", response_model=list[FeedOut])
-def list_feeds(db: Session = Depends(get_db), folder: str | None = None) -> list[FeedOut]:
-    return _feeds_in(db, folder)
+def list_feeds(db: Session = Depends(get_db), folder: str | None = None, kind: FeedKind | None = None) -> list[FeedOut]:
+    return _feeds_in(db, folder, kind)
 
 
-def _feeds_in(db: Session, folder: str | None) -> list[FeedOut]:
+def _feeds_in(db: Session, folder: str | None, kind: FeedKind | None = None) -> list[FeedOut]:
     conditions = [READER_FEEDS]
     if folder is not None:
         conditions.append(Feed.folder == folder)
+    if kind is not None:
+        conditions.append(Feed.kind == kind)
     unread_counts = dict(
         db.execute(
             select(Entry.feed_id, func.count(Entry.id))
@@ -258,13 +268,50 @@ class DiscoverFeedIn(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
 
 
-@router.post("/feeds/discover")
+class DiscoveredFeed(BaseModel):
+    kind: FeedKind
+    external_id: str
+    title: str
+    site_url: str
+
+
+class DiscoverFeedOut(BaseModel):
+    candidates: list[DiscoveredFeed]
+    message: str
+
+
+@router.post("/feeds/discover", response_model=DiscoverFeedOut, summary="从网站发现 RSS 或 Atom 渠道")
 def discover_feed(payload: DiscoverFeedIn) -> dict:
     from ..services.webpages.discovery import discover
     try:
         return discover(payload.url)
     except PageFetchError as exc:
         raise HTTPException(422, str(exc)) from exc
+
+
+class DesignChannelOption(BaseModel):
+    id: str
+    title: str
+    site_url: str
+
+
+@router.get("/channels/design-sites", response_model=list[DesignChannelOption])
+def design_channel_options() -> list[DesignChannelOption]:
+    from ..collectors.design import SITES
+    return [DesignChannelOption(id=key, title=spec["title"], site_url=spec["site_url"]) for key, spec in SITES.items()]
+
+
+def _twitter_handle(value: str) -> str:
+    candidate = value.lstrip("@")
+    try:
+        url = urlsplit(value)
+        if url.scheme in {"http", "https"} and url.hostname in {"x.com", "www.x.com", "twitter.com", "www.twitter.com"} and not url.username:
+            candidate = url.path.strip("/")
+    except ValueError:
+        pass
+    if not re.fullmatch(r"[a-zA-Z0-9_]{1,15}", candidate):
+        raise HTTPException(422, "请输入 X 用户名（如 @example）或账号主页地址")
+    return candidate.lower()
 
 
 def _initial_feed_fetch(feed_id: int) -> None:
@@ -274,7 +321,7 @@ def _initial_feed_fetch(feed_id: int) -> None:
     try:
         with session_scope() as db:
             feed = db.get(Feed, feed_id)
-            if feed is not None and feed.kind in {FeedKind.rss, FeedKind.website}:
+            if feed is not None and feed.is_active and feed.kind in {FeedKind.rss, FeedKind.website}:
                 run_collector(db, _collector_for(feed.kind, runtime_settings.load(db)), feed)
     except Exception:
         logger.exception("initial collection failed feed=%s", feed_id)
@@ -282,73 +329,89 @@ def _initial_feed_fetch(feed_id: int) -> None:
 
 @router.post("/feeds", response_model=FeedOut, status_code=201)
 def add_feed(payload: FeedIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)) -> FeedOut:
+    external_id = payload.external_id.strip()
+    if not external_id:
+        raise HTTPException(422, "请输入渠道地址或标识")
+    folder = (payload.folder or "").strip() or None
     if payload.kind in {FeedKind.rss, FeedKind.website}:
         try:
-            payload.external_id = validate_url(payload.external_id, resolve=False)
+            external_id = validate_url(external_id, resolve=False)
         except PageFetchError as exc:
             raise HTTPException(422, str(exc)) from exc
+    identifier = Feed.external_id
+    if payload.kind is FeedKind.twitter:
+        external_id = _twitter_handle(external_id)
+        identifier = func.lower(func.ltrim(func.trim(Feed.external_id), "@"))
     design_spec = None
     if payload.kind is FeedKind.design:
         from ..collectors.design import SITES
-        payload.external_id = payload.external_id.strip().lower()
-        design_spec = SITES.get(payload.external_id)
+        external_id = external_id.lower()
+        if external_id not in SITES:
+            try:
+                url = urlsplit(external_id)
+                if url.scheme in {"http", "https"} and url.hostname and not url.username:
+                    host = url.hostname.removeprefix("www.")
+                    external_id = next(
+                        (key for key, spec in SITES.items() if urlsplit(spec["site_url"]).netloc.removeprefix("www.") == host),
+                        external_id,
+                    )
+            except ValueError:
+                pass
+        design_spec = SITES.get(external_id)
         if design_spec is None:
             raise HTTPException(422, f"审美站点只支持：{', '.join(SITES)}")
-    existing = db.execute(
-        select(Feed).where(Feed.kind == payload.kind, Feed.external_id == payload.external_id)
-    ).scalar_one_or_none()
-    if existing:
-        raise HTTPException(409, "feed already exists")
+    existing = select(Feed.id).where(Feed.kind == payload.kind, identifier == external_id).limit(1)
+    if db.scalar(existing) is not None:
+        raise HTTPException(409, "这个渠道已经添加")
 
-    if payload.folder:
-        _ensure_folder(db, payload.folder)
+    if folder:
+        _ensure_folder(db, folder)
+    if payload.module_id is not None and db.get(ChannelModule, payload.module_id) is None:
+        raise HTTPException(404, "没有这个模块")
 
+    title = (payload.title or "").strip()
     feed = Feed(
         kind=payload.kind,
-        external_id=payload.external_id,
-        title=payload.title or payload.external_id,
-        folder=payload.folder,
-        sort_order=_next_feed_order(db, payload.folder),
-        pain_scan=_pain_by_default(payload.kind, payload.external_id),
+        external_id=external_id,
+        title=title or external_id[:300],
+        folder=folder,
+        sort_order=_next_feed_order(db, folder),
+        is_active=payload.is_active,
+        pain_scan=_pain_by_default(payload.kind, external_id) if payload.pain_scan is None else payload.pain_scan,
+        module_id=payload.module_id,
     )
-    feed.ai_page_enabled = ai_pages.github_source(feed)
+    feed.ai_page_enabled = ai_pages.github_source(feed) if payload.ai_page_enabled is None else payload.ai_page_enabled
+    if payload.kind is FeedKind.twitter:
+        feed.site_url = f"https://x.com/{external_id}"
     if design_spec is not None:
         feed.site_url = design_spec["site_url"]
-        if not payload.title:
+        if not title:
             feed.title = design_spec["title"]
     db.add(feed)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        if db.scalar(existing) is not None:
+            raise HTTPException(409, "这个渠道已经添加") from exc
+        raise
     db.refresh(feed)
-    background_tasks.add_task(_initial_feed_fetch, feed.id)
+    if feed.is_active and feed.kind in {FeedKind.rss, FeedKind.website}:
+        background_tasks.add_task(_initial_feed_fetch, feed.id)
     return _feed_out(feed)
 
 
-# 审美专栏的图片转发。Awwwards 的作品图防盗链：浏览器跨站加载图片（Sec-Fetch-Site: cross-site）一律 403，
-# 所以 <img> 直连在阅读器里永远是破图。服务器端用中性 UA 去取（实测：假装 Chrome 却没有浏览器那套请求头
-# 也是 403，中性 UA 是 200）。只放行防盗链的那几个域名，别成了谁都能用的开放代理。
-_DESIGN_IMAGE_HOSTS = ("awwwards.com",)
-_DESIGN_IMAGE_MAX = 8 * 1024 * 1024
+@router.get("/design/assets/{key}.webp")
+def design_asset(key: str) -> FileResponse:
+    path = design_images.asset_path(key)
+    if path is None or not path.is_file():
+        raise HTTPException(404, "封面还未归档")
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/design/image")
-def design_image(url: str = Query(min_length=8, max_length=2000)) -> Response:
-    from urllib.parse import urlsplit
-    from ..collectors.base import NEUTRAL_USER_AGENT
-    parts = urlsplit(url)
-    host = (parts.hostname or "").lower()
-    if parts.scheme != "https" or not any(host == h or host.endswith("." + h) for h in _DESIGN_IMAGE_HOSTS):
-        raise HTTPException(400, "只转发审美专栏里防盗链站点的图片")
-    try:
-        with http_client(30, url) as client:
-            resp = client.get(url, headers={"User-Agent": NEUTRAL_USER_AGENT, "Accept": "image/*"})
-    except httpx.HTTPError as exc:
-        raise HTTPException(502, f"取图失败：{type(exc).__name__}") from exc
-    media = resp.headers.get("content-type", "").split(";")[0].strip().lower()
-    if resp.status_code != 200 or not media.startswith("image/"):
-        raise HTTPException(502, f"图片站返回 HTTP {resp.status_code}")
-    if len(resp.content) > _DESIGN_IMAGE_MAX:
-        raise HTTPException(502, "图片超过 8 MB")
-    return Response(resp.content, media_type=media, headers={"Cache-Control": "private, max-age=604800, immutable"})
+def design_image(url: str = Query(min_length=8, max_length=2000)) -> FileResponse:
+    return design_asset(design_images.key_for(url))
 
 
 class FeedPatch(BaseModel):
@@ -361,6 +424,8 @@ class FeedPatch(BaseModel):
     ai_page_enabled: bool | None = None
     ai_page_prompt: str | None = Field(default=None, max_length=3000)
     is_favorite: bool | None = None
+    # 移进哪个模块；0 = 移出模块，None = 不改。
+    module_id: int | None = Field(default=None, ge=0)
 
 
 @router.patch("/feeds/{feed_id}", response_model=FeedOut)
@@ -392,6 +457,10 @@ def update_feed(feed_id: int, payload: FeedPatch, db: Session = Depends(get_db))
         feed.ai_page_prompt = payload.ai_page_prompt.strip() or None
     if payload.is_favorite is not None:
         feed.is_favorite = payload.is_favorite
+    if payload.module_id is not None:
+        if payload.module_id and db.get(ChannelModule, payload.module_id) is None:
+            raise HTTPException(404, "没有这个模块")
+        feed.module_id = payload.module_id or None
     if payload.folder is not None:
         target = payload.folder.strip() or None
         if target != feed.folder:
@@ -552,6 +621,7 @@ class EntryFilters(BaseModel):
     folder: str | None = None
     folder_id: int | None = Field(default=None, ge=1)
     kind: FeedKind | None = None
+    module_id: int | None = Field(default=None, ge=1)
     unread_only: bool = False
     starred_only: bool = False
     pain_only: bool = False
@@ -570,6 +640,8 @@ def _entry_conditions(filters: EntryFilters) -> list:
         conditions.append(Feed.folder == filters.folder)
     if filters.kind is not None:
         conditions.append(Feed.kind == filters.kind)
+    if filters.module_id is not None:
+        conditions.append(Feed.module_id == filters.module_id)
     if filters.unread_only:
         conditions.append(Entry.is_read.is_(False))
     if filters.starred_only:
@@ -865,8 +937,15 @@ def _ensure_folder(db: Session, name: str) -> Folder:
         return folder
     last = db.scalar(select(func.max(Folder.sort_order)))
     folder = Folder(name=name, sort_order=(last or 0) + 1)
-    db.add(folder)
-    db.flush()
+    try:
+        with db.begin_nested():
+            db.add(folder)
+            db.flush()
+    except IntegrityError:
+        existing = db.scalar(select(Folder).where(Folder.name == name))
+        if existing is None:
+            raise
+        return existing
     return folder
 
 

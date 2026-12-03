@@ -5,6 +5,7 @@ import android.app.AlertDialog
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Color
 import android.graphics.Typeface
 import android.net.Uri
 import android.net.http.SslError
@@ -12,10 +13,10 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Process
 import android.text.InputType
-import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.ServiceWorkerClient
@@ -34,9 +35,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageButton
 import android.widget.LinearLayout
-import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
@@ -46,6 +45,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.edit
 import androidx.core.net.toUri
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import java.io.ByteArrayInputStream
 
@@ -57,6 +57,7 @@ class MainActivity : ComponentActivity() {
     private lateinit var content: FrameLayout
     private lateinit var web: WebView
     private lateinit var downloads: Downloads
+    private lateinit var updater: AppUpdater
     private lateinit var errorPanel: LinearLayout
     private lateinit var errorMessage: TextView
     private var loadingUrl: String? = null
@@ -90,6 +91,7 @@ class MainActivity : ComponentActivity() {
             ?: checkNotNull(ServerAddress.parse(DEFAULT_SERVER_URL))
         allowedOrigin = server.origin
         downloads = Downloads(this)
+        updater = AppUpdater(this)
         CookieManager.getInstance().setAcceptCookie(true)
         setContentView(createLayout())
         createWebView()
@@ -131,6 +133,14 @@ class MainActivity : ComponentActivity() {
         ViewCompat.requestApplyInsets(root)
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!clearingLogin) updater.onResume(server.origin, updateAccounts())
+    }
+
+    /** 当前服务器领域下已输入的 HTTP Basic 登录，给更新下载用（和网页下载同一套）。 */
+    private fun updateAccounts() = sessionCredentials.filterKeys { it.origin == server.origin }.mapKeys { it.key.realm }
+
     override fun onStop() {
         CookieManager.getInstance().flush()
         super.onStop()
@@ -141,6 +151,7 @@ class MainActivity : ComponentActivity() {
         pendingFiles?.onReceiveValue(null)
         pendingFiles = null
         downloads.close()
+        updater.close()
         popups.toList().forEach(::destroyPopup)
         (web.parent as? FrameLayout)?.removeView(web)
         web.destroy()
@@ -152,18 +163,6 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundResource(R.color.native_surface)
         }
-        val bar = FrameLayout(this)
-        val menuButton = ImageButton(this).apply {
-            contentDescription = getString(R.string.more)
-            setImageResource(R.drawable.ic_more)
-            val background = TypedValue()
-            theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, background, true)
-            setBackgroundResource(background.resourceId)
-            setOnClickListener { showMenu(it) }
-        }
-        bar.addView(menuButton, FrameLayout.LayoutParams(dp(48), dp(48), Gravity.END or Gravity.CENTER_VERTICAL))
-        root.addView(bar, LinearLayout.LayoutParams(-1, dp(48)))
-        root.addView(View(this).apply { setBackgroundResource(R.color.native_edge) }, LinearLayout.LayoutParams(-1, dp(1)))
         content = FrameLayout(this)
         root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -206,18 +205,6 @@ class MainActivity : ComponentActivity() {
             WindowInsetsCompat.CONSUMED
         }
         return root
-    }
-
-    private fun showMenu(anchor: View) {
-        PopupMenu(this, anchor).apply {
-            menu.add(0, 1, 0, R.string.settings)
-            menu.add(0, 2, 1, R.string.clear_login)
-            setOnMenuItemClickListener {
-                if (it.itemId == 1) showServerSettings() else confirmClearLogin()
-                true
-            }
-            show()
-        }
     }
 
     private fun showServerSettings() {
@@ -298,6 +285,8 @@ class MainActivity : ComponentActivity() {
                 allowContentAccess = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 setSupportMultipleWindows(true)
+                // 网页靠这个标识知道自己在 App 里：显示「手机 App」设置、上报主题底色。
+                userAgentString = "$userAgentString InfoHubAndroid/1.1.0"
             }
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             webViewClient = ReaderClient(origin)
@@ -368,6 +357,14 @@ class MainActivity : ComponentActivity() {
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             val url = request.url.toString()
             if (!request.isForMainFrame) return blocksHttp(request.url, origin)
+            if (request.url.scheme == APP_SCHEME) {
+                if (request.hasGesture()) when (request.url.host) {
+                    "server-settings" -> showServerSettings()
+                    "clear-login" -> confirmClearLogin()
+                    "check-update" -> updater.check(server.origin, updateAccounts(), manual = true)
+                }
+                return true
+            }
             if (Origin.from(url) != origin) {
                 openExternal(url)
                 return true
@@ -500,6 +497,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private inner class ReaderChromeClient : WebChromeClient() {
+        override fun onConsoleMessage(message: ConsoleMessage): Boolean {
+            val text = message.message()
+            if (!text.startsWith(CHROME_PREFIX)) return false
+            applyChrome(text.removePrefix(CHROME_PREFIX))
+            return true
+        }
+
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: android.os.Message): Boolean {
             if (view !== web || !isUserGesture || clearingLogin) return false
             val popup = WebView(this@MainActivity).apply {
@@ -597,9 +601,24 @@ class MainActivity : ComponentActivity() {
         setPadding(dp(24), dp(8), dp(24), 0)
     }
 
+    /** 网页上报「顶边底色|light 或 dark」，状态栏、导航栏区域和图标明暗跟着变，不再和网页主题打架。 */
+    private fun applyChrome(payload: String) {
+        val parts = payload.split("|")
+        val color = runCatching { Color.parseColor(parts.getOrNull(0).orEmpty()) }.getOrNull() ?: return
+        val light = parts.getOrNull(1) != "dark"
+        root.setBackgroundColor(color)
+        web.setBackgroundColor(color)
+        WindowCompat.getInsetsController(window, root).apply {
+            isAppearanceLightStatusBars = light
+            isAppearanceLightNavigationBars = light
+        }
+    }
+
     private fun dp(value: Int) = (value * resources.displayMetrics.density + 0.5f).toInt()
 
     private companion object {
+        const val APP_SCHEME = "infohub-app"
+        const val CHROME_PREFIX = "infohub-chrome:"
         val VIDEO_PATH = Regex("/api/createhub/tasks/[0-9]+/video$")
         val sessionCredentials = mutableMapOf<AuthScope, BasicCredentials>()
         @Volatile var allowedOrigin: Origin? = null

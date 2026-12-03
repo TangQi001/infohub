@@ -325,7 +325,7 @@ export default function AccountsPage({ member = false }: { member?: boolean }) {
 
 // ------------------------------------------------------------ 账号卡片 --
 
-function LoginBadge({ a }: { a: Account }) {
+export function LoginBadge({ a }: { a: Account }) {
   const when = a.checked_at ? ago(a.checked_at) : ''
   const title = [a.checked_at ? `检查于 ${fullTime(a.checked_at)}` : '', a.detail].filter(Boolean).join('\n')
   if (a.logged_in === true)
@@ -711,7 +711,7 @@ function AccountForm({
 const ACTIVE = new Set(['starting', 'waiting', 'checking'])
 const POLL_MS = 1200
 
-function LoginModal({
+export function LoginModal({
   account,
   onClose,
   onDone,
@@ -811,6 +811,7 @@ function LoginModal({
 
   // 对画面的操作：发出去不等结果（助手一秒内就照做，下一帧就能看到）。
   const [typed, setTyped] = useState('')
+  const [hideTyped, setHideTyped] = useState(false)
   const [pulse, setPulse] = useState<{ x: number; y: number; n: number } | null>(null)
   const send = (input: LoginInput) => {
     void accountsApi.loginInput(account.id, input).catch((e) => setErr(`操作没发出去：${errText(e)}`))
@@ -852,6 +853,8 @@ function LoginModal({
   const state = fresh ? st?.state ?? 'starting' : 'starting'
   const ended = !!err || (fresh && (state === 'failed' || state === 'cancelled'))
   const plat = account.platform_label
+  // X 不扫码：在画面里点输入框，下面输账号、密码（2026-12-03，信息渠道 → 社交媒体）。
+  const isX = account.platform === 'x'
 
   let headline: string
   let tone = 'text-ink'
@@ -870,7 +873,9 @@ function LoginModal({
   } else if (state === 'checking') {
     headline = '页面显示已经登录，正在检查…'
   } else if (state === 'waiting') {
-    headline = `用${plat} App 扫画面里的二维码；扫完要验证就在画面上操作`
+    headline = isX
+      ? '点画面里的输入框，在下面输入 X 的账号、密码，按「回车」；要验证码就照样输'
+      : `用${plat} App 扫画面里的二维码；扫完要验证就在画面上操作`
   } else {
     headline = '正在打开登录页…'
   }
@@ -887,7 +892,7 @@ function LoginModal({
         <div className="flex items-start gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold">
-              扫码登录 · {plat} · {account.name}
+              {isX ? '登录' : '扫码登录'} · {plat} · {account.name}
               <span className="ml-1.5 font-mono text-[11px] font-normal text-ink-soft">{account.key}</span>
             </h3>
             <p className={`mt-1 whitespace-pre-wrap leading-relaxed ${tone}`}>{headline}</p>
@@ -932,6 +937,8 @@ function LoginModal({
           <div className="space-y-2 rounded-md border border-line bg-surface-alt/40 p-2.5">
             <div className="flex flex-wrap items-center gap-2">
               <input
+                type={hideTyped ? 'password' : 'text'}
+                autoComplete="off"
                 value={typed}
                 onChange={(e) => setTyped(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && sendText()}
@@ -948,6 +955,10 @@ function LoginModal({
               <button onClick={() => send({ type: 'key', key: 'Backspace' })} className={btn}>
                 退格
               </button>
+              <label className="flex items-center gap-1 text-ink-soft">
+                <input type="checkbox" checked={hideTyped} onChange={(e) => setHideTyped(e.target.checked)} />
+                输密码时隐藏
+              </label>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-ink-soft">画面：</span>
@@ -960,11 +971,15 @@ function LoginModal({
           </div>
         )}
 
-        <p className="leading-relaxed text-[11px] text-ink-soft">
+        {isX ? <p className="leading-relaxed text-[11px] text-ink-soft">
+          画面是服务器上那个浏览器的实时截图（约每秒一张），在画面上点哪儿就点到哪儿。先点画面里的「手机号码、邮件地址或用户名」输入框，
+          在上面输入后按「回车」，再输入密码。登录成功后，采集用的 auth_token 会自动存进设置，推特账号和 X 搜索下一轮就用上；密码不保存。
+          没人操作的话 5 分钟后自动结束。
+        </p> : <p className="leading-relaxed text-[11px] text-ink-soft">
           画面是服务器上那个浏览器的实时截图（约每秒一张），在画面上点哪儿就点到哪儿。用手机 App 扫二维码；
           扫完如果要短信验证码、要点「确认」，先点画面里的输入框或按钮，再在上面输入。也可以直接用画面里的手机号 + 验证码登录。
           {plat}有时扫完还要在手机上点一下「确认登录」。没人操作的话 5 分钟后自动结束。
-        </p>
+        </p>}
 
         <div className="flex gap-2">
           {ended && (

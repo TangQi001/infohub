@@ -13,7 +13,7 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -51,8 +51,13 @@ def _mine(request: Request):
 
 
 @router.get("")
-def list_accounts(request: Request, for_task: int | None = None, db: Session = Depends(get_db)) -> dict:
-    """for_task：只列这条稿件能发的号（内容的主人的号，规则同发布队列）——管理员给成员的稿件点「通过」时用。"""
+def list_accounts(request: Request, for_task: int | None = None, scope: str = Query(default="publish", pattern="^(publish|collect)$"),
+                  db: Session = Depends(get_db)) -> dict:
+    """for_task：只列这条稿件能发的号（内容的主人的号，规则同发布队列）——管理员给成员的稿件点「通过」时用。
+
+    scope（2026-12-03）：publish = 发布用的号（发布中心的账号页、稿件台挑号）；collect = 采集用的号
+    （X 采集号、各平台的搜索号 radar），在「信息渠道 → 社交媒体」里管。两边互不出现。
+    """
     svc.ensure_seeded(db)
     db.commit()
     rows = db.execute(_mine(request)).scalars()
@@ -61,10 +66,12 @@ def list_accounts(request: Request, for_task: int | None = None, db: Session = D
 
         t = db.get(CreateTask, for_task)
         rows = svc.owner_accounts(db, t.owner_id) if t is not None else []
+    rows = [a for a in rows if svc.is_collect_account(a) == (scope == "collect")]
     conf = runtime_settings.load(db)
     mine = {a.id for a in svc.owner_accounts(db, principal_of(request).user_id)}
+    plats = svc.COLLECT_PLATFORMS if scope == "collect" else svc.PUBLISH_PLATFORMS
     return {
-        "platforms": [{"id": k, "label": v, "media": "video" if k in svc.PLATFORMS else "article"} for k, v in svc.ALL_PLATFORMS.items()],
+        "platforms": [{"id": k, "label": v, "media": svc.platform_media(k)} for k, v in plats.items()],
         "kinds": [{"id": k, "label": v} for k, v in svc.KINDS.items()],
         "route_mode": str(conf.get("createhub_account_route") or "default"),
         "accounts": [{**svc.account_out(a), "is_mine": a.id in mine} for a in rows],
@@ -264,7 +271,7 @@ def route_accounts(body: RouteIn, request: Request, db: Session = Depends(get_db
     只在调用的人自己能用的号里挑（和发布队列同一条规则：services/accounts.owner_accounts）。"""
     svc.ensure_seeded(db)
     db.commit()
-    plats = [p for p in body.platforms if p in svc.ALL_PLATFORMS]
+    plats = [p for p in body.platforms if p in svc.PUBLISH_PLATFORMS]  # 采集号（X）从不拿来发布
     conf = runtime_settings.load(db)
     p = principal_of(request)
     owner = p.user_id

@@ -2090,7 +2090,7 @@ function ModulePanel({
       {module.engine_config === 'beatreel' && (
         <Block title="引擎模型">
           <p className="text-ink-soft">写分镜、生图、配音和 AI 视频模型在设置中心统一配置。</p>
-          <button className="text-accent hover:underline" onClick={() => onOpenSettings('models', 'beatreel')}>出片引擎与模型 →</button>
+          <button className="text-accent hover:underline" onClick={() => onOpenSettings('models', 'beatreel')}>视频生成设置 →</button>
         </Block>
       )}
 

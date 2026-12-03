@@ -88,6 +88,22 @@ class Folder(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
+class ChannelModule(Base):
+    """「信息渠道」里用户自建的模块：一组网站的集合，例如「审美网站」（2026-12-03）。
+
+    和分组（Folder）是两个维度：分组是侧栏里怎么排，模块是这些网站属于哪个渠道、在设置里在哪管理、
+    侧栏「模块」里点进去只看它的内容。Feed.module_id 指向这里；删模块只把源的 module_id 清空，不删源。
+    """
+
+    __tablename__ = "channel_modules"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(60), unique=True)
+    icon: Mapped[str] = mapped_column(String(16), default="🧩")
+    sort_order: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class FeedKind(str, enum.Enum):
     rss = "rss"
     website = "website"
@@ -135,6 +151,8 @@ class Feed(Base):
     site_url: Mapped[str | None] = mapped_column(String(1000), default=None)
     icon_url: Mapped[str | None] = mapped_column(String(1000), default=None)
     folder: Mapped[str | None] = mapped_column(String(120), index=True, default=None)
+    # 属于哪个「信息渠道」模块（ChannelModule.id）；None = 不在任何自建模块里。不加外键：删模块时源降级成无模块。
+    module_id: Mapped[int | None] = mapped_column(Integer, index=True, default=None)
 
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
 

@@ -56,14 +56,14 @@ REGISTRY: tuple[ModuleInfo, ...] = (
         "collect.x", "X（推特）", "collect",
         "按账号拉时间线、按关键词搜帖子。用一个 X 账号的 auth_token 直接调 X 网页版接口（queryId 变了自己去网页版里找新的）。",
         ("worker",), ("backend/app/collectors/xweb.py", "backend/app/collectors/twitter.py", "backend/app/collectors/x_search.py"),
-        replaces="RSSHub（X 桥接）", settings=("collect", "radar"), tables=("feeds", "entries"),
+        replaces="RSSHub（X 桥接）", settings=("social", "accounts"), tables=("feeds", "entries"),
     ),
     ModuleInfo(
         "collect.social", "国内平台搜索", "collect",
         "小红书、抖音、B 站、快手按关键词搜笔记 / 视频：开平台自己的搜索页，读页面发出去的搜索请求的返回，不算签名。"
         "用标识叫 radar 的搜索号（B 站不登录也能搜）。",
         ("browser",), ("backend/app/modules/browser/search.py", "backend/app/modules/browser/collect.py"),
-        replaces="xiaohongshu-mcp、MediaCrawler", settings=("collect", "radar"), tables=("feeds", "entries"),
+        replaces="xiaohongshu-mcp、MediaCrawler", settings=("social", "accounts"), tables=("feeds", "entries"),
     ),
     ModuleInfo(
         "collect.uploads", "上传素材", "collect",
@@ -75,7 +75,7 @@ REGISTRY: tuple[ModuleInfo, ...] = (
         "process.ai", "AI 代理层", "process",
         "所有模型调用走 PydanticAI：供应商和 key 在后台填，按用户、按用途记用量。",
         ("api", "worker"), ("backend/app/services/agents/", "backend/app/services/llm.py"),
-        replaces="pi agent", settings=("models", "aiproviders"), tables=("ai_providers", "ai_usage"),
+        replaces="pi agent", settings=("providers", "aiproviders"), tables=("ai_providers", "ai_usage"),
     ),
     ModuleInfo(
         "process.digest", "翻译、摘要、痛点、日报", "process",

@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { KIND_LABEL, type Entry, type EntryQuery, type Feed } from '../lib/api'
+import { isDailyReport, KIND_LABEL, type Entry, type EntryQuery, type Feed, type Folder, type SourceModule } from '../lib/api'
 import FeedIcon from './FeedIcon'
 import Icon from './Icon'
 import { PainBadge } from './PainCard'
+import MobileChannelBar from './MobileChannelBar'
+import type { Selection } from './Sidebar'
 
 interface Props {
   onCollapse?: () => void
+  /** 窄屏频道条：当前选中的频道、分组、切换和打开完整侧栏。 */
+  channels?: { folders: Folder[]; modules?: SourceModule[]; selection: Selection; onSelect: (s: Selection) => void; onOpenNav: () => void }
   stats: { total: number; unread: number } | null
   query: EntryQuery
   markingRead: boolean
@@ -48,7 +52,7 @@ function relativeTime(iso: string): string {
 export default function EntryList({
   stats, query, markingRead, entries, feeds, activeId, loading, loadingMore, hasMore, error, unreadOnly, search,
   onSearch, onToggleUnreadOnly, onRefresh, onMarkRead, selected, onToggleSelect, onSelectAll, onClearSelection,
-  onOpen, onToggleStar, onLoadMore, onEntryMenu, onCollapse,
+  onOpen, onToggleStar, onLoadMore, onEntryMenu, onCollapse, channels,
 }: Props) {
   const siteUrls = useMemo(() => new Map(feeds.map((f) => [f.id, f.site_url])), [feeds])
   const feedIcons = useMemo(() => new Map(feeds.map((f) => [f.id, f.icon ?? null])), [feeds])
@@ -98,12 +102,13 @@ export default function EntryList({
   )
 
   return (
-    <section className="entry-list flex min-h-0 min-w-0 w-[24rem] shrink-0 flex-col" aria-label="文章列表" aria-busy={loading}>
+    <section className="entry-list flex min-h-0 min-w-0 w-[24rem] shrink-0 flex-col" aria-label="文章列表" aria-busy={loading} data-selecting={selecting ? 'true' : undefined}>
       <div ref={scrollRef} className="inbox-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <div className="inbox-search">
           <Icon name="search" size={16} />
           <input value={search} onChange={(e) => onSearch(e.target.value)} placeholder="搜索文章、关键词或译文" aria-label="搜索文章" type="search" />
         </div>
+        {channels && <MobileChannelBar feeds={feeds} {...channels} />}
         <header className="inbox-toolbar">
           <div className="inbox-tabs" role="group" aria-label="阅读筛选">
             <button onClick={() => { if (unreadOnly) onToggleUnreadOnly() }} aria-pressed={!unreadOnly}>全部<span>{stats?.total.toLocaleString() ?? '…'}</span></button>
@@ -147,12 +152,16 @@ export default function EntryList({
             </p>
           )}
 
-          {entries.map((entry) => (
-            <article
+          {entries.map((entry) => {
+            const dailyReport = isDailyReport(entry)
+            const translatedTitle = dailyReport ? null : entry.title_translated
+            const title = translatedTitle || entry.title
+            const preview = dailyReport ? (entry.content_html ? null : entry.content_text) : entry.translation || entry.content_text
+            return <article
               key={entry.id}
               data-entry={entry.id}
               tabIndex={0}
-              aria-label={entry.title_translated || entry.title}
+              aria-label={title}
               aria-current={entry.id === activeId ? 'true' : undefined}
               onKeyDown={(ev) => { if (ev.target === ev.currentTarget && ev.key === 'Enter') onOpen(entry) }}
               onClick={() => onOpen(entry)}
@@ -173,7 +182,7 @@ export default function EntryList({
                   className={`h-3.5 w-3.5 shrink-0 cursor-pointer accent-[var(--accent)] ${
                     selecting || selected.has(entry.id) ? '' : 'opacity-50 sm:opacity-0 group-hover/entry:opacity-100 group-focus-within/entry:opacity-100'
                   }`}
-                  aria-label={`勾选：${entry.title_translated || entry.title}`}
+                  aria-label={`勾选：${title}`}
                   title="勾选（按住 Shift 连选一段；快捷键 x）"
                 />
                 {!entry.is_read && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-accent" />}
@@ -201,17 +210,17 @@ export default function EntryList({
                   entry.is_read ? 'text-ink-soft' : 'font-semibold'
                 }`}
               >
-                {entry.title_translated || entry.title}
+                {title}
               </h3>
-              {entry.title_translated && entry.title_translated !== entry.title && (
+              {translatedTitle && translatedTitle !== entry.title && (
                 <p className="entry-original-title mt-1 line-clamp-1 text-xs text-ink-soft">{entry.title}</p>
               )}
-              {(entry.translation || entry.content_text) && (
-                <p className="entry-preview mt-2 line-clamp-2 text-xs leading-relaxed text-ink-soft">{entry.translation || entry.content_text}</p>
+              {preview && (
+                <p className="entry-preview mt-2 line-clamp-2 text-xs leading-relaxed text-ink-soft">{preview}</p>
               )}
-              <div className="entry-card-bottom"><span className="entry-kind">{KIND_LABEL[entry.feed_kind]}</span>{entry.translation && <span className="translation-badge"><Icon name="languages" size={11} />{entry.translation_is_partial ? '部分译文' : '双语'}</span>}{!entry.is_read && <span className="entry-unread-label">未读</span>}</div>
+              <div className="entry-card-bottom"><span className="entry-kind">{dailyReport ? '运营日报' : KIND_LABEL[entry.feed_kind]}</span>{!dailyReport && entry.translation && <span className="translation-badge"><Icon name="languages" size={11} />{entry.translation_is_partial ? '部分译文' : '双语'}</span>}{!entry.is_read && <span className="entry-unread-label">未读</span>}</div>
             </article>
-          ))}
+          })}
 
           <div className="py-5 text-center text-xs text-ink-soft">
             {loadingMore ? '加载中…' : hasMore && entries.length > 0 ? <button onClick={onLoadMore} disabled={loading} className="rounded-md border border-line px-4 py-2 hover:bg-surface-alt">加载更多</button> : entries.length > 0 ? `已显示全部 ${entries.length} 篇文章` : ''}

@@ -60,7 +60,7 @@ export default function Automations({ onTokens }: { onTokens: () => void }) {
             <p className="mt-2 text-sm text-ink-soft">查看本机定时任务及 InfoHub 自动化，按需启停。</p>
           </div>
           <button type="button" onClick={onTokens} className="flex items-center gap-2 rounded-lg border border-line bg-surface px-3 py-2 text-ink hover:bg-accent/10">
-            <Icon name="shield" size={16} /> API 与令牌
+            <Icon name="shield" size={16} /> API 令牌
           </button>
         </header>
         {error && <p role="alert" className="mb-4 text-sm text-red-600">{error}</p>}

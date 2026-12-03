@@ -8,6 +8,7 @@ headless 开关走。何时抓由 collectors/design.is_due 决定（和 worker �
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 
@@ -92,6 +93,7 @@ async def dribbble_popular() -> list[EntryDraft]:
         ))
     if not drafts:
         raise TransientFetchError("Dribbble 页面打开了，但没认出作品卡片（页面结构可能变了）")
+    await asyncio.to_thread(design_sites.cache_covers, [draft.content_html for draft in drafts])
     return drafts
 
 

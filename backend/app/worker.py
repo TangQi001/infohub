@@ -124,6 +124,21 @@ def collect_kind(kind: FeedKind) -> None:
 # 审美专栏：RSS 失败（403 / 超时）后隔多久再试。只在进程里记，重启就清。
 DESIGN_RETRY_SECONDS = 30 * 60
 _design_retry_at: dict[int, float] = {}
+_design_cover_cursor: int | None = None
+
+
+def backfill_design_covers() -> None:
+    """Work through existing covers in small batches, newest entries first."""
+    global _design_cover_cursor
+    query = (select(Entry.id, Entry.content_html).join(Feed)
+             .where(Feed.kind == FeedKind.design, Entry.content_html.is_not(None))
+             .order_by(Entry.id.desc()).limit(32))
+    if _design_cover_cursor is not None:
+        query = query.where(Entry.id < _design_cover_cursor)
+    with session_scope() as db:
+        rows = db.execute(query).all()
+    design_sites.cache_covers(body for _, body in rows)
+    _design_cover_cursor = rows[-1][0] if rows else None
 
 
 def design_pass() -> None:
@@ -146,6 +161,7 @@ def design_pass() -> None:
                 run_collector(db, collector, feed)
                 if feed.last_error:
                     _design_retry_at[feed_id] = time.time() + DESIGN_RETRY_SECONDS
+        backfill_design_covers()
     except Exception:
         logger.exception("design pass failed")
 

@@ -1,11 +1,11 @@
 import {
   Activity, Archive, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight,
-  BookOpen, Check, CheckCheck, ChevronDown, ChevronRight, CircleHelp,
-  Clock3, Command, Compass, Database, ExternalLink, FileText, Folder,
+  BookOpen, Check, CheckCheck, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleHelp,
+  Clock3, Command, Compass, Database, ExternalLink, Eye, FileText, Folder,
   CodeXml, Globe2, GripVertical, House, Inbox, Languages, LayoutDashboard,
-  Library, ListFilter, Menu, Monitor, Moon, MoreHorizontal, Network,
-  PanelsTopLeft, Plus, Radar, RefreshCw, Rss, Search, Send, Settings2,
-  ShieldCheck, SlidersHorizontal, Sparkles, Star, Sun, Video, X,
+  Library, ListFilter, Menu, MessageCircle, Monitor, Moon, MoreHorizontal, Network,
+  PanelsTopLeft, Pause, Pencil, Play, Plus, Radar, RefreshCw, Rss, Search, Send, Settings2,
+  ShieldCheck, SlidersHorizontal, Sparkles, Star, Sun, Trash2, Video, X,
   type LucideProps,
 } from 'lucide-react'
 
@@ -13,12 +13,14 @@ const icons = {
   activity: Activity, archive: Archive, download: ArrowDownToLine,
   back: ArrowLeft, arrow: ArrowRight, arrowUp: ArrowUpRight, book: BookOpen,
   check: Check, checks: CheckCheck, down: ChevronDown, right: ChevronRight,
+  collapseAll: ChevronsDownUp, expandAll: ChevronsUpDown,
   help: CircleHelp, clock: Clock3, command: Command, compass: Compass,
   database: Database, external: ExternalLink, file: FileText, folder: Folder,
   github: CodeXml, globe: Globe2, grip: GripVertical, home: House, inbox: Inbox,
   languages: Languages, dashboard: LayoutDashboard, library: Library,
-  filter: ListFilter, menu: Menu, monitor: Monitor, moon: Moon,
+  filter: ListFilter, menu: Menu, message: MessageCircle, monitor: Monitor, moon: Moon,
   more: MoreHorizontal, network: Network, panels: PanelsTopLeft, plus: Plus,
+  eye: Eye, pause: Pause, edit: Pencil, play: Play, trash: Trash2,
   radar: Radar, refresh: RefreshCw, rss: Rss, search: Search, send: Send,
   settings: Settings2, shield: ShieldCheck, sliders: SlidersHorizontal,
   sparkles: Sparkles, star: Star, sun: Sun, video: Video, close: X,
@@ -41,6 +43,8 @@ const symbolMap: Record<string, IconName> = {
   '🧭':'compass','📚':'library','📡':'rss','🔀':'network','🎬':'video','📤':'send',
   '🗂️':'archive','📝':'file','🚀':'send','⚙️':'settings','🗺️':'globe',
   '📥':'download','🌐':'languages','📬':'inbox','🔥':'activity','⏱':'clock',
+  '🤖':'sparkles','🧪':'activity','💡':'sun','📈':'activity','💰':'database','🌍':'globe',
+  '💬':'message',
 }
 export function SymbolIcon({ symbol, size = 17 }: { symbol: string; size?: number }) {
   return <Icon name={symbolMap[symbol] || 'folder'} size={size} />

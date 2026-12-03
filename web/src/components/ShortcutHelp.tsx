@@ -1,3 +1,5 @@
+import { formatHotkey } from '../lib/hotkey'
+
 const SHORTCUTS: [string, string][] = [
   ['j / ↓', '下一篇'],
   ['k / ↑', '上一篇'],
@@ -13,7 +15,8 @@ const SHORTCUTS: [string, string][] = [
   ['Esc', '关闭'],
 ]
 
-export default function ShortcutHelp({ onClose }: { onClose: () => void }) {
+export default function ShortcutHelp({ onClose, issueHotkey }: { onClose: () => void; issueHotkey?: string }) {
+  const shortcuts: [string, string][] = issueHotkey ? [...SHORTCUTS.slice(0, -2), [formatHotkey(issueHotkey), '快速创建 GitHub Issue（可在设置里改）'], ...SHORTCUTS.slice(-2)] : SHORTCUTS
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
@@ -31,7 +34,7 @@ export default function ShortcutHelp({ onClose }: { onClose: () => void }) {
           </button>
         </div>
         <dl className="space-y-1.5 text-sm">
-          {SHORTCUTS.map(([key, label]) => (
+          {shortcuts.map(([key, label]) => (
             <div key={key} className="flex items-center justify-between gap-4">
               <dt className="text-ink-soft">{label}</dt>
               <dd>

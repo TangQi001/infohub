@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import DOMPurify from 'dompurify'
-import { api, KIND_LABEL, type ClientConfig, type Entry } from '../lib/api'
+import { api, designCoverUrl, isDailyReport, KIND_LABEL, type ClientConfig, type Entry } from '../lib/api'
 import PainCard from './PainCard'
 import AIPage from './AIPage'
 import ToolTopicBoard from './ToolTopicBoard'
@@ -22,15 +22,25 @@ interface Props {
 type ReadingMode = 'translation' | 'original' | 'both' | 'ai'
 type Enrichment = 'summary' | 'translation'
 
-function safeBody(html: string, source: string | null): string {
-  const doc = new DOMParser().parseFromString(DOMPurify.sanitize(html, {
+function safeBody(html: string, source: string | null, design: boolean): string {
+  const body = document.createElement('template')
+  body.innerHTML = DOMPurify.sanitize(html, {
     FORBID_TAGS: ['style', 'form', 'input', 'button', 'iframe', 'object', 'embed'],
     FORBID_ATTR: ['style', 'class', 'id'],
-  }), 'text/html')
-  for (const element of doc.querySelectorAll('a[href], img[src]')) {
+  })
+  for (const element of body.content.querySelectorAll('a[href], img[src]')) {
     const attr = element.tagName === 'A' ? 'href' : 'src'
     try {
-      const url = new URL(element.getAttribute(attr)!, source || window.location.href)
+      let src = element.getAttribute(attr)!
+      let base = source || window.location.href
+      if (design && attr === 'src') {
+        const cover = designCoverUrl(src)
+        if (!cover) { element.remove(); continue }
+        src = cover
+        base = window.location.href
+        element.removeAttribute('srcset')
+      }
+      const url = new URL(src, base)
       if (!['http:', 'https:', 'mailto:'].includes(url.protocol)) { element.removeAttribute(attr); continue }
       element.setAttribute(attr, url.href)
       if (attr === 'href') {
@@ -47,7 +57,7 @@ function safeBody(html: string, source: string | null): string {
       }
     } catch { element.removeAttribute(attr) }
   }
-  return doc.body.innerHTML
+  return body.innerHTML
 }
 
 function languageName(code: string): string {
@@ -124,7 +134,9 @@ export default function Reader({ entry, config, prefs, onBack, onToggleRead, onT
   const aiAttempt = useRef('')
   const activeEntryId = useRef(entry?.id)
   activeEntryId.current = entry?.id
-  const html = useMemo(() => entry?.content_html ? safeBody(entry.content_html, entry.page_final_url || entry.url) : '', [entry?.content_html, entry?.url, entry?.page_final_url])
+  const html = useMemo(() => entry?.content_html
+    ? safeBody(entry.content_html, entry.page_final_url || entry.url, entry.feed_kind === 'design')
+    : '', [entry?.content_html, entry?.url, entry?.page_final_url, entry?.feed_kind])
   useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
 
   const enrich = useCallback(async (what: Enrichment, id: number) => {
@@ -151,7 +163,8 @@ export default function Reader({ entry, config, prefs, onBack, onToggleRead, onT
 
   // 热点工具选题（tool-scout）：正文换成可操作的选题看板，AI 摘要 / 翻译 / 页面版都不适用。
   const isToolTopics = entry?.feed_kind === 'push' && entry?.author === 'ToolScout'
-  const isOperationalReport = entry?.feed_kind === 'push' && (entry?.author === 'PublishHub' || isToolTopics)
+  const dailyReport = isDailyReport(entry)
+  const isOperationalReport = dailyReport || isToolTopics
   const entryId = entry?.id
   useEffect(() => {
     aiAttempt.current = ''
@@ -287,7 +300,7 @@ export default function Reader({ entry, config, prefs, onBack, onToggleRead, onT
   const button = 'reader-tool inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 hover:bg-surface-alt disabled:opacity-40'
   const url = entry.url && /^https?:\/\//i.test(entry.url) ? entry.url : null
   const translationLabel = languageName(entry.translation_target_lang || target)
-  const original = html ? <div className="article-body" dangerouslySetInnerHTML={{ __html: html }} />
+  const original = html ? <div className={`article-body${dailyReport ? ' daily-report-body' : ''}`} dangerouslySetInnerHTML={{ __html: html }} />
     : entry.content_text ? <div className="article-body whitespace-pre-wrap">{entry.content_text}</div>
     : <p className="text-sm text-ink-soft">订阅源里没有正文内容。{url && <a href={url} target="_blank" rel="noopener noreferrer" className="ml-1 text-accent underline">到原网页阅读</a>}</p>
   return (
@@ -295,8 +308,8 @@ export default function Reader({ entry, config, prefs, onBack, onToggleRead, onT
       <header className="reader-toolbar flex flex-wrap items-center gap-2 border-b border-line px-4 py-2 text-xs text-ink-soft">
         <button onClick={onBack} className={`${button} reader-back`} aria-label="返回文章列表"><Icon name="back" size={15} /> 列表</button>
         <span className="min-w-0 flex-1 truncate">{entry.feed_title} · {isOperationalReport ? '运营日报' : KIND_LABEL[entry.feed_kind]}</span>
-        <div className="flex flex-wrap items-center gap-1">
-          {url && config?.webpage_fetch_enabled !== false && <button onClick={() => void fetchPage(entry.id, true)} disabled={pagePending || busy !== null} className={button}><Icon name="refresh" size={14} className={pagePending ? 'animate-spin' : ''} />{pagePending ? '读取网页中…' : entry.page_fetched_at ? '更新全文' : '抓取全文'}</button>}
+        <div className="reader-actions flex flex-wrap items-center gap-1">
+          {!isOperationalReport && url && config?.webpage_fetch_enabled !== false && <button onClick={() => void fetchPage(entry.id, true)} disabled={pagePending || busy !== null} className={button}><Icon name="refresh" size={14} className={pagePending ? 'animate-spin' : ''} />{pagePending ? '读取网页中…' : entry.page_fetched_at ? '更新全文' : '抓取全文'}</button>}
           {!isOperationalReport && config?.ai_enabled && <button onClick={() => void enrich('summary', entry.id)} disabled={busy !== null || pagePending} className={button}><Icon name="sparkles" size={14} />{busy === 'summary' ? '生成中…' : 'AI 摘要'}</button>}
           {!isOperationalReport && config?.translate_enabled && <button onClick={() => void enrich('translation', entry.id)} disabled={busy !== null || pagePending} className={`${button} text-accent`} title={`翻译为${languageName(target)}${config.translate_ai_fallback ? '；免费服务不可用时使用已配置 AI，用量计入 AI 统计' : ''}`}>
             <Icon name="languages" size={14} />{busy === 'translation' ? '翻译中…' : partial ? '补全译文' : wrongLanguage ? '更新译文' : translated ? '检查译文' : '翻译全文'}
@@ -307,12 +320,14 @@ export default function Reader({ entry, config, prefs, onBack, onToggleRead, onT
             setBusy('video')
             void onMakeVideo(entry).finally(() => { busyRef.current = false; if (mounted.current) setBusy(null) })
           }} disabled={busy !== null} className={button}><Icon name="video" size={14} />{busy === 'video' ? '排队中…' : '做成视频'}</button>}
+        </div>
+        <div className="reader-quick flex items-center gap-1">
           <button onClick={() => onToggleStar(entry)} className={`${button} ${entry.is_starred ? 'text-accent' : ''}`} aria-label={entry.is_starred ? '取消收藏' : '收藏文章'} aria-pressed={entry.is_starred}><Icon name="star" size={14} className={entry.is_starred ? 'fill-current' : ''} /><span className="reader-optional-label">{entry.is_starred ? '已收藏' : '收藏'}</span></button>
           <button onClick={() => onToggleRead(entry)} className={button} aria-label={entry.is_read ? '标为未读' : '标为已读'} title={entry.is_read ? '标为未读' : '标为已读'}><Icon name="check" size={14} /><span className="reader-optional-label">{entry.is_read ? '标为未读' : '标为已读'}</span></button>
         </div>
       </header>
       <div className="reader-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <article className={`reader-paper mx-auto px-5 py-8 sm:px-8 ${shownMode === 'both' || isToolTopics ? 'max-w-6xl' : 'max-w-3xl'}`}>
+        <article className={`reader-paper mx-auto px-5 py-8 sm:px-8 ${shownMode === 'both' || isToolTopics ? 'max-w-6xl' : dailyReport ? 'max-w-4xl' : 'max-w-3xl'}`}>
           <p className="reader-source-label"><span />{entry.feed_title}</p>
           <h1 className="reader-title break-words text-2xl font-semibold leading-snug tracking-tight">{shownMode === 'ai' ? entry.ai_page?.title || entry.title_translated || entry.title : shownMode === 'original' ? entry.title : entry.title_translated || entry.title}</h1>
           {shownMode !== 'original' && entry.title_translated && entry.title_translated !== entry.title && <p className="mt-2 text-sm leading-relaxed text-ink-soft">{entry.title}</p>}

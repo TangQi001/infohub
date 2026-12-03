@@ -342,7 +342,8 @@ def _node_table() -> str:
 def _account_table(db: Session) -> str:
     rows = db.execute(select(SocialAccount).order_by(SocialAccount.platform, SocialAccount.id)).scalars()
     lines = [f"- {a.platform}（{PLATFORMS.get(a.platform, a.platform)}）key={a.key} {a.name}"
-             f"{'（默认号）' if a.is_default else ''}{' 定位：' + a.note if a.note else ''}" for a in rows]
+             f"{'（默认号）' if a.is_default else ''}{' 定位：' + a.note if a.note else ''}" for a in rows
+             if a.platform != "x"]  # X 是采集号，不能当发布目标
     return "\n".join(lines) or "（还没建账号：targets 的值用 default）"
 
 

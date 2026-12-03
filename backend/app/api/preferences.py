@@ -30,3 +30,13 @@ def put_preferences(body: dict, request: Request, db: Session = Depends(get_db))
         raise HTTPException(400, str(exc)) from exc
     db.commit()
     return result
+
+
+@router.patch("")
+def patch_preferences(body: dict, request: Request, db: Session = Depends(get_db)):
+    try:
+        result = user_preferences.save(db, principal_of(request).user_id, body, partial=True)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    db.commit()
+    return result

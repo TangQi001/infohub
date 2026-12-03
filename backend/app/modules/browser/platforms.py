@@ -148,6 +148,26 @@ async def _bili_check(state: dict | None) -> tuple[bool | None, str]:
     return False, "登录失效：B 站说没登录"
 
 
+# ------------------------------------------------------------------ X（采集号，2026-12-03）
+# 只为拿 auth_token：推特账号、X 搜索的采集都靠它（collectors/xweb.py 用它换 ct0）。
+# 登录好没有就看 x.com 的 auth_token cookie；检查也只看它在不在——真失效时采集那边会报「换不到 ct0」。
+def x_auth_token(state: dict | None) -> str:
+    for c in (state or {}).get("cookies") or []:
+        if c.get("name") == "auth_token" and (c.get("domain") or "").lstrip(".").endswith(("x.com", "twitter.com")):
+            return str(c.get("value") or "")
+    return ""
+
+
+async def _x_done(page: Any) -> bool:
+    return bool(x_auth_token({"cookies": await page.context.cookies()}))
+
+
+async def _x_check(state: dict | None) -> tuple[bool | None, str]:
+    if not x_auth_token(state):
+        return False, "还没有登录态（没有 auth_token）"
+    return True, "登录有效（拿到了 auth_token，推特账号和 X 搜索会用它）"
+
+
 # ------------------------------------------------------------------ 图文平台
 def _article(pid: str) -> tuple[str, Callable, Callable]:
     from ..publish.articles import PLATFORMS as ARTICLES
@@ -187,6 +207,8 @@ def _build() -> dict[str, Platform]:
                  ('div.login-scan-box', 'div[class*="qrcode"]', 'canvas'), _bili_done, _bili_check),
         Platform("zhihu", "知乎", "article", zh_url, (), zh_done, zh_check),
         Platform("csdn", "CSDN", "article", cs_url, ('div.login-box',), cs_done, cs_check),
+        Platform("x", "X", "collect", "https://x.com/i/flow/login",
+                 ('input[autocomplete="username"]', 'input[name="password"]', 'input[name="text"]'), _x_done, _x_check),
     )}
 
 

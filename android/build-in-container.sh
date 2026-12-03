@@ -80,6 +80,14 @@ chmod 600 "$keystore" "$INFOHUB_SIGNING_PROPERTIES"
 ./gradlew --no-daemon --console=plain --project-cache-dir /cache/project \
     -Pkotlin.project.persistent.dir=/cache/kotlin :app:lintRelease :app:assembleRelease
 
+# 版本号只在 app/build.gradle.kts 里写一次；发布文件名、校验和更新清单都从它来。
+version_code=$(sed -n 's/^ *versionCode = \([0-9][0-9]*\).*/\1/p' app/build.gradle.kts)
+version_name=$(sed -n 's/^ *versionName = "\([^"]*\)".*/\1/p' app/build.gradle.kts)
+if [[ -z $version_code || -z $version_name ]]; then
+    printf 'Cannot read versionCode/versionName from app/build.gradle.kts.\n' >&2
+    exit 1
+fi
+
 apk=app/build/outputs/apk/release/app-release.apk
 if ! "$build_tools/apksigner" verify --print-certs "$apk" >/dev/null; then
     printf 'APK signature verification failed.\n' >&2
@@ -89,20 +97,38 @@ printf 'APK signature verification passed.\n'
 badging=$("$build_tools/aapt2" dump badging "$apk")
 printf '%s\n' "$badging" | sed -n -e '/^package:/p' -e '/^minSdkVersion:/p' \
     -e '/^targetSdkVersion:/p' -e '/^uses-permission/p' -e '/^application-label:/p'
-grep -Fq "package: name='io.infohub.reader' versionCode='1' versionName='1.0.0'" <<< "$badging"
+grep -Fq "package: name='io.infohub.reader' versionCode='$version_code' versionName='$version_name'" <<< "$badging"
 grep -Fxq "minSdkVersion:'26'" <<< "$badging"
 grep -Fxq "targetSdkVersion:'36'" <<< "$badging"
 grep -Fxq "application-label:'InfoHub'" <<< "$badging"
 expected_permissions=$(printf '%s\n' \
     "uses-permission: name='android.permission.INTERNET'" \
+    "uses-permission: name='android.permission.REQUEST_INSTALL_PACKAGES'" \
     "uses-permission: name='io.infohub.reader.DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION'")
 if [[ $(sed -n '/^uses-permission/p' <<< "$badging" | LC_ALL=C sort) != "$expected_permissions" ]]; then
     printf 'APK permissions differ from the expected manifest.\n' >&2
     exit 1
 fi
 
-staging=$(mktemp /output/.infohub-1.0.0.XXXXXXXX)
+apk_name="infohub-$version_name.apk"
+staging=$(mktemp "/output/.infohub-$version_name.XXXXXXXX")
 trap 'rm -f -- "$staging"' EXIT
 install -m 644 "$apk" "$staging"
-mv -f "$staging" /output/infohub-1.0.0.apk
-printf 'Published infohub-1.0.0.apk (%s bytes).\n' "$(stat -c '%s' /output/infohub-1.0.0.apk)"
+mv -f "$staging" "/output/$apk_name"
+printf 'Published %s (%s bytes).\n' "$apk_name" "$(stat -c '%s' "/output/$apk_name")"
+
+# 手机 App 的自动更新读这份清单（API 的 /api/app/android/latest），先写临时文件再改名，
+# 免得手机读到写了一半的 JSON。更新说明取自 android/release-notes.txt（可选）。
+notes=""
+if [[ -f release-notes.txt ]]; then
+    notes=$(head -c 1500 release-notes.txt | tr '\t\r' '  ' | tr -d '\000-\010\013\014\016-\037' \
+        | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | awk 'BEGIN { ORS = "\\n" } 1')
+fi
+manifest=$(mktemp /output/.latest.XXXXXXXX)
+trap 'rm -f -- "$manifest"' EXIT
+printf '{"version_code":%s,"version_name":"%s","file":"%s","size":%s,"sha256":"%s","notes":"%s"}\n' \
+    "$version_code" "$version_name" "$apk_name" "$(stat -c '%s' "/output/$apk_name")" \
+    "$(sha256sum "/output/$apk_name" | cut -d' ' -f1)" "$notes" > "$manifest"
+chmod 644 "$manifest"
+mv -f "$manifest" /output/latest.json
+printf 'Published latest.json (versionCode %s).\n' "$version_code"

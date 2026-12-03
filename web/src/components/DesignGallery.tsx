@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef } from 'react'
-import type { Entry, Feed } from '../lib/api'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { designCoverUrl, type Entry, type Feed } from '../lib/api'
 import FeedIcon from './FeedIcon'
 import Icon from './Icon'
 
@@ -9,6 +9,8 @@ import Icon from './Icon'
  * 点开是大图 + 中英对照，←/→ 或 j/k 切换，Esc 关闭。
  */
 interface Props {
+  /** 窄屏顶上的频道条（宽屏 CSS 隐藏）：不然手机上进了图片墙就切不出去。 */
+  top?: ReactNode
   entries: Entry[]
   feeds: Feed[]
   /** 当前选中的单个源；null 表示整个分组 / 类型。 */
@@ -33,21 +35,13 @@ interface Props {
 const IMG = /<img\b[^>]*\bsrc\s*=\s*["']([^"']+)["']/i
 
 export function entryImage(e: Entry): string | null {
-  const m = IMG.exec(e.content_html || '')
-  if (!m) return null
-  const el = document.createElement('textarea')
-  el.innerHTML = m[1]
-  const src = el.value
-  // Awwwards 防盗链：浏览器跨站直连作品图一律 403，改由服务器转发（/api/design/image）。
-  try {
-    const host = new URL(src).hostname
-    if (host === 'awwwards.com' || host.endsWith('.awwwards.com')) {
-      return `${import.meta.env.VITE_API_BASE ?? '/api'}/design/image?url=${encodeURIComponent(src)}`
-    }
-  } catch {
-    /* 不是合法地址就原样用 */
-  }
-  return src
+  return designCoverUrl(IMG.exec(e.content_html || '')?.[1])
+}
+
+function DesignCover({ src, title, eager = false }: { src: string | null; title: string; eager?: boolean }) {
+  const [failed, setFailed] = useState(false)
+  if (!src || failed) return <div className="design-noimg"><Icon name="panels" size={22} /><span>暂无封面</span></div>
+  return <img src={src} alt={title} loading={eager ? 'eager' : 'lazy'} decoding="async" onError={() => setFailed(true)} />
 }
 
 function dayLabel(iso: string): string {
@@ -76,7 +70,7 @@ function zh(e: Entry): { title: string; original: string | null; text: string | 
 }
 
 export default function DesignGallery({
-  entries, feeds, activeFeedId, active, loading, loadingMore, hasMore, error, unreadOnly, stats,
+  top, entries, feeds, activeFeedId, active, loading, loadingMore, hasMore, error, unreadOnly, stats,
   onToggleUnreadOnly, onRefresh, onLoadMore, onSelectFeed, onOpen, onClose, onToggleStar, onEntryMenu,
 }: Props) {
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -129,11 +123,11 @@ export default function DesignGallery({
 
   return (
     <section className="design-gallery flex min-h-0 min-w-0 flex-1 flex-col" aria-label="审美专栏" aria-busy={loading}>
+      {top}
       <div ref={scrollRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
         <header className="design-head">
           <div className="min-w-0">
             <h1>审美专栏</h1>
-            <p>每天早上自动收集 Behance、Dribbble、Awwwards 当天的新作品。看图、读译文，再点开原作学细节。</p>
           </div>
           <div className="design-tools">
             <div className="inbox-tabs" role="group" aria-label="阅读筛选">
@@ -187,7 +181,7 @@ export default function DesignGallery({
                     aria-label={t.title}
                   >
                     <div className="design-thumb">
-                      {img ? <img src={img} alt={t.title} loading="lazy" referrerPolicy="no-referrer" /> : <div className="design-noimg">无图</div>}
+                      <DesignCover key={img} src={img} title={t.title} />
                       <button
                         className={`design-star ${e.is_starred ? 'is-on' : ''}`}
                         onClick={(ev) => { ev.stopPropagation(); onToggleStar(e) }}
@@ -195,16 +189,13 @@ export default function DesignGallery({
                         aria-pressed={e.is_starred}
                         title="收藏（s）"
                       ><Icon name="star" size={14} className={e.is_starred ? 'fill-current' : ''} /></button>
-                      {!e.is_read && <span className="design-new">新</span>}
                     </div>
                     <div className="design-meta">
-                      <h3>{t.title}</h3>
-                      {t.original && <p className="design-original">{t.original}</p>}
-                      {t.text && <p className="design-text">{t.text}</p>}
                       <p className="design-source">
                         <FeedIcon kind={e.feed_kind} siteUrl={feed?.site_url} icon={feed?.icon ?? null} size={12} />
-                        {e.feed_title}{e.author ? ` · ${e.author}` : ''}
+                        <span className="truncate">{e.feed_title}</span>
                       </p>
+                      <h3>{!e.is_read && <span className="design-unread" aria-label="未看" />}{t.title}</h3>
                     </div>
                   </article>
                 )
@@ -225,7 +216,7 @@ export default function DesignGallery({
           <div className="design-lightbox" role="dialog" aria-modal="true" aria-label={t.title} onClick={onClose}>
             <div className="design-lightbox-panel" onClick={(ev) => ev.stopPropagation()}>
               <div className="design-lightbox-img">
-                {img ? <img src={img} alt={t.title} referrerPolicy="no-referrer" /> : <div className="design-noimg">无图</div>}
+                <DesignCover key={img} src={img} title={t.title} eager />
               </div>
               <aside className="design-lightbox-side">
                 <div className="design-lightbox-bar">

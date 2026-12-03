@@ -14,6 +14,7 @@ PREFIX = "ih_api_"
 SCOPES = {
     "read": ("读取内容", "分组、订阅、文章、需求雷达、选题和日报"),
     "record": ("写入记录", "创建分组和订阅，向外部推送订阅写入文章"),
+    "channels": ("管理渠道", "查询分组和渠道、发现 RSS、添加与配置渠道"),
     "generate": ("生成视频与内容", "提交视频、查看任务并触发日报或雷达生成"),
     "publish_read": ("读取发布数据", "发布记录、作品指标、账号和任务进度"),
     "publish": ("提交发布", "提交视频发布以及知乎、CSDN 图文"),
@@ -27,12 +28,18 @@ ROUTES_BY_SCOPE = {
             "/folders", "/folders/{folder_id}", "/folders/{folder_id}/feeds", "/folders/{folder_id}/entries",
             "/feeds", "/feeds/{feed_id}", "/feeds/{feed_id}/entries",
             "/feeds/{feed_id}/rss.xml", "/entries", "/entries/stats", "/entries/{entry_id}",
+            "/design/assets/{key}.webp",
             "/reports", "/reports/{day}", "/reports/{day}/pdf", "/demand-radar", "/tool-topics",
         ),
     },
     "record": {
         "POST": ("/folders", "/feeds", "/feeds/{feed_id}/entries"),
         "PATCH": ("/folders/{folder_id}", "/feeds/{feed_id}"),
+    },
+    "channels": {
+        "GET": ("/folders", "/feeds", "/feeds/{feed_id}", "/channels/design-sites", "/channel-modules"),
+        "POST": ("/feeds", "/feeds/discover"),
+        "PATCH": ("/feeds/{feed_id}",),
     },
     "generate": {
         "GET": ("/createhub/tasks", "/createhub/tasks/{task_id}", "/createhub/tasks/{task_id}/video", "/desk", "/desk/{task_id}", "/pipelines", "/pipelines/{pipe_id}/runs"),

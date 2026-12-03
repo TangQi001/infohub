@@ -26,17 +26,17 @@ export function moveToGroupItems(
 ): MenuItem[] {
   const sorted = [...folders].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id)
   return [
-    { label: '未分组', icon: '·', checked: !current, onClick: () => move(null) },
-    ...sorted.map((f) => ({
+    { label: '未分组', glyph: 'inbox', checked: !current, onClick: () => move(null) },
+    ...sorted.map<MenuItem>((f) => ({
       label: f.name,
-      icon: f.icon || '📁',
+      glyph: 'folder',
       checked: current === f.name,
       onClick: () => move(f.name),
     })),
     { separator: true },
     {
       label: '新建分组…',
-      icon: '＋',
+      glyph: 'plus',
       onClick: () => {
         const name = window.prompt('新分组的名字')?.trim()
         // 后端遇到没见过的分组名会顺手建出来（_ensure_folder），这里不用先建。
@@ -59,22 +59,21 @@ export function feedMenuItems(feed: Feed, h: FeedMenuHandlers): MenuItem[] {
   const patch = (body: Parameters<typeof api.updateFeed>[1]) => run(() => api.updateFeed(feed.id, body), h.onChanged)
   const items: MenuItem[] = []
 
-  if (h.onShow) items.push({ label: '只看这个源', icon: '👁', onClick: h.onShow })
+  if (h.onShow) items.push({ label: '查看渠道', glyph: 'eye', onClick: h.onShow })
   if (feed.site_url) {
-    items.push({ label: '打开网站', icon: '↗', onClick: () => window.open(feed.site_url!, '_blank', 'noopener') })
+    items.push({ label: '打开网站', glyph: 'external', onClick: () => window.open(feed.site_url!, '_blank', 'noopener') })
   }
   if (items.length) items.push({ separator: true })
 
   items.push(
     {
       label: feed.is_favorite ? '取消常用' : '设为常用',
-      icon: feed.is_favorite ? '★' : '☆',
-      hint: feed.is_favorite ? '已在常用' : undefined,
+      glyph: 'star',
       onClick: () => void patch({ is_favorite: !feed.is_favorite }),
     },
     {
       label: '移到分组',
-      icon: '📁',
+      glyph: 'folder',
       hint: feed.folder ?? '未分组',
       children: moveToGroupItems(feed.folder, h.folders, (folder) =>
         // 空字符串才是「移出分组」；null 在 PATCH 里表示「不改」。
@@ -84,30 +83,30 @@ export function feedMenuItems(feed: Feed, h: FeedMenuHandlers): MenuItem[] {
     { separator: true },
     {
       label: '全部标为已读',
-      icon: '📭',
+      glyph: 'checks',
       disabled: feed.unread === 0,
       hint: feed.unread ? String(feed.unread) : undefined,
       onClick: () => void run(() => api.markAllRead({ feed_id: feed.id }), h.onChanged),
     },
     {
       label: '痛点扫描',
-      icon: '🎯',
+      glyph: 'radar',
       checked: feed.pain_scan,
       onClick: () => void patch({ pain_scan: !feed.pain_scan }),
     },
     {
       label: feed.is_active ? '暂停抓取' : '恢复抓取',
-      icon: feed.is_active ? '⏸' : '▶',
+      glyph: feed.is_active ? 'pause' : 'play',
       onClick: () => void patch({ is_active: !feed.is_active }),
     },
-    { label: '重命名 / 换图标…', icon: '✎', onClick: () => openFeedEditor(feed, h.onChanged) },
+    { label: '重命名 / 换图标…', glyph: 'edit', onClick: () => openFeedEditor(feed, h.onChanged) },
   )
-  if (h.onEdit) items.push({ label: '更多设置…', icon: '⋯', onClick: h.onEdit })
+  if (h.onEdit) items.push({ label: '更多设置…', glyph: 'settings', onClick: h.onEdit })
   items.push(
     { separator: true },
     {
-      label: '删除订阅源…',
-      icon: '🗑',
+      label: '删除渠道…',
+      glyph: 'trash',
       danger: true,
       onClick: () => {
         if (window.confirm(`删除「${feed.title}」及它抓到的全部内容？删了就找不回来。`)) {
@@ -131,21 +130,21 @@ export interface GroupMenuHandlers {
 
 export function groupMenuItems(folder: Folder, h: GroupMenuHandlers): MenuItem[] {
   return [
-    { label: '只看这个分组', icon: '👁', onClick: h.onShow },
-    { label: h.collapsed ? '展开' : '折叠', icon: h.collapsed ? '▾' : '▸', onClick: h.onToggleCollapse },
+    { label: '查看分组', glyph: 'eye', onClick: h.onShow },
+    { label: h.collapsed ? '展开' : '折叠', glyph: h.collapsed ? 'down' : 'right', onClick: h.onToggleCollapse },
     {
       label: '全部标为已读',
-      icon: '📭',
+      glyph: 'checks',
       disabled: h.unread === 0,
       hint: h.unread ? String(h.unread) : undefined,
       onClick: () => void run(() => api.markAllRead({ folder: folder.name }), h.onChanged),
     },
     { separator: true },
-    { label: '重命名 / 换图标…', icon: '✎', onClick: h.onEdit },
+    { label: '编辑分组…', glyph: 'edit', onClick: h.onEdit },
     { separator: true },
     {
       label: '删除分组…',
-      icon: '🗑',
+      glyph: 'trash',
       danger: true,
       onClick: () => {
         if (window.confirm(`删除分组「${folder.name}」？里面的订阅源会移到「未分组」，不会被删。`)) {

@@ -1,0 +1,85 @@
+import unittest
+from unittest.mock import patch
+
+import httpx
+
+from app.services import github_issues
+from app.services.github_issues import IssueError, create_issue, status
+
+CONF = {"github_issue_token": "ghp_secret", "github_issue_repo": "me/repo", "github_issue_labels": "bug, 来自网页 ,"}
+
+
+def mock_client(handler):
+    return patch("app.services.github_issues.http_client", return_value=httpx.Client(transport=httpx.MockTransport(handler)))
+
+
+class GitHubIssueTests(unittest.TestCase):
+    def test_posts_issue_with_bearer_token_and_labels(self):
+        seen = []
+
+        def handle(request):
+            seen.append(request)
+            return httpx.Response(201, json={"number": 7, "html_url": "https://github.com/me/repo/issues/7", "title": "t"})
+
+        with mock_client(handle):
+            out = create_issue(CONF, "  标题  ", "正文")
+        req = seen[0]
+        self.assertEqual(str(req.url), "https://api.github.com/repos/me/repo/issues")
+        self.assertEqual(req.headers["authorization"], "Bearer ghp_secret")
+        import json
+        self.assertEqual(json.loads(req.content), {"title": "标题", "body": "正文", "labels": ["bug", "来自网页"]})
+        self.assertEqual(out, {"number": 7, "url": "https://github.com/me/repo/issues/7", "title": "t"})
+
+    def test_missing_token_or_bad_repo_or_empty_title_never_calls_github(self):
+        with mock_client(lambda r: self.fail("must not call GitHub")):
+            for conf, title, code in [
+                ({**CONF, "github_issue_token": ""}, "t", 409),
+                ({**CONF, "github_issue_repo": "not a repo"}, "t", 409),
+                ({**CONF, "github_issue_repo": "a/b/../c"}, "t", 409),
+                (CONF, "   ", 422),
+            ]:
+                with self.assertRaises(IssueError) as ctx:
+                    create_issue(conf, title, "")
+                self.assertEqual(ctx.exception.status, code)
+
+    def test_repo_accepts_pasted_url(self):
+        self.assertEqual(status({**CONF, "github_issue_repo": "https://github.com/me/repo/"}), {"configured": True, "repo": "me/repo"})
+        self.assertFalse(status({**CONF, "github_issue_token": " "})["configured"])
+
+    def test_github_errors_become_actionable_messages(self):
+        cases = {401: "Token 无效", 404: "没有权限", 410: "关闭了 Issues", 422: "拒绝"}
+        for code, expect in cases.items():
+            with mock_client(lambda r, c=code: httpx.Response(c, json={"message": "x"})):
+                with self.assertRaises(IssueError) as ctx:
+                    create_issue(CONF, "t", "")
+            self.assertIn(expect, str(ctx.exception))
+        with mock_client(lambda r: httpx.Response(403, json={"message": "API rate limit exceeded"})):
+            with self.assertRaises(IssueError) as ctx:
+                create_issue(CONF, "t", "")
+        self.assertIn("限流", str(ctx.exception))
+
+    def test_network_failure_never_leaks_token(self):
+        def boom(request):
+            raise httpx.ConnectError("down ghp_secret")
+
+        with mock_client(boom):
+            with self.assertRaises(IssueError) as ctx:
+                create_issue(CONF, "t", "")
+        self.assertNotIn("ghp_secret", str(ctx.exception))
+
+    def test_oversize_title_and_body_are_truncated(self):
+        sent = []
+
+        def handle(request):
+            import json
+            sent.append(json.loads(request.content))
+            return httpx.Response(201, json={"number": 1, "html_url": "u", "title": "t"})
+
+        with mock_client(handle):
+            create_issue(CONF, "x" * 999, "y" * 99999)
+        self.assertEqual(len(sent[0]["title"]), github_issues.TITLE_MAX)
+        self.assertEqual(len(sent[0]["body"]), github_issues.BODY_MAX)
+
+
+if __name__ == "__main__":
+    unittest.main()

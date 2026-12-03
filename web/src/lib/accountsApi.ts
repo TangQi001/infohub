@@ -61,7 +61,7 @@ export interface Account {
 }
 
 export interface AccountsList {
-  platforms: { id: string; label: string; media?: 'video' | 'article' }[]
+  platforms: { id: string; label: string; media?: 'video' | 'article' | 'collect' }[]
   kinds: { id: string; label: string }[]
   route_mode: RouteMode
   accounts: Account[]
@@ -119,6 +119,9 @@ export const ACCOUNT_KEY_RE = /^[a-z0-9_-]{1,32}$/
 
 export const accountsApi = {
   list: () => request<AccountsList>('/accounts'),
+
+  /** 采集用的号：X 采集号、各平台的搜索号（radar）。设置「信息渠道 → 社交媒体」用。 */
+  listCollect: () => request<AccountsList>('/accounts?scope=collect'),
 
   /** key 不传就由服务器起名（a1、a2……）；name 不传就用 key。 */
   create: (body: AccountInput & { platform: string }) =>

@@ -48,6 +48,8 @@ services:
       - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
       - ${INFOHUB_STORE:-./store}/library:/data/library:ro
       - ${INFOHUB_STORE:-./store}/uploads:/data/uploads
+      # 安卓 App 的安装包和 latest.json（android/build.sh 发布），只读，供手机自动更新。
+      - ${INFOHUB_STORE:-./store}/apk:/data/apk:ro
       # 工作台「文件」页另外两个根目录，都在资产目录之外，**只读**：
       #   INFOHUB_WB_DOCS        同步树里的 WorkBuddy教程/（Syncthing 双向同步，容器绝不能写）
       # 没配就挂仓库里的空目录，页面上显示「没挂进来」，别的不受影响。

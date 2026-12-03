@@ -31,11 +31,13 @@ def models(db):
         out.extend(f"{p.name}/{name}" for name in names if isinstance(name, str))
     return out
 
-def save(db, uid, data):
+def save(db, uid, data, *, partial=False):
     if not uid:
         raise ValueError("Runner has no personal preferences")
     if set(data) - ALLOWED:
         raise ValueError("Unknown preference")
+    # Serialize writes even when a user has not created a preference row yet.
+    db.execute(select(User.id).where(User.id == uid).with_for_update()).scalar_one()
     clean = {}
     available = set(models(db))
     for key, value in data.items():
@@ -66,6 +68,8 @@ def save(db, uid, data):
             raise ValueError("Select a registered model")
         if value:
             clean[key] = value
+    if partial:
+        clean = {**{k: v for k, v in read(db, uid).items() if k not in data}, **clean}
     row = db.get(UserPreference, uid)
     if row is None:
         row = UserPreference(user_id=uid)

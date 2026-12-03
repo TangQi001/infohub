@@ -105,6 +105,8 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("social_accounts", "owner_id", "INTEGER"),
     ("social_accounts", "session_enc", "TEXT"),
     ("social_accounts", "session_at", "TIMESTAMP WITH TIME ZONE"),
+    # 信息渠道的自建模块（2026-12-03）。
+    ("feeds", "module_id", "INTEGER"),
 )
 
 
@@ -117,6 +119,7 @@ def _add_missing_columns(conn) -> None:
     # 同样会退化成整表扫。两条都是只覆盖少数行的部分索引，几乎不占空间。
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_entries_ai_page_queue ON entries (ai_page_status, ai_page_retry_at) "
                       "WHERE ai_page_status IN ('pending', 'failed', 'running')"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_feeds_module_id ON feeds (module_id)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_entries_untranslated ON entries (published_at) WHERE translated_at IS NULL"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_video_pipelines_owner_id ON video_pipelines (owner_id)"))
     # create_all() does not add indexes to a table that already exists either.

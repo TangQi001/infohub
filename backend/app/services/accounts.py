@@ -35,7 +35,22 @@ ARTICLE_PLATFORMS: dict[str, str] = {
     "zhihu": "知乎",
     "csdn": "CSDN",
 }
-ALL_PLATFORMS: dict[str, str] = {**PLATFORMS, **ARTICLE_PLATFORMS}
+# 采集号（2026-12-03）：只拿来抓内容，不发布。X 登录好后 auth_token 自动写进 x_search_auth_token，
+# 推特账号和 X 搜索都用它（modules/browser/login.py 的 _finish）。设置里「信息渠道 → 社交媒体」管它。
+COLLECT_PLATFORMS: dict[str, str] = {
+    "x": "X（推特）",
+}
+PUBLISH_PLATFORMS: dict[str, str] = {**PLATFORMS, **ARTICLE_PLATFORMS}
+ALL_PLATFORMS: dict[str, str] = {**PUBLISH_PLATFORMS, **COLLECT_PLATFORMS}
+
+
+def is_collect_account(a: SocialAccount) -> bool:
+    """采集用的号：X 采集号，或者各平台标识为 radar 的搜索号。从不拿来发布。"""
+    return a.platform in COLLECT_PLATFORMS or a.key == SEARCH_KEY
+
+
+def platform_media(pid: str) -> str:
+    return "video" if pid in PLATFORMS else "article" if pid in ARTICLE_PLATFORMS else "collect"
 # 内容类型 = CreateHub 任务的 kind。账号可以只收某几类（教程号只发教程片）。
 KINDS: dict[str, str] = {
     "material": "素材视频",

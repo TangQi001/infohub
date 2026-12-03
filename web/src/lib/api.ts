@@ -1,5 +1,9 @@
 const BASE = import.meta.env.VITE_API_BASE ?? '/api'
 
+export function designCoverUrl(src: string | null | undefined): string | null {
+  return src && /^\/api\/design\/assets\/[a-f0-9]{64}\.webp$/.test(src) ? `${BASE}${src.slice(4)}` : null
+}
+
 export type FeedKind =
   | 'rss'
   | 'website'
@@ -36,9 +40,28 @@ export interface Feed {
   is_favorite: boolean
   /** 自己设的图标：emoji 或图片地址；null 用默认（网站 favicon / 来源类型的图标）。 */
   icon?: string | null
+  /** 属于哪个「信息渠道」自建模块（SourceModule.id）；null = 不在模块里。 */
+  module_id?: number | null
   unread: number
   last_fetched_at: string | null
   last_error: string | null
+}
+
+/** 内置的几类渠道：设置中心「信息渠道」下 RSS 订阅、社交媒体两页按来源类型筛。 */
+export type ChannelKindGroup = 'rss' | 'social' | 'design'
+export const CHANNEL_KINDS: Record<ChannelKindGroup, FeedKind[]> = {
+  rss: ['rss'],
+  social: ['twitter', 'x_search', 'xhs_search', 'social_search', 'mediacrawler', 'douyin_hot', 'xhs_hot_60s', 'telegram', 'reddit'],
+  design: ['design'],
+}
+
+/** 「信息渠道」里自建的模块：一组网站的集合（审美网站是内置的第一个）。 */
+export interface SourceModule {
+  id: number
+  name: string
+  icon: string
+  sort_order: number
+  feed_count: number
 }
 
 export interface Folder {
@@ -115,6 +138,10 @@ export interface Entry {
   pain: PainVerdict | null
   /** Set on a PATCH that just starred the entry: the CreateHub task it queued. */
   create_task?: { id: number; status: string } | null
+}
+
+export function isDailyReport(entry: Pick<Entry, 'feed_kind' | 'author'> | null): boolean {
+  return entry?.feed_kind === 'push' && (entry.author === 'PublishHub' || entry.author === 'WorkBuddy Creator')
 }
 
 export type ReportStatus = 'pending' | 'running' | 'ready' | 'failed'
@@ -478,6 +505,7 @@ export const GROUP_LABEL: Record<string, string> = {
   publish: '发布',
   articles: '图文发布',
   design: '审美专栏',
+  github: '快捷创建 Issue',
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -501,6 +529,7 @@ export interface EntryQuery {
   feedId?: number
   folder?: string
   kind?: FeedKind
+  moduleId?: number
   unreadOnly?: boolean
   starredOnly?: boolean
   painOnly?: boolean
@@ -515,7 +544,7 @@ export interface EntryQuery {
 function entryParams(q: EntryQuery): URLSearchParams {
   const p = new URLSearchParams()
   const fields = {
-    feed_id: q.feedId, folder: q.folder, kind: q.kind,
+    feed_id: q.feedId, folder: q.folder, kind: q.kind, module_id: q.moduleId,
     unread_only: q.unreadOnly, starred_only: q.starredOnly,
     pain_only: q.painOnly, pain_min: q.painMin, search: q.search,
     before: q.before, before_id: q.beforeId, before_score: q.beforeScore, limit: q.limit,
@@ -597,8 +626,10 @@ export const api = {
 
   feeds: () => request<Feed[]>('/feeds'),
 
-  addFeed: (body: { kind: FeedKind; external_id: string; title?: string; folder?: string }) =>
+  addFeed: (body: { kind: FeedKind; external_id: string; title?: string; folder?: string; is_active?: boolean; pain_scan?: boolean; ai_page_enabled?: boolean; module_id?: number }) =>
     request<Feed>('/feeds', { method: 'POST', body: JSON.stringify(body) }),
+
+  designChannelOptions: () => request<{ id: string; title: string; site_url: string }[]>('/channels/design-sites'),
 
   discoverFeed: (url: string) => request<{ candidates: { kind: FeedKind; external_id: string; title: string; site_url: string }[]; message: string }>('/feeds/discover', {
     method: 'POST', body: JSON.stringify({ url }),
@@ -621,6 +652,8 @@ export const api = {
       ai_page_enabled?: boolean
       ai_page_prompt?: string
       is_favorite?: boolean
+      /** 0 = 移出模块。 */
+      module_id?: number
     },
   ) => request<Feed>(`/feeds/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
@@ -631,6 +664,16 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ folder, feed_ids: feedIds }),
     }),
+
+  sourceModules: () => request<SourceModule[]>('/channel-modules'),
+
+  addSourceModule: (body: { name: string; icon?: string }) =>
+    request<SourceModule>('/channel-modules', { method: 'POST', body: JSON.stringify(body) }),
+
+  updateSourceModule: (id: number, body: { name?: string; icon?: string; sort_order?: number }) =>
+    request<SourceModule>(`/channel-modules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  deleteSourceModule: (id: number) => request<void>(`/channel-modules/${id}`, { method: 'DELETE' }),
 
   folders: () => request<Folder[]>('/folders'),
 
@@ -701,6 +744,11 @@ export const api = {
 
   saveSettings: (body: Record<string, unknown>) =>
     request<SettingField[]>('/settings', { method: 'PUT', body: JSON.stringify(body) }),
+
+  githubIssueStatus: () => request<{ configured: boolean; repo: string }>('/github-issues/status'),
+
+  createGithubIssue: (body: { title: string; body: string }) =>
+    request<{ number: number; url: string; title: string }>('/github-issues', { method: 'POST', body: JSON.stringify(body) }),
 
   // ---- CreateHub ----------------------------------------------------------
   createTasks: (kind?: CreateTaskKind) =>

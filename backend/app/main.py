@@ -16,6 +16,9 @@ from .api.auth import require_access, router as auth_router
 from .api.ai import router as ai_router
 from .api.automations import router as automations_router
 from .api.integrations import router as integrations_router
+from .api.github_issues import router as github_issues_router
+from .api.app_update import router as app_update_router
+from .api.channel_modules import router as channel_modules_router
 from .api.buddy import router as buddy_router
 from .api.demand_radar import router as demand_radar_router
 from .api.desk import router as desk_router
@@ -68,7 +71,8 @@ app.include_router(auth_router, prefix="/api")
 for _router in (
     router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router, desk_router,
     modules_router, publish_router, publishhub_router, preferences_router, storyboards_router, buddy_router, demand_radar_router,
-    tool_topics_router, automations_router, integrations_router,
+    tool_topics_router, automations_router, integrations_router, github_issues_router, app_update_router,
+    channel_modules_router,
 ):
     app.include_router(_router, prefix="/api", dependencies=[Depends(require_access)])
 

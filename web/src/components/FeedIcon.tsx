@@ -71,7 +71,7 @@ export default function FeedIcon({ kind, siteUrl, icon, size = 16, className = '
         style={{ width: size, height: size, fontSize: size * 0.85, lineHeight: 1 }}
         aria-hidden
       >
-        <Icon name={kind === 'github_trending' ? 'github' : kind === 'telegram' ? 'send' : kind === 'rss' ? 'rss' : kind.endsWith('search') ? 'search' : kind === 'push' ? 'inbox' : 'globe' satisfies IconName} size={size} />
+        <Icon name={kind === 'github_trending' ? 'github' : kind === 'telegram' ? 'send' : kind === 'rss' ? 'rss' : kind.endsWith('search') ? 'search' : kind === 'push' ? 'inbox' : kind === 'design' ? 'panels' : 'globe' satisfies IconName} size={size} />
       </span>
     )
   }

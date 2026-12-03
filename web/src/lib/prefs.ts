@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
+import { DEFAULT_ISSUE_HOTKEY } from './hotkey'
+
 export type Theme = 'light' | 'dark' | 'system'
 
 /** Top-level app mode. InfoHub is the reader; CreateHub is the video queue. */
@@ -27,6 +29,8 @@ export interface Prefs {
   sidebarHidden: string[]
   /** 「来源类型」上次看的那个类型，再点进来接着看。 */
   lastKind: string | null
+  /** 「快速创建 GitHub Issue」的快捷键（见 lib/hotkey.ts）；空串 = 关闭。 */
+  issueHotkey: string
   /** 偏好结构的版本号，用来给老浏览器里存的设置做一次性迁移。 */
   prefsVersion: number
 }
@@ -45,6 +49,7 @@ export const DEFAULT_PREFS: Prefs = {
   homeHidden: [],
   sidebarHidden: [],
   lastKind: null,
+  issueHotkey: DEFAULT_ISSUE_HOTKEY,
   prefsVersion: PREFS_VERSION,
 }
 

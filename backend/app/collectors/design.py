@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from ..models import Feed
+from ..services.design_images import cache_covers
 from .base import Collector, EntryDraft, TransientFetchError, http_client
 
 SITES: dict[str, dict[str, str]] = {
@@ -175,4 +176,5 @@ class DesignCollector(Collector):
         drafts = drafts_from_rss(site, resp.content)
         if not drafts:
             raise TransientFetchError(f"{spec['title']} 的 RSS 里没有条目")
+        cache_covers(draft.content_html for draft in drafts)
         return drafts

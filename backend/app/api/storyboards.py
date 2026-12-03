@@ -24,9 +24,10 @@ def write_storyboard(task_id: int, body: StoryboardIn, db: Session = Depends(get
     task = db.get(CreateTask, task_id)
     if task is None or task.status is not CreateTaskStatus.running or task.attempts != body.attempt:
         raise HTTPException(409, "任务已不属于这轮出片")
-    conf = user_preferences.effective(db, runtime_settings.load(db), task.owner_id)
+    personal = user_preferences.read(db, task.owner_id)
+    conf = {**runtime_settings.load(db), **personal}
     options = createhub.options_for_task(conf, task, member=desk.owned_by_member(db, task))
-    spec = (options.get("models") or {}).get("infohub_write") or llm.spec_for(conf)
+    spec = (options.get("models") or {}).get("infohub_write") or personal.get("ai_model") or llm.spec_for(conf, "model_createhub_storyboard")
     if not spec:
         raise HTTPException(409, "没有配置 InfoHub 写稿模型")
     raw = json.dumps(body.model_dump(exclude={"attempt"}), ensure_ascii=False, sort_keys=True) + spec

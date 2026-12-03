@@ -191,6 +191,10 @@ class LoginSession:
                 set_state(self.name, state="failed", message="账号在登录期间被删了")
                 return
             sessions.save_state(acc, state)
+            if good and self.platform == "x" and (token := platforms.x_auth_token(state)):
+                # X 采集号：token 直接进设置，推特账号、X 搜索下一轮就用上（不用再手动粘贴）。
+                from ...services import runtime_settings
+                runtime_settings.save(db, {"x_search_auth_token": token})
             acc.logged_in = good
             acc.detail = detail[:2000]
             acc.checked_at = datetime.now(timezone.utc)

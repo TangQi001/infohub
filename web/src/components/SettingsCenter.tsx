@@ -1,24 +1,31 @@
-import { useEffect, useMemo, useState } from 'react'
-import { api, GROUP_LABEL, KIND_LABEL, type Feed, type FeedKind, type Folder, type SettingField } from '../lib/api'
-import type { Prefs, Theme } from '../lib/prefs'
+import { Fragment, useEffect, useMemo, useState } from 'react'
+import { api, CHANNEL_KINDS, GROUP_LABEL, KIND_LABEL, type ChannelKindGroup, type ClientConfig, type Feed, type FeedKind, type Folder, type SettingField, type SourceModule } from '../lib/api'
+import type { Mode, Prefs, Theme } from '../lib/prefs'
 import { useContextMenu } from './ContextMenu'
 import { feedMenuItems } from '../lib/menus'
 import { FieldControl, Row, Section, Toggle } from './Settings'
 import FeedIcon from './FeedIcon'
-import { SymbolIcon } from './Icon'
+import Icon, { SymbolIcon } from './Icon'
 import BeatreelModels from './BeatreelModels'
 import AIProviders from './AIProviders'
-import Personal from './Personal'
+import Personal, { type PersonalSection } from './Personal'
 import EngineSettings from './EngineSettings'
 import AccountsPage from './Accounts'
 import ModulesPage from './Modules'
 import IntegrationSettings from './IntegrationSettings'
+import HotkeyRecorder from './HotkeyRecorder'
+import { formatHotkey } from '../lib/hotkey'
 import { HOME_CARDS } from './Home'
-import { SIDEBAR_MODULES } from './Sidebar'
+import { AddFeed, GroupEditor, ModuleEditor, NewGroup, NewModule, SIDEBAR_MODULES } from './Sidebar'
+import SocialAccounts from './SocialAccounts'
 import AIPageSources from './AIPageSources'
 
 /**
  * 设置中心：左边一列模块，每个模块顶上一排标签页切换。
+ *
+ * 按工作区分开（2026-12-03）：InfoHub 只看信息渠道、分组和阅读处理；CreateHub 只看视频生成、日报分镜、选材；
+ * PublishHub 只看发布和账号。「账户与系统」三边共用。左上角可以切到别的工作区的设置。
+ * 「信息渠道」下面除了内置的 RSS 订阅、社交媒体，还有用户自建的模块（一组网站，审美网站是第一个）。
  *
  * 服务端的设置项（runtime_settings.EDITABLE）由后端定义，这里只决定它们排在哪一页。
  * 一页没认领的字段会自动落进「其他」模块——后端新加一个设置，网页上不会凭空消失。
@@ -27,7 +34,7 @@ import AIPageSources from './AIPageSources'
 
 type Render =
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
-  | 'modules' | 'personal' | 'integrations'
+  | 'modules' | 'personal' | 'integrations' | 'social' | 'modfeeds' | 'modsettings'
 
 interface TabDef {
   id: string
@@ -38,6 +45,8 @@ interface TabDef {
   /** 整组放进来（减掉被别的页显式认领的键）。 */
   group?: string
   hint?: string
+  channel?: ChannelKindGroup
+  personal?: PersonalSection
 }
 
 interface ModuleDef {
@@ -46,38 +55,65 @@ interface ModuleDef {
   label: string
   desc: string
   tabs: TabDef[]
+  /** 自建模块的页面（id 是 mod:<模块 id>）。 */
+  source?: SourceModule
 }
 
 const MODULES: ModuleDef[] = [
   {
     id: 'sources',
     icon: '🗂️',
-    label: '渠道与分组',
-    desc: '每个信息源归哪个分组、开不开抓取和痛点扫描。表格里的行也能右键。',
+    label: '全部渠道与分组',
+    desc: '',
     tabs: [
       { id: 'feeds', label: '渠道', render: 'feeds' },
       { id: 'groups', label: '分组', render: 'groups' },
     ],
   },
   {
+    id: 'rss', icon: '📡', label: 'RSS 订阅', desc: '',
+    tabs: [
+      { id: 'feeds', label: '订阅', render: 'feeds', channel: 'rss' },
+      { id: 'settings', label: '采集设置', keys: ['rss_interval_minutes'] },
+    ],
+  },
+  {
+    // 社交媒体（2026-12-03）：推特、抖音、小红书……先登录账号才抓得到，登录工具就放在第一页。
+    id: 'social', icon: '💬', label: '社交媒体', desc: '推特（X）、抖音、小红书、快手等平台：登录采集账号、管理关注的账号和关键词。',
+    tabs: [
+      { id: 'accounts', label: '登录与账号', render: 'social' },
+      { id: 'feeds', label: '账号与关键词', render: 'feeds', channel: 'social' },
+      {
+        id: 'settings', label: '采集设置',
+        keys: ['twitter_interval_minutes', 'x_search_interval_minutes', 'x_search_per_query', 'x_search_auth_token', 'twitter_bridge'],
+        hint: 'X 的令牌一般不用手填：在「登录与账号」登录 X 后会自动保存。',
+      },
+    ],
+  },
+  {
     id: 'collect',
     icon: '📡',
-    label: '信息采集',
-    desc: '各类来源多久抓一轮、抓回来留多久，以及关键词搜索用的账号。',
+    label: '抓取与提取',
+    desc: '抓取频率、网页正文提取、来源保留时间和国内平台搜索采集。',
     tabs: [
       { id: 'collection', label: '抓取频率', group: 'collection' },
       { id: 'radar', label: '搜索采集', group: 'radar' },
-      { id: 'design', label: '审美专栏', group: 'design' },
+      // 审美站点的采集设置平时在「审美网站」模块页里；那个模块删了，就落到这里。
+      { id: 'design', label: '审美站点', group: 'design' },
     ],
+  },
+  {
+    id: 'select', icon: '🎯', label: '选材', desc: '从信息源里挑选做视频的素材时用的模型。',
+    tabs: [{ id: 'personal', label: '我的选材模型', render: 'personal', personal: 'source' }],
   },
   {
     id: 'process',
     icon: '🧠',
-    label: '内容处理',
+    label: '阅读处理',
     desc: '翻译、摘要、AI 页面转写与痛点打分，为每个环节选择渠道、模型和思考强度。',
     tabs: [
       { id: 'translation', label: '翻译', group: 'translation' },
-      { id: 'ai', label: 'AI 摘要', group: 'ai', keys: ['ai_enabled', 'ai_model', 'ai_reasoning_effort'], hint: '选择摘要使用的渠道和模型。渠道在「出片引擎与模型 → AI 供应商」中管理。' },
+      { id: 'ai', label: 'AI 摘要', group: 'ai', keys: ['ai_enabled', 'ai_model', 'ai_reasoning_effort'], hint: '摘要模型可在「AI 供应商」中登记。' },
       { id: 'ai_page', label: 'AI 页面', group: 'ai_page', hint: '将来源内容整理为完整的中文阅读页；下方可为每个信息源单独开启自动转写并补充展示要求。' },
       { id: 'pain', label: '痛点雷达', group: 'pain' },
     ],
@@ -85,8 +121,8 @@ const MODULES: ModuleDef[] = [
   {
     id: 'models',
     icon: '🛠️',
-    label: '出片引擎与模型',
-    desc: '配置默认模板、画面方向、模型和供应商。任务进度、成片预览与审核在「审核与成片」查看。',
+    label: '视频生成',
+    desc: '配置出片引擎、视频模板和自动出片规则。',
     tabs: [
       {
         id: 'engine',
@@ -98,42 +134,40 @@ const MODULES: ModuleDef[] = [
         hint: '出片引擎是 beatreel：这里选默认模板和画面方向，模型在「beatreel 引擎」那一页配。',
       },
       { id: 'beatreel', label: 'beatreel 引擎', render: 'beatreel' },
-      // M4（2026-10-09）：模型网关和 key 在 InfoHub 里管，不再靠服务器上 pi 的 models.json。
-      { id: 'aiproviders', label: 'AI 供应商', render: 'aiproviders' },
-      { id: 'personal', label: '我的偏好', render: 'personal' },
       {
-        id: 'info',
-        label: '日报与 AI',
-        keys: ['model_infohub_report'],
-        hint: '日报、摘要、痛点打分、AI 挑选、写文章、挑号都由 InfoHub 的 AI 代理层（PydanticAI）调用，模型的网关和 key 在「AI 供应商」里，每次调用的用量也记在那一页。',
+        id: 'auto', label: '自动出片',
+        keys: ['createhub_line_material', 'createhub_daily_auto', 'createhub_autoselect_enabled',
+          'createhub_autoselect_per_day', 'createhub_autoselect_exclude', 'createhub_material_on_star'],
+      },
+      { id: 'personal', label: '我的视频默认值', render: 'personal', personal: 'video' },
+    ],
+  },
+  {
+    id: 'github',
+    icon: '🐙',
+    label: '快捷创建 Issue',
+    desc: '在网页任意位置按快捷键，弹出窗口直接把问题或想法发布成 GitHub Issue。',
+    tabs: [
+      {
+        id: 'issue',
+        label: 'GitHub Issue',
+        group: 'github',
+        hint: '填写 Access Token 和目标仓库后，按下面的快捷键即可发布。Token 加密保存在服务端，不会回传浏览器。',
       },
     ],
   },
   {
-    id: 'video',
-    icon: '🎬',
-    label: '日报与出片',
-    desc: '日报几点出、自动挑几条、截不截网页、要不要自动上传。保存后从下一条开始生效。',
+    id: 'creative', icon: '📝', label: '内容创作', desc: '配置日报和个人分镜模型。',
     tabs: [
-      {
-        id: 'report',
-        label: '日报',
-        group: 'report',
-        hint: '到这个钟点为「前一天」生成日报，几分钟后出结果，然后按「自动出片」里的开关自动排视频。',
-      },
-      {
-        id: 'auto',
-        label: '自动出片',
-        keys: [
-          'createhub_line_material',
-          'createhub_daily_auto',
-          'createhub_autoselect_enabled',
-          'createhub_autoselect_per_day',
-          'createhub_autoselect_exclude',
-          'createhub_material_on_star',
-        ],
-      },
+      { id: 'report', label: '日报', group: 'report' },
+      { id: 'info', label: '日报模型', keys: ['model_infohub_report'] },
+      { id: 'storyboard', label: '分镜模型', keys: ['model_createhub_storyboard'] },
+      { id: 'personal', label: '我的分镜模型', render: 'personal', personal: 'creative' },
     ],
+  },
+  {
+    id: 'providers', icon: '⚙️', label: 'AI 供应商', desc: '',
+    tabs: [{ id: 'aiproviders', label: '模型与供应商', render: 'aiproviders' }],
   },
   {
     // 发布模块（M7，2026-10-10，app/modules/publish）：队列、账号、图文、记录都在这一处。
@@ -156,14 +190,15 @@ const MODULES: ModuleDef[] = [
         group: 'articles',
         hint: '知乎、CSDN 等图文平台。账号在「自媒体账号」这一页添加、扫码登录。',
       },
+      { id: 'personal', label: '我的发布节奏', render: 'personal', personal: 'publish' },
     ],
   },
   {
-    id: 'integrations',
-    icon: '🔀',
-    label: 'API 与令牌',
-    desc: '为外部工具发放令牌，查看可调用的接口。',
-    tabs: [{ id: 'tokens', label: '访问令牌', render: 'integrations' }],
+    id: 'profile', icon: '👤', label: '个人设置', desc: '',
+    tabs: [
+      { id: 'personal', label: '个人与用量', render: 'personal', personal: 'profile' },
+      { id: 'tokens', label: 'API 令牌', render: 'integrations' },
+    ],
   },
   {
     id: 'platform',
@@ -191,7 +226,46 @@ const THEMES: { value: Theme; label: string }[] = [
   { value: 'system', label: '跟随系统' },
 ]
 
-const ICON_CHOICES = ['📁', '🤖', '🧪', '💡', '📈', '🛠️', '🎯', '📰', '🎬', '💰', '🌍', '🔥']
+interface SectionDef {
+  label: string
+  modules: string[]
+  /** 「信息渠道」：后面接自建模块，标题旁有「＋ 新建模块」。 */
+  channels?: boolean
+}
+
+const WORKSPACE_SECTIONS: Record<Mode, SectionDef[]> = {
+  infohub: [
+    { label: '信息渠道', modules: ['sources', 'rss', 'social'], channels: true },
+    { label: '阅读与处理', modules: ['process', 'collect'] },
+  ],
+  createhub: [
+    { label: '创作', modules: ['models', 'creative', 'select'] },
+  ],
+  publishhub: [
+    { label: '发布', modules: ['publish'] },
+  ],
+}
+const SHARED_SECTION: SectionDef = { label: '账户与系统', modules: ['profile', 'providers', 'github', 'platform', 'ui', 'other'] }
+const WORKSPACE_LABEL: Record<Mode, string> = { infohub: 'InfoHub', createhub: 'CreateHub', publishhub: 'PublishHub' }
+
+/** 这个设置模块属于哪个工作区；共用的（账户与系统）返回 null。 */
+function workspaceOf(moduleId: string): Mode | null {
+  if (moduleId.startsWith('mod:') || moduleId === 'add-module') return 'infohub'
+  for (const ws of Object.keys(WORKSPACE_SECTIONS) as Mode[]) {
+    if (WORKSPACE_SECTIONS[ws].some((sec) => sec.modules.includes(moduleId))) return ws
+  }
+  return null
+}
+
+/** 老链接 / 老按钮里的模块 id：twitter、design 拆进了社交媒体和自建模块。 */
+function legacyModule(id: string | undefined, modules: SourceModule[], feeds: Feed[]): string | undefined {
+  if (id === 'twitter') return 'social'
+  if (id === 'design') {
+    const designModule = feeds.find((f) => f.kind === 'design' && f.module_id)?.module_id
+    return designModule && modules.some((m) => m.id === designModule) ? `mod:${designModule}` : 'collect'
+  }
+  return id
+}
 
 interface Props {
   initialModule?: string
@@ -201,6 +275,11 @@ interface Props {
   openRequest?: unknown
   feeds: Feed[]
   folders: Folder[]
+  /** 「信息渠道」里自建的模块。 */
+  modules: SourceModule[]
+  /** 当前工作区：设置中心只列这一块的设置（加上共用的）。 */
+  workspace: Mode
+  config: ClientConfig | null
   prefs: Prefs
   onPrefChange: <K extends keyof Prefs>(key: K, value: Prefs[K]) => void
   /** 渠道 / 分组改了：让侧栏重新拉一遍。 */
@@ -212,20 +291,46 @@ interface Props {
 }
 
 export default function SettingsCenter({
-  initialModule, initialTab, openRequest, feeds, folders, prefs, onPrefChange, onFeedsChanged, onSaved, onCreateChanged,
+  initialModule: requestedModule, initialTab, openRequest, feeds, folders, modules: sourceModules, workspace, config, prefs, onPrefChange,
+  onFeedsChanged, onSaved, onCreateChanged,
 }: Props) {
+  const initialModule = legacyModule(requestedModule, sourceModules, feeds)
+  const firstOf = (ws: Mode) => WORKSPACE_SECTIONS[ws][0].modules[0]
   const [fields, setFields] = useState<SettingField[] | null>(null)
   const [draft, setDraft] = useState<Record<string, unknown>>({})
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
-  const [moduleId, setModuleId] = useState(initialModule ?? 'sources')
+  const [ws, setWs] = useState<Mode>(() => (initialModule && workspaceOf(initialModule)) || workspace)
+  const [moduleId, setModuleId] = useState(() =>
+    initialModule && initialModule !== 'add-module' ? initialModule : firstOf((initialModule && workspaceOf(initialModule)) || workspace))
+  const [addingModule, setAddingModule] = useState(initialModule === 'add-module')
+  const [channelGroups, setChannelGroups] = useState<Record<string, string>>({})
   const [tabByModule, setTabByModule] = useState<Record<string, string>>({})
 
   useEffect(() => {
-    if (initialModule) setModuleId(initialModule)
-    if (initialModule && initialTab) setTabByModule((prev) => ({ ...prev, [initialModule]: initialTab }))
-  }, [initialModule, initialTab, openRequest])
+    const target = legacyModule(requestedModule, sourceModules, feeds)
+    if (target === 'add-module') {
+      setWs('infohub')
+      setAddingModule(true)
+      return
+    }
+    if (target) {
+      setModuleId(target)
+      const owner = workspaceOf(target)
+      if (owner) setWs(owner)
+    } else {
+      setWs(workspace)
+      setModuleId(firstOf(workspace))
+    }
+    if (target && initialTab) setTabByModule((prev) => ({ ...prev, [target]: initialTab }))
+    // sourceModules / feeds 只用来翻译老 id，变了不该把人拽回去。
+  }, [requestedModule, initialTab, openRequest, workspace])
+
+  const switchWs = (next: Mode) => {
+    setWs(next)
+    setModuleId(firstOf(next))
+  }
 
   useEffect(() => {
     api
@@ -249,11 +354,27 @@ export default function SettingsCenter({
         if (t.group) groups.add(t.group)
       }
     }
+    // 自建模块：网站 + 模块设置；里面有审美站点的，审美的采集设置也放进来（「抓取与提取」里就不再重复）。
+    const designHome = sourceModules.find((m) => feeds.some((f) => f.module_id === m.id && f.kind === 'design'))
+    const own: ModuleDef[] = sourceModules.map((m) => ({
+      id: `mod:${m.id}`,
+      icon: m.icon || '🧩',
+      label: m.name,
+      desc: `${m.feed_count} 个网站。侧栏「模块 → ${m.name}」只看这些网站的内容。`,
+      source: m,
+      tabs: [
+        { id: 'feeds', label: '网站', render: 'modfeeds' },
+        ...(designHome?.id === m.id ? [{ id: 'design', label: '采集设置', group: 'design' }] : []),
+        { id: 'manage', label: '模块设置', render: 'modsettings' },
+      ],
+    }))
+    const base = MODULES.map((m) => (m.id === 'collect' && designHome ? { ...m, tabs: m.tabs.filter((t) => t.id !== 'design') } : m))
     const leftover = (fields ?? []).filter((f) => !claimed.has(f.key) && !groups.has(f.group))
-    if (!leftover.length) return MODULES
+    if (!leftover.length) return [...base, ...own]
     const extraGroups = [...new Set(leftover.map((f) => f.group))]
     return [
-      ...MODULES,
+      ...base,
+      ...own,
       {
         id: 'other',
         icon: '🗃️',
@@ -262,7 +383,7 @@ export default function SettingsCenter({
         tabs: extraGroups.map((g) => ({ id: g, label: GROUP_LABEL[g] ?? g, group: g })),
       },
     ]
-  }, [fields])
+  }, [fields, sourceModules, feeds])
 
   const claimedKeys = useMemo(() => {
     const s = new Set<string>()
@@ -282,7 +403,7 @@ export default function SettingsCenter({
   const dirtyKeys = (fields ?? []).filter(isDirty).map((f) => f.key)
   const tabDirty = (tab: TabDef) => tabFields(tab).some(isDirty)
 
-  const module = modules.find((m) => m.id === moduleId) ?? modules[0]
+  const module = modules.find((m) => m.id === moduleId) ?? modules.find((m) => m.id === firstOf(ws)) ?? modules[0]
   const tab = module.tabs.find((t) => t.id === tabByModule[module.id]) ?? module.tabs[0]
   const setTab = (id: string) => setTabByModule((prev) => ({ ...prev, [module.id]: id }))
 
@@ -328,15 +449,34 @@ export default function SettingsCenter({
   return (
     <section className="settings-page flex min-w-0 flex-1 overflow-hidden">
       {/* ---- 侧栏：模块 ---- */}
-      <aside className="settings-navigation flex w-52 shrink-0 flex-col border-r border-line bg-surface-alt/30 py-3">
+      <aside className="settings-navigation flex w-52 shrink-0 flex-col overflow-y-auto border-r border-line bg-surface-alt/30 py-3">
         <p className="px-4 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">设置中心</p>
-        {modules.map((m) => {
+        <div className="settings-workspaces" role="tablist" aria-label="哪个工作区的设置">
+          {(Object.keys(WORKSPACE_LABEL) as Mode[]).map((w) => (
+            <button key={w} role="tab" aria-selected={w === ws} onClick={() => switchWs(w)} className={w === ws ? 'is-active' : ''}
+              title={`${WORKSPACE_LABEL[w]} 的设置`}>
+              {WORKSPACE_LABEL[w].replace('Hub', '')}
+            </button>
+          ))}
+        </div>
+        {[...WORKSPACE_SECTIONS[ws], SHARED_SECTION].map(({ label, modules: ids, channels }) => <Fragment key={label}>
+          <div className="settings-section-label flex items-center">
+            <span className="flex-1">{label}</span>
+            {channels && (
+              <button className="settings-section-add" onClick={() => setAddingModule(true)} title="新建模块：一组网站，例如审美网站" aria-label="新建模块">
+                <Icon name="plus" size={14} />
+              </button>
+            )}
+          </div>
+          {[...ids, ...(channels ? sourceModules.map((m) => `mod:${m.id}`) : [])]
+            .map((id) => modules.find((m) => m.id === id)).filter((m): m is ModuleDef => Boolean(m)).map((m) => {
           const dirty = serverModule(m) && m.tabs.some(tabDirty)
           return (
             <button
               key={m.id}
               onClick={() => setModuleId(m.id)}
-              className={`mx-2 flex items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm transition-colors ${
+              aria-current={m.id === module.id ? 'page' : undefined}
+              className={`mx-2 flex shrink-0 items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-sm transition-colors ${
                 m.id === module.id ? 'bg-accent/12 font-medium text-accent' : 'hover:bg-surface-alt'
               }`}
             >
@@ -345,11 +485,20 @@ export default function SettingsCenter({
               {dirty && <span className="h-1.5 w-1.5 rounded-full bg-accent" title="有没保存的改动" />}
             </button>
           )
-        })}
-        <p className="mt-auto px-4 pt-4 text-[11px] leading-relaxed text-ink-soft">
-          「我的偏好」只影响自己，「界面模块」只影响当前浏览器；其余配置对全局生效。
-        </p>
+          })}
+          {channels && (
+            <button onClick={() => setAddingModule(true)} className="settings-add-module">
+              <Icon name="plus" size={14} />添加模块
+            </button>
+          )}
+        </Fragment>)}
       </aside>
+      {addingModule && <NewModule onCancel={() => setAddingModule(false)} onDone={(m) => {
+        setAddingModule(false)
+        onFeedsChanged()
+        setModuleId(`mod:${m.id}`)
+        setTabByModule((prev) => ({ ...prev, [`mod:${m.id}`]: 'feeds' }))
+      }} />}
 
       {/* ---- 右边：顶栏标签 + 内容 ---- */}
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
@@ -359,19 +508,19 @@ export default function SettingsCenter({
               <h2 className="text-sm font-semibold">
                 <span className="inline-flex items-center gap-2"><SymbolIcon symbol={module.icon} size={17} />{module.label}</span>
               </h2>
-              <p className="mt-0.5 truncate text-xs text-ink-soft">{module.desc}</p>
+              {module.desc && <p className="mt-0.5 truncate text-xs text-ink-soft">{module.desc}</p>}
             </div>
             {saved && <span className="text-xs text-ok">已保存</span>}
             {dirtyKeys.length > 0 && !saved && (
               <span className="text-xs text-ink-soft">{dirtyKeys.length} 项未保存</span>
             )}
-            <button
+            {(render === 'fields' || render === 'engine' || dirtyKeys.length > 0) && <button
               onClick={() => void save()}
               disabled={saving || dirtyKeys.length === 0}
               className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40"
             >
               {saving ? '保存中…' : '保存'}
-            </button>
+            </button>}
           </div>
           <nav className="mt-2.5 flex gap-1 overflow-x-auto">
             {module.tabs.map((t) => (
@@ -422,9 +571,19 @@ export default function SettingsCenter({
                       发布队列开着、测试模式关着：排进队列的片子会公开发出去，发出去就收不回。
                     </p>
                   )}
+                  {tab.group === 'github' && (
+                    <>
+                      <Row label="快捷键" stacked help={`在网页里按 ${formatHotkey(prefs.issueHotkey)} 弹出新建窗口。只保存在当前浏览器；Backspace 可关闭。`}>
+                        <HotkeyRecorder value={prefs.issueHotkey} onChange={(v) => onPrefChange('issueHotkey', v)} />
+                      </Row>
+                      <p className="text-xs leading-relaxed text-ink-soft">
+                        生成 Fine-grained token：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，仓库只选上面那个，权限 Issues 选 Read and write。
+                      </p>
+                    </>
+                  )}
                   {tab.group === 'radar' && (
                     <p className="text-xs leading-relaxed text-ink-soft">
-                      小红书、抖音、快手搜索用的是「搜索号」：在「发布 → 自媒体账号」里给那个平台加一个标识为 radar 的号并扫码（登录的是网页版，专门拿来搜、不拿来发）。B 站不登录也能搜。
+                      小红书、抖音、快手搜索用的是「搜索号」：在「信息渠道 → 社交媒体 → 登录与账号」里登录（登录的是网页版，专门拿来搜、不拿来发）。B 站不登录也能搜。
                     </p>
                   )}
                 </Section>
@@ -442,6 +601,13 @@ export default function SettingsCenter({
           )}
 
           {render === 'accounts' && <AccountsPage />}
+          {render === 'social' && <SocialAccounts xTokenSet={config?.x_search_enabled ?? false} onChanged={onSaved} />}
+          {render === 'modfeeds' && module.source && <FeedTable key={module.id} sourceModule={module.source} modules={sourceModules}
+            feeds={feeds} folders={folders} config={config}
+            group={channelGroups[module.id] ?? '*'} onGroup={(name) => setChannelGroups((groups) => ({ ...groups, [module.id]: name }))}
+            onChanged={onFeedsChanged} />}
+          {render === 'modsettings' && module.source && <ModuleEditor module={module.source} onChanged={onFeedsChanged}
+            onDeleted={() => { onFeedsChanged(); setModuleId('sources') }} />}
           {render === 'integrations' && <IntegrationSettings />}
 
           {render === 'modules' && (
@@ -454,7 +620,7 @@ export default function SettingsCenter({
           )}
 
           {render === 'aiproviders' && <AIProviders />}
-          {render === 'personal' && <Personal />}
+          {render === 'personal' && <Personal key={tab.personal} section={tab.personal ?? 'profile'} />}
 
           {render === 'beatreel' && (
             <div className="mx-auto w-full max-w-2xl px-5 py-4 pb-10">
@@ -465,8 +631,13 @@ export default function SettingsCenter({
             </div>
           )}
 
-          {render === 'feeds' && <FeedTable feeds={feeds} folders={folders} onChanged={onFeedsChanged} />}
-          {render === 'groups' && <GroupManager feeds={feeds} folders={folders} onChanged={onFeedsChanged} />}
+          {render === 'feeds' && <FeedTable key={module.id} module={tab.channel} modules={sourceModules} feeds={feeds} folders={folders} config={config}
+            group={channelGroups[module.id] ?? '*'} onGroup={(name) => setChannelGroups((groups) => ({ ...groups, [module.id]: name }))}
+            onChanged={onFeedsChanged} />}
+          {render === 'groups' && <GroupManager feeds={feeds} folders={folders} onChanged={onFeedsChanged} onBrowse={(name) => {
+            setChannelGroups((groups) => ({ ...groups, sources: name }))
+            setTab('feeds')
+          }} />}
 
           {render === 'homecards' && (
             <div className="mx-auto w-full max-w-2xl pb-10">
@@ -602,23 +773,36 @@ function PickNow({ onChanged }: { onChanged: () => void }) {
 }
 
 // ---------------------------------------------------------------- 渠道表 ----
-const SELECT = 'rounded-md border border-line bg-surface px-2 py-1 text-xs outline-none focus:border-accent'
+const SELECT = 'channel-select'
 
-function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Folder[]; onChanged: () => void }) {
+function FeedTable({ feeds, folders, config, group, onGroup, onChanged, module, sourceModule, modules }: {
+  feeds: Feed[]; folders: Folder[]; config: ClientConfig | null
+  group: string; onGroup: (name: string) => void; onChanged: () => void
+  module?: ChannelKindGroup
+  /** 自建模块的「网站」页：只列这个模块的，添加的网站归进它。 */
+  sourceModule?: SourceModule
+  modules: SourceModule[]
+}) {
   const [query, setQuery] = useState('')
   const [kind, setKind] = useState<'' | FeedKind>('')
-  const [group, setGroup] = useState<string>('*')
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
+  const [adding, setAdding] = useState(false)
   const ctx = useContextMenu()
 
-  const visible = useMemo(() => feeds.filter((f) => f.external_id !== '__seeded__'), [feeds])
+  const visible = useMemo(() => feeds.filter((f) => f.external_id !== '__seeded__' &&
+    (!module || CHANNEL_KINDS[module].includes(f.kind)) && (!sourceModule || f.module_id === sourceModule.id)), [feeds, module, sourceModule])
+  const allDesign = visible.length > 0 && visible.every((f) => f.kind === 'design')
+  const addLabel = sourceModule ? '添加网站' : module === 'rss' ? '添加 RSS 订阅' : module === 'social' ? '添加账号或关键词' : module === 'design' ? '添加审美网站' : '添加渠道'
   const kinds = useMemo(() => [...new Set(visible.map((f) => f.kind))], [visible])
   const sortedFolders = useMemo(
     () => [...folders].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id),
     [folders],
   )
   const folderRank = useMemo(() => new Map(sortedFolders.map((f, i) => [f.name, i])), [sortedFolders])
+  useEffect(() => {
+    if (group !== '*' && group && !folderRank.has(group)) onGroup('*')
+  }, [group, folderRank, onGroup])
 
   const rows = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -656,27 +840,37 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
       for (const id of ids) await api.updateFeed(id, { folder })
     }).then(() => setSelected(new Set()))
   }
+  const bulkModule = (moduleId: number) => {
+    const ids = [...selected]
+    if (!ids.length) return
+    void run(async () => {
+      for (const id of ids) await api.updateFeed(id, { module_id: moduleId })
+    }).then(() => setSelected(new Set()))
+  }
 
   const allChecked = rows.length > 0 && rows.every((r) => selected.has(r.id))
 
   return (
-    <div className="px-6 py-4">
-      <div className="mb-3 flex flex-wrap items-center gap-2">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="搜索源名称或地址…"
-          className="w-56 rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm outline-none focus:border-accent"
-        />
-        <select value={kind} onChange={(e) => setKind(e.target.value as '' | FeedKind)} className={SELECT}>
+    <div className="channel-manager">
+      <div className="channel-manager-toolbar">
+        <label className="channel-search"><Icon name="search" size={15} />
+          <input
+            type="search"
+            aria-label="搜索渠道"
+            value={query}
+            onChange={(e) => { setQuery(e.target.value); setSelected(new Set()) }}
+            placeholder={module === 'rss' ? '搜索已添加的 RSS' : sourceModule ? '搜索这个模块的网站' : '搜索渠道'}
+          />
+        </label>
+        {module !== 'rss' && module !== 'design' && !allDesign && <select aria-label="渠道类型" value={kind} onChange={(e) => { setKind(e.target.value as '' | FeedKind); setSelected(new Set()) }} className={SELECT}>
           <option value="">全部类型</option>
           {kinds.map((k) => (
             <option key={k} value={k}>
               {KIND_LABEL[k]}
             </option>
           ))}
-        </select>
-        <select value={group} onChange={(e) => setGroup(e.target.value)} className={SELECT}>
+        </select>}
+        <select aria-label="筛选分组" value={group} onChange={(e) => { onGroup(e.target.value); setSelected(new Set()) }} className={SELECT}>
           <option value="*">全部分组</option>
           <option value="">未分组</option>
           {sortedFolders.map((f) => (
@@ -685,12 +879,28 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
             </option>
           ))}
         </select>
-        <span className="text-xs text-ink-soft">{rows.length} 个源</span>
+        <button className="channel-primary ml-auto" onClick={() => setAdding(true)}><Icon name="plus" size={15} />{addLabel}</button>
+      </div>
+      {adding && <AddFeed
+        module={module}
+        sourceModule={sourceModule}
+        designFirst={Boolean(sourceModule) && allDesign}
+        folders={folders}
+        initialFolder={group === '*' ? '' : group}
+        telegramEnabled={config?.telegram_enabled ?? false}
+        xSearchEnabled={config?.x_search_enabled ?? false}
+        searchPlatforms={config?.search_platforms ?? {}}
+        onCancel={() => setAdding(false)}
+        onDone={() => { setAdding(false); onChanged() }}
+      />}
+      <div className="channel-manager-count">
+        <span>{rows.length} {sourceModule ? '个网站' : '个渠道'}</span>
         {selected.size > 0 && (
           <span className="ml-auto flex items-center gap-2 rounded-md bg-accent/10 px-2 py-1 text-xs">
             已选 {selected.size} 个，移到
             <select
               value="__"
+              aria-label="将所选渠道移到分组"
               disabled={busy}
               onChange={(e) => {
                 const v = e.target.value
@@ -710,6 +920,16 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
               ))}
               <option value="__new">＋ 新建分组…</option>
             </select>
+            {sourceModule ? (
+              <button className="text-ink-soft hover:text-ink" disabled={busy} onClick={() => bulkModule(0)}>移出模块</button>
+            ) : modules.length > 0 && (
+              <select value="__" aria-label="将所选渠道加入模块" disabled={busy} className={SELECT}
+                onChange={(e) => { if (e.target.value !== '__') bulkModule(Number(e.target.value)) }}>
+                <option value="__">加入模块…</option>
+                {modules.map((m) => <option key={m.id} value={m.id}>{m.icon} {m.name}</option>)}
+                <option value="0">移出模块</option>
+              </select>
+            )}
             <button className="text-ink-soft hover:text-ink" onClick={() => setSelected(new Set())}>
               取消
             </button>
@@ -717,23 +937,21 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
         )}
       </div>
 
-      <div className="overflow-hidden rounded-lg border border-line">
-        <table className="w-full text-sm">
+      <div className="channel-table-wrap">
+        <table className="channel-table">
           <thead className="bg-surface-alt/60 text-left text-[11px] text-ink-soft">
             <tr>
               <th className="w-8 px-2 py-2">
                 <input
                   type="checkbox"
+                  aria-label="选择当前渠道"
                   checked={allChecked}
                   onChange={(e) => setSelected(e.target.checked ? new Set(rows.map((r) => r.id)) : new Set())}
                 />
               </th>
-              <th className="py-2 font-normal">源</th>
+              <th className="py-2 font-normal">渠道</th>
               <th className="py-2 font-normal">分组</th>
-              <th className="py-2 text-center font-normal" title="常用源钉在侧栏最上面">常用</th>
-              <th className="py-2 text-center font-normal">抓取</th>
-              <th className="py-2 text-center font-normal">痛点扫描</th>
-              <th className="py-2 font-normal">状态</th>
+              <th className="channel-wide-col py-2 font-normal">状态</th>
               <th className="w-8 py-2" />
             </tr>
           </thead>
@@ -747,6 +965,7 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
                 <td className="px-2 py-1.5">
                   <input
                     type="checkbox"
+                    aria-label={`选择${feed.title}`}
                     checked={selected.has(feed.id)}
                     onChange={(e) =>
                       setSelected((prev) => {
@@ -766,7 +985,7 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
                         {feed.title}
                       </span>
                       <span className="block truncate text-[11px] text-ink-soft">
-                        {KIND_LABEL[feed.kind]} · {feed.external_id}
+                        {KIND_LABEL[feed.kind]}
                       </span>
                     </span>
                   </span>
@@ -774,6 +993,7 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
                 <td className="py-1.5 pr-3">
                   <select
                     value={feed.folder ?? ''}
+                    aria-label={`${feed.title}的分组`}
                     disabled={busy}
                     onChange={(e) => {
                       const v = e.target.value
@@ -793,50 +1013,37 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
                     <option value="__new">＋ 新建分组…</option>
                   </select>
                 </td>
-                <td className="py-1.5 text-center">
-                  <button
-                    onClick={() => void patch(feed, { is_favorite: !feed.is_favorite })}
-                    className={feed.is_favorite ? 'text-amber-500' : 'text-ink-soft opacity-50 hover:opacity-100'}
-                    title={feed.is_favorite ? '取消常用' : '设为常用'}
-                  >
-                    {feed.is_favorite ? '★' : '☆'}
-                  </button>
-                </td>
-                <td className="py-1.5">
-                  <span className="flex justify-center">
-                    <Toggle on={feed.is_active} onChange={(v) => void patch(feed, { is_active: v })} />
-                  </span>
-                </td>
-                <td className="py-1.5">
-                  <span className="flex justify-center">
-                    <Toggle on={feed.pain_scan} onChange={(v) => void patch(feed, { pain_scan: v })} />
-                  </span>
-                </td>
-                <td className="max-w-[12rem] py-1.5 pr-2 text-xs">
+                <td className="channel-wide-col max-w-[12rem] py-1.5 pr-2 text-xs">
                   {feed.last_error ? (
                     <span className="block truncate text-accent" title={feed.last_error}>
-                      ⚠ {feed.last_error}
+                      抓取异常
                     </span>
                   ) : !feed.is_active ? (
                     <span className="text-ink-soft">已暂停</span>
                   ) : (
-                    <span className="text-ok">正常{feed.unread ? <span className="text-ink-soft"> · {feed.unread} 未读</span> : ''}</span>
+                    <span className="channel-status">正常</span>
                   )}
                 </td>
                 <td className="py-1.5 pr-2">
                   <button
                     onClick={(ev) => ctx.open(ev, feedMenuItems(feed, { folders, onChanged }), feed.title)}
-                    className="rounded px-1.5 text-ink-soft hover:bg-surface-alt hover:text-ink"
-                    title="更多操作（也可以右键这一行）"
+                    className="quiet-icon-button"
+                    data-action-id={feed.id}
+                    aria-label={`${feed.title}的渠道操作`}
+                    aria-haspopup="dialog"
+                    aria-expanded={ctx.anchor?.dataset.actionId === String(feed.id)}
+                    title="渠道操作"
                   >
-                    ⋯
+                    <Icon name="more" size={16} />
                   </button>
                 </td>
               </tr>
             ))}
           </tbody>
         </table>
-        {rows.length === 0 && <p className="px-4 py-8 text-center text-sm text-ink-soft">没有符合条件的源。</p>}
+        {rows.length === 0 && <p className="px-4 py-8 text-center text-sm text-ink-soft">
+          {sourceModule && !visible.length ? '这个模块还没有网站：点右上角「添加网站」，或在「全部渠道与分组」里勾选已有的渠道，选「加入模块」。' : '没有符合条件的渠道。'}
+        </p>}
       </div>
       {ctx.menu}
     </div>
@@ -844,168 +1051,79 @@ function FeedTable({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Fold
 }
 
 // -------------------------------------------------------------- 分组管理 ----
-function GroupManager({ feeds, folders, onChanged }: { feeds: Feed[]; folders: Folder[]; onChanged: () => void }) {
+function GroupManager({ feeds, folders, onChanged, onBrowse }: {
+  feeds: Feed[]; folders: Folder[]; onChanged: () => void; onBrowse: (name: string) => void
+}) {
   const sorted = useMemo(() => [...folders].sort((a, b) => a.sort_order - b.sort_order || a.id - b.id), [folders])
   const counts = useMemo(() => {
-    const m = new Map<string, number>()
-    for (const f of feeds) if (f.folder && f.external_id !== '__seeded__') m.set(f.folder, (m.get(f.folder) ?? 0) + 1)
-    return m
+    const result = new Map<string, number>()
+    for (const feed of feeds) {
+      if (feed.external_id === '__seeded__') continue
+      const key = feed.folder ?? ''
+      result.set(key, (result.get(key) ?? 0) + 1)
+    }
+    return result
   }, [feeds])
-  const loose = feeds.filter((f) => !f.folder && f.external_id !== '__seeded__').length
-  const [name, setName] = useState('')
-  const [icon, setIcon] = useState('📁')
+  const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<number | null>(null)
   const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const current = folders.find((folder) => folder.id === editing)
 
-  const run = async (fn: () => Promise<unknown>) => {
+  const move = async (index: number, delta: number) => {
+    const next = sorted.map((folder) => folder.id)
+    const [id] = next.splice(index, 1)
+    next.splice(index + delta, 0, id)
     setBusy(true)
+    setError('')
     try {
-      await fn()
+      await api.reorderFolders(next)
+      onChanged()
     } catch (err) {
-      window.alert(`操作失败：${err instanceof Error ? err.message : String(err)}`)
+      setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
-      onChanged()
     }
   }
 
-  const move = (index: number, delta: number) => {
-    const next = [...sorted]
-    const [it] = next.splice(index, 1)
-    next.splice(index + delta, 0, it)
-    void run(() => api.reorderFolders(next.map((f) => f.id)))
-  }
-
   return (
-    <div className="mx-auto w-full max-w-2xl px-6 py-4">
-      <form
-        onSubmit={(ev) => {
-          ev.preventDefault()
-          if (!name.trim()) return
-          void run(() => api.addFolder({ name: name.trim(), icon })).then(() => setName(''))
-        }}
-        className="mb-4 flex items-center gap-2 rounded-lg border border-line p-2.5"
-      >
-        <select value={icon} onChange={(e) => setIcon(e.target.value)} className={SELECT}>
-          {ICON_CHOICES.map((c) => (
-            <option key={c} value={c}>
-              {c}
-            </option>
-          ))}
-        </select>
-        <input
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="新分组名称"
-          className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2.5 py-1.5 text-sm outline-none focus:border-accent"
-        />
-        <button
-          type="submit"
-          disabled={busy || !name.trim()}
-          className="rounded-md bg-accent px-3 py-1.5 text-sm font-medium text-white disabled:opacity-40"
-        >
-          新建分组
-        </button>
-      </form>
-
-      <div className="overflow-hidden rounded-lg border border-line">
+    <div className="channel-manager">
+      <div className="channel-manager-toolbar">
+        <span className="text-sm text-ink-soft">{sorted.length} 个分组</span>
+        <button className="channel-primary ml-auto" onClick={() => setAdding(true)}><Icon name="plus" size={15} />新建分组</button>
+      </div>
+      {adding && <NewGroup onCancel={() => setAdding(false)} onDone={() => { setAdding(false); onChanged() }} />}
+      {current && <GroupEditor folder={current} feedCount={counts.get(current.name) ?? 0} onClose={() => setEditing(null)}
+        onChanged={() => { setEditing(null); onChanged() }} />}
+      {error && <p role="alert" className="mb-2 text-sm text-accent">{error}</p>}
+      <div className="managed-groups">
         {sorted.map((folder, index) => (
-          <GroupRow
-            key={folder.id}
-            folder={folder}
-            count={counts.get(folder.name) ?? 0}
-            busy={busy}
-            first={index === 0}
-            last={index === sorted.length - 1}
-            onMove={(d) => move(index, d)}
-            run={run}
-          />
+          <div className="managed-group" key={folder.id}>
+            <button className="managed-group-link" onClick={() => onBrowse(folder.name)}>
+              <span className="managed-group-icon"><SymbolIcon symbol={folder.icon || '📁'} size={17} /></span>
+              <span className="min-w-0 flex-1 truncate">{folder.name}</span>
+              <small>{counts.get(folder.name) ?? 0} 个渠道</small>
+              <Icon name="right" size={14} />
+            </button>
+            <div className="managed-group-actions">
+              <button className="quiet-icon-button" disabled={busy || index === 0} onClick={() => void move(index, -1)}
+                title="上移" aria-label={`上移${folder.name}`}><Icon name="down" size={15} className="rotate-180" /></button>
+              <button className="quiet-icon-button" disabled={busy || index === sorted.length - 1} onClick={() => void move(index, 1)}
+                title="下移" aria-label={`下移${folder.name}`}><Icon name="down" size={15} /></button>
+              <button className="quiet-icon-button" onClick={() => setEditing(folder.id)}
+                title="编辑分组" aria-label={`编辑${folder.name}`}><Icon name="settings" size={15} /></button>
+            </div>
+          </div>
         ))}
-        <div className="flex items-center gap-3 border-t border-line/60 px-3 py-2.5 text-sm text-ink-soft first:border-t-0">
-          <span className="w-8 text-center">·</span>
-          <span className="flex-1">未分组</span>
-          <span className="text-xs">{loose} 个源</span>
+        <div className="managed-group">
+          <button className="managed-group-link" onClick={() => onBrowse('')}>
+            <span className="managed-group-icon"><Icon name="inbox" size={17} /></span>
+            <span className="min-w-0 flex-1 truncate">未分组</span>
+            <small>{counts.get('') ?? 0} 个渠道</small>
+            <Icon name="right" size={14} />
+          </button>
         </div>
       </div>
-      <p className="mt-3 text-xs text-ink-soft">
-        顺序就是侧栏里的顺序。侧栏里也可以直接拖动分组和源，或者右键快速换分组。
-      </p>
-    </div>
-  )
-}
-
-function GroupRow({
-  folder, count, busy, first, last, onMove, run,
-}: {
-  folder: Folder
-  count: number
-  busy: boolean
-  first: boolean
-  last: boolean
-  onMove: (delta: number) => void
-  run: (fn: () => Promise<unknown>) => Promise<void>
-}) {
-  const [name, setName] = useState(folder.name)
-  useEffect(() => setName(folder.name), [folder.name])
-  const changed = name.trim() !== folder.name && name.trim() !== ''
-
-  return (
-    <div className="flex items-center gap-2 border-t border-line/60 px-3 py-2 first:border-t-0">
-      <select
-        value={folder.icon || '📁'}
-        disabled={busy}
-        onChange={(e) => void run(() => api.updateFolder(folder.id, { icon: e.target.value }))}
-        className={SELECT}
-      >
-        {[...new Set([folder.icon || '📁', ...ICON_CHOICES])].map((c) => (
-          <option key={c} value={c}>
-            {c}
-          </option>
-        ))}
-      </select>
-      <input
-        value={name}
-        onChange={(e) => setName(e.target.value)}
-        onKeyDown={(e) => e.key === 'Enter' && changed && void run(() => api.updateFolder(folder.id, { name: name.trim() }))}
-        className="min-w-0 flex-1 rounded-md border border-transparent bg-transparent px-2 py-1 text-sm outline-none hover:border-line focus:border-accent"
-      />
-      {changed && (
-        <button
-          disabled={busy}
-          onClick={() => void run(() => api.updateFolder(folder.id, { name: name.trim() }))}
-          className="rounded-md bg-accent px-2 py-1 text-xs text-white"
-        >
-          保存
-        </button>
-      )}
-      <span className="w-14 text-right text-xs text-ink-soft">{count} 个源</span>
-      <button
-        disabled={busy || first}
-        onClick={() => onMove(-1)}
-        className="rounded px-1.5 py-1 text-ink-soft hover:bg-surface-alt disabled:opacity-30"
-        title="上移"
-      >
-        ↑
-      </button>
-      <button
-        disabled={busy || last}
-        onClick={() => onMove(1)}
-        className="rounded px-1.5 py-1 text-ink-soft hover:bg-surface-alt disabled:opacity-30"
-        title="下移"
-      >
-        ↓
-      </button>
-      <button
-        disabled={busy}
-        onClick={() => {
-          if (window.confirm(`删除分组「${folder.name}」？里面的 ${count} 个源会移到「未分组」，不会被删。`)) {
-            void run(() => api.deleteFolder(folder.id, false))
-          }
-        }}
-        className="rounded px-1.5 py-1 text-accent hover:bg-accent/10"
-        title="删除分组（源移到未分组）"
-      >
-        🗑
-      </button>
     </div>
   )
 }
