@@ -58,7 +58,9 @@ def resolve_targets(db: Session, conf: dict, targets: list[dict], *, title: str,
         if key in ("default", "ai"):
             ask[plat] = key
             continue
-        row = db.execute(select(SocialAccount).where(SocialAccount.platform == plat, SocialAccount.key == key)).scalars().first()
+        # 标识只在同一个人里唯一（2026-12-05）：图文发布是管理员的，在管理员的发布号里找。
+        row = next((a for a in acc.owner_accounts(db, None)
+                    if a.platform == plat and a.key == key and not acc.is_collect_account(a)), None)
         if row is None:
             raise ArticleError(f"{acc.ALL_PLATFORMS[plat]}没有叫 {key} 的账号")
         out.append({"platform": plat, "account": row.key, "name": row.name})

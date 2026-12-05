@@ -12,7 +12,7 @@ the work on the host:
     every 10 min refresh the beatreel status/template list/model config, so the
                  pages are never stale even when nobody clicks anything
 
-2026-10-09: the old content-factory state machine and the WorkBuddy tutorial
+2026-10-09: the old content-factory state machine and the tutorial-library
 actions are gone (the stage desk is in the database now, api/desk.py).
 2026-10-10: platform logins, login checks and article publishing moved to the
 browser container (app/modules/browser); this runner no longer touches
@@ -54,7 +54,12 @@ BEATREEL_MODEL_KEYS = {
     "tts": ("provider", "baseUrl", "model", "voice", "rate"),
     "video": ("provider", "baseUrl", "model", "resolution"),
 }
-STORE = Path(os.environ.get("INFOHUB_STORE", str(Path.home() / "Project/Store/infohub")))
+# 资产目录：和 docker-compose 的 INFOHUB_STORE 是同一个，默认仓库里的 ./store。
+STORE_DEFAULT = str(Path(__file__).resolve().parent.parent / "store")
+# oss:private-begin
+STORE_DEFAULT = str(Path.home() / "Project/Store/infohub")
+# oss:private-end
+STORE = Path(os.environ.get("INFOHUB_STORE", STORE_DEFAULT))
 FACTORY = Path(os.environ.get("CF_FACTORY", str(STORE / "factory")))
 STATUS = STORE / "createhub" / "_status"
 PIPELINE = Path(__file__).resolve().parent.parent / "pipeline"
@@ -204,7 +209,9 @@ def beatreel_models(p: dict) -> tuple[bool, str]:
     return True, json.dumps(out, ensure_ascii=False)
 
 
-MODULES_JSON = PIPELINE / "system" / "modules.json"
+# 自己的清单（modules.json，不进开源版）优先；没有就用仓库里的通用示例。
+MODULES_JSON = next((p for p in (PIPELINE / "system" / "modules.json", PIPELINE / "system" / "modules.example.json")
+                     if p.is_file()), PIPELINE / "system" / "modules.example.json")
 COLLECT = PIPELINE / "system" / "collect.py"
 
 

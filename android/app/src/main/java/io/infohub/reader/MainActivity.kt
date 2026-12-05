@@ -53,6 +53,8 @@ class MainActivity : ComponentActivity() {
     private val preferences by lazy { getSharedPreferences("infohub", MODE_PRIVATE) }
     private val savedCredentials by lazy { CredentialStore(this) }
     private lateinit var server: ServerAddress
+    /** 还没有服务器地址（没存过、构建里也没给默认值）：先让用户填，填之前什么都不加载。 */
+    private var needsServer = false
     private lateinit var root: LinearLayout
     private lateinit var content: FrameLayout
     private lateinit var web: WebView
@@ -88,7 +90,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         server = ServerAddress.parse(preferences.getString("server_url", null).orEmpty())
-            ?: checkNotNull(ServerAddress.parse(DEFAULT_SERVER_URL))
+            ?: ServerAddress.parse(DEFAULT_SERVER_URL)
+            ?: checkNotNull(ServerAddress.parse(PLACEHOLDER_URL)).also { needsServer = true }
         allowedOrigin = server.origin
         downloads = Downloads(this)
         updater = AppUpdater(this)
@@ -115,7 +118,7 @@ class MainActivity : ComponentActivity() {
         if (restored && previousFailure != null) {
             showError(previousFailure, savedInstanceState.getInt("error", R.string.check_network))
         } else if (!restored) {
-            load(server.url)
+            if (needsServer) showServerSettings() else load(server.url)
         }
     }
 
@@ -135,7 +138,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (!clearingLogin) updater.onResume(server.origin, updateAccounts())
+        if (!clearingLogin && !needsServer) updater.onResume(server.origin, updateAccounts())
     }
 
     /** 当前服务器领域下已输入的 HTTP Basic 登录，给更新下载用（和网页下载同一套）。 */
@@ -213,16 +216,20 @@ class MainActivity : ComponentActivity() {
             setSingleLine()
             hint = getString(R.string.server_url)
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setText(server.url)
+            if (!needsServer) setText(server.url)
             setSelectAllOnFocus(true)
         }
+        if (needsServer) fields.addView(TextView(this).apply { setText(R.string.first_run_hint) })
         fields.addView(address)
         fields.addView(TextView(this).apply { setText(R.string.http_warning) })
+        val firstRun = needsServer
         val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.settings)
             .setView(fields)
-            .setNegativeButton(R.string.cancel, null)
+            // 第一次打开、还没有地址：不能取消，只能填好或者退出。
+            .setNegativeButton(if (firstRun) R.string.exit else R.string.cancel) { _, _ -> if (firstRun) finish() }
             .setPositiveButton(R.string.save, null)
+            .setCancelable(!firstRun)
             .create()
         dialog.setOnShowListener {
             dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener {
@@ -232,7 +239,8 @@ class MainActivity : ComponentActivity() {
                     return@setOnClickListener
                 }
                 dialog.dismiss()
-                if (updated == server) return@setOnClickListener
+                if (updated == server && !needsServer) return@setOnClickListener
+                needsServer = false
                 authDialog?.dismiss()
                 server = updated
                 allowedOrigin = updated.origin
@@ -618,6 +626,8 @@ class MainActivity : ComponentActivity() {
 
     private companion object {
         const val APP_SCHEME = "infohub-app"
+        /** 没有服务器地址时占位用，不会去加载它。 */
+        const val PLACEHOLDER_URL = "http://localhost/"
         const val CHROME_PREFIX = "infohub-chrome:"
         val VIDEO_PATH = Regex("/api/createhub/tasks/[0-9]+/video$")
         val sessionCredentials = mutableMapOf<AuthScope, BasicCredentials>()

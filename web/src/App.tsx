@@ -19,6 +19,8 @@ import ReportList from './components/ReportList'
 import ReportView from './components/ReportView'
 import CreateHub from './components/CreateHub'
 import { FeedEditHost } from './components/FeedEditDialog'
+import { AddSubscriptionHost } from './components/AddSubscription'
+import Onboarding from './components/Onboarding'
 import SystemOverview from './components/SystemOverview'
 import PipelineMap from './components/PipelineMap'
 import Workbench from './components/Workbench'
@@ -32,12 +34,11 @@ import DesignGallery from './components/DesignGallery'
 import MobileChannelBar from './components/MobileChannelBar'
 import SettingsCenter from './components/SettingsCenter'
 import StageOverview from './components/StageOverview'
-import PublishHub from './components/PublishHub'
 import WorkspaceLauncher from './components/WorkspaceLauncher'
 import MemberApp from './components/MemberApp'
 import { useAuth } from './components/Auth'
 import { isAdmin, isCreator } from './lib/authApi'
-import { publishPage } from './lib/publishhubApi'
+import { PublishHub, publishPage } from './lib/extensions'
 import FeedIcon from './components/FeedIcon'
 import Icon from './components/Icon'
 import { useContextMenu } from './components/ContextMenu'
@@ -54,6 +55,8 @@ const REPORT_POLL_MS = 15 * 1000
 
 export default function App() {
   const [feeds, setFeeds] = useState<Feed[]>([])
+  // 订阅源拉到过一次之后才判断「0 订阅」，免得打开页面时闪一下引导页。
+  const [feedsLoaded, setFeedsLoaded] = useState(false)
   const [folders, setFolders] = useState<Folder[]>([])
   const [modules, setModules] = useState<SourceModule[]>([])
   const [config, setConfig] = useState<ClientConfig | null>(null)
@@ -69,7 +72,7 @@ export default function App() {
     const view = params.get('view')
     if (view === 'automations') return { type: 'automations' }
     if (view === 'demand-radar') return { type: 'demand-radar' }
-    if (prefs.mode === 'publishhub') return { type: 'publishhub', page: publishPage(params.get('section')) }
+    if (prefs.mode === 'publishhub' && PublishHub) return { type: 'publishhub', page: publishPage(params.get('section')) }
     return prefs.mode === 'createhub' ? { type: 'stages' } : { type: 'all' }
   })
   const [entries, setEntries] = useState<Entry[]>([])
@@ -110,6 +113,7 @@ export default function App() {
   const [toast, setToast] = useState<string | null>(null)
 
   const isHome = selection.type === 'home'
+  const noSubs = feedsLoaded && prefs.mode === 'infohub' && !feeds.some((f) => f.external_id !== '__seeded__')
   const isReports = selection.type === 'report'
   const isPain = selection.type === 'pain'
   const isDemandRadar = selection.type === 'demand-radar'
@@ -120,7 +124,7 @@ export default function App() {
   const isSystem = selection.type === 'system'
   // PublishHub 是独立服务，内嵌在主内容区。归到 isCreate 这一侧：它没有条目列表，
   // 走同一条「不加载条目、不绑 j/k」的路径。
-  const isPublishHub = selection.type === 'publishhub'
+  const isPublishHub = selection.type === 'publishhub' && PublishHub != null
   useEffect(() => {
     const url = new URL(window.location.href)
     url.searchParams.set('workspace', prefs.mode)
@@ -160,6 +164,7 @@ export default function App() {
         api.sourceModules().catch(() => [] as SourceModule[]),
       ])
       setFeeds(nextFeeds)
+      setFeedsLoaded(true)
       setFolders(nextFolders)
       setModules(nextModules)
     } catch (err) {
@@ -584,7 +589,8 @@ export default function App() {
 
   useEffect(() => {
     const onKey = (ev: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return
+      // 原生 dialog 之外，手写的遮罩层（会员页、账号、编辑源…）打开时也别让 j/k/m/s 落到列表上。
+      if (document.querySelector(':is(dialog[open], [role="dialog"], [aria-modal="true"], .fixed.inset-0):not([data-shortcut-help])')) return
       const el = ev.target as HTMLElement | null
       if (el && ['INPUT', 'TEXTAREA', 'SELECT'].includes(el.tagName)) {
         if (ev.key === 'Escape') el.blur()
@@ -848,7 +854,9 @@ export default function App() {
       <main className="workspace-main flex min-w-0 flex-1 flex-col overflow-hidden">
 
         <div className="workspace-content flex min-h-0 min-w-0 flex-1 overflow-hidden">
-      {isHome ? (
+      {noSubs && (isHome || selection.type === 'all') ? (
+        <Onboarding />
+      ) : isHome ? (
         <Home
           hidden={prefs.homeHidden}
           onSelect={select}
@@ -866,10 +874,10 @@ export default function App() {
         <SystemOverview onOpenSettings={openSettings} />
       ) : isPipeline ? (
         <PipelineMap onOpenSettings={openSettings} />
-      ) : isPublishHub ? (
+      ) : isPublishHub && PublishHub ? (
         <PublishHub page={selection.type === 'publishhub' ? selection.page || 'overview' : 'overview'}
-          onPage={page => select({type:'publishhub', page})} onCreate={openCreate}
-          onReadReport={(feedId, entryId) => { select({type:'feed', feedId}); void loadFeeds(); if (entryId) void openEntryById(entryId, 'feed') }} />
+          onPage={(page: string) => select({type:'publishhub', page})} onCreate={openCreate}
+          onReadReport={(feedId: number, entryId?: number) => { select({type:'feed', feedId}); void loadFeeds(); if (entryId) void openEntryById(entryId, 'feed') }} />
       ) : selection.type === 'workbench' ? (
         <Workbench key={selection.page + String(selection.taskId ?? '')} taskId={selection.taskId} onOpenSettings={openSettings} page={selection.page} onQueued={() => void loadCreateTasks()} onPage={(page) => select({ type: 'workbench', page })} />
       ) : isCreateSettings ? (
@@ -1029,6 +1037,7 @@ export default function App() {
       {showIssue && <IssueQuickCreate context={issueContext} onClose={() => setShowIssue(false)} onOpenSettings={() => openSettings('github', 'issue')} />}
       {entryCtx.menu}
       <FeedEditHost />
+      <AddSubscriptionHost folders={folders} config={config} onChanged={() => { void loadFeeds(); void loadEntries() }} />
       {toast && (
         <div role="status" className="app-toast fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-accent px-4 py-3 text-sm text-white shadow-lg">
           {toast}

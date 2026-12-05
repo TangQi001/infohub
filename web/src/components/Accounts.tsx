@@ -1,17 +1,16 @@
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react'
+import { useCallback, useEffect, useState, type KeyboardEvent } from 'react'
 import { api, waitOps } from '../lib/api'
 import {
-  type LoginInput,
   ACCOUNT_KEY_RE,
   accountsApi,
   type Account,
   type AccountInput,
   type AccountsList,
-  type LoginState,
   type RouteMode,
   type RouteResult,
 } from '../lib/accountsApi'
 import { Toggle } from './Settings'
+import RemoteLoginModal from './connections/RemoteLoginModal'
 
 /**
  * 设置中心 → 发布 →「自媒体账号」；成员界面的「我的账号」也是这一页（member=true，只看得到自己的号）。
@@ -234,6 +233,7 @@ export default function AccountsPage({ member = false }: { member?: boolean }) {
           <section key={p.id} className="space-y-2">
             <div className="flex items-center gap-2">
               <h3 className="text-sm font-semibold">{p.label}</h3>
+              {p.media === 'login' && <span className="rounded-full bg-surface-alt px-2 py-0.5 text-[11px] text-ink-soft" title="能登录、能检查，还不能自动发布">仅登录</span>}
               <span className="text-ink-soft">{list.length} 个号</span>
               {!list.some((a) => a.is_default) && list.length > 0 && (
                 <span className="text-amber-600">还没有默认号</span>
@@ -307,10 +307,10 @@ export default function AccountsPage({ member = false }: { member?: boolean }) {
         )
       })}
 
-      {!member && <RouteTry platforms={data.platforms.filter((p) => p.media !== 'article')} kinds={data.kinds} mode={mode} />}
+      {!member && <RouteTry platforms={data.platforms.filter((p) => p.media === 'video')} kinds={data.kinds} mode={mode} />}
 
       {loginFor && (
-        <LoginModal
+        <RemoteLoginModal
           account={loginFor}
           onClose={() => setLoginFor(null)}
           onDone={async () => {
@@ -619,7 +619,7 @@ function AccountForm({
           onChange={(e) => setNote(e.target.value)}
           rows={3}
           maxLength={4000}
-          placeholder="AI 挑号时读这段，比如：面向刚接触 AI 的上班族，讲 WorkBuddy 教程，口语"
+          placeholder="AI 挑号时读这段，比如：面向刚接触 AI 的上班族，讲效率工具教程，口语"
           className={`${ctrl} resize-y leading-relaxed`}
         />
       </label>
@@ -706,301 +706,6 @@ function AccountForm({
   )
 }
 
-// ------------------------------------------------------------ 扫码登录 --
-
-const ACTIVE = new Set(['starting', 'waiting', 'checking'])
-const POLL_MS = 1200
-
-export function LoginModal({
-  account,
-  onClose,
-  onDone,
-}: {
-  account: Account
-  onClose: () => void
-  onDone: () => Promise<void> | void
-}) {
-  const [st, setSt] = useState<LoginState | null>(null)
-  /** 这次登录的状态到了没有（之前那次留下的 done/failed 不算）。 */
-  const [fresh, setFresh] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  const [attempt, setAttempt] = useState(0)
-  const [cancelling, setCancelling] = useState(false)
-  const activeRef = useRef(false)
-  const onDoneRef = useRef(onDone)
-  onDoneRef.current = onDone
-
-  useEffect(() => {
-    let alive = true
-    let timer: number | undefined
-    let closeTimer: number | undefined
-    let seenFresh = false
-    setSt(null)
-    setFresh(false)
-    setErr(null)
-    setCancelling(false)
-    activeRef.current = true
-
-    const run = async () => {
-      // 先记下上一次登录留下的状态，免得把旧的「已完成」当成这次的。
-      let before: string | null = null
-      try {
-        const s0 = await accountsApi.loginState(account.id)
-        before = s0.started_at ?? s0.updated_at ?? null
-      } catch {
-        /* 拿不到就算了 */
-      }
-      if (!alive) return
-
-      try {
-        const req = await accountsApi.startLogin(account.id)
-        // 助手没领活 / 没起来浏览器时，这条请求会报失败；这时候状态文件不会动。
-        waitOps(req, 90_000)
-          .then((r) => {
-            if (alive && r.status === 'failed' && !seenFresh) {
-              activeRef.current = false
-              setErr(r.result || '服务器上的助手没能打开登录页')
-            }
-          })
-          .catch((e) => {
-            if (alive && !seenFresh) {
-              activeRef.current = false
-              setErr(errText(e))
-            }
-          })
-      } catch (e) {
-        if (alive) {
-          activeRef.current = false
-          setErr(`没能开始：${errText(e)}`)
-        }
-        return
-      }
-
-      const poll = async () => {
-        if (!alive) return
-        try {
-          const s = await accountsApi.loginState(account.id)
-          if (!alive) return
-          const stamp = s.started_at ?? s.updated_at ?? null
-          if (!seenFresh && (ACTIVE.has(s.state) || (stamp !== null && stamp !== before))) {
-            seenFresh = true
-            setFresh(true)
-            setErr(null)
-          }
-          setSt(s)
-          if (seenFresh && !ACTIVE.has(s.state) && s.state !== 'idle') {
-            activeRef.current = false
-            if (s.state === 'done') closeTimer = window.setTimeout(() => void onDoneRef.current(), 2000)
-            return // 到头了，不再轮询
-          }
-        } catch {
-          /* 下一轮再看 */
-        }
-        timer = window.setTimeout(() => void poll(), POLL_MS)
-      }
-      void poll()
-    }
-    void run()
-
-    return () => {
-      alive = false
-      window.clearTimeout(timer)
-      window.clearTimeout(closeTimer)
-    }
-  }, [account.id, attempt])
-
-  // 对画面的操作：发出去不等结果（助手一秒内就照做，下一帧就能看到）。
-  const [typed, setTyped] = useState('')
-  const [hideTyped, setHideTyped] = useState(false)
-  const [pulse, setPulse] = useState<{ x: number; y: number; n: number } | null>(null)
-  const send = (input: LoginInput) => {
-    void accountsApi.loginInput(account.id, input).catch((e) => setErr(`操作没发出去：${errText(e)}`))
-  }
-  const clickFrame = (e: React.MouseEvent<HTMLImageElement>) => {
-    const r = e.currentTarget.getBoundingClientRect()
-    const x = (e.clientX - r.left) / r.width
-    const y = (e.clientY - r.top) / r.height
-    setPulse({ x, y, n: Date.now() })
-    send({ type: 'click', x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) })
-  }
-  const sendText = () => {
-    if (!typed) return
-    send({ type: 'type', text: typed })
-    setTyped('')
-  }
-
-  const cancel = async () => {
-    setCancelling(true)
-    try {
-      // 状态会变成「已取消」，轮询那边接着看；助手那边取消失败才在这里报。
-      const r = await waitOps(await accountsApi.cancelLogin(account.id), 60_000)
-      if (r.status === 'failed') {
-        setErr(`没取消成：${r.result || '服务器上的助手报错了'}`)
-        setCancelling(false)
-      }
-    } catch (e) {
-      setErr(`取消没发出去：${errText(e)}`)
-      setCancelling(false)
-    }
-  }
-
-  const close = () => {
-    // 还在等扫码就顺手取消，别让服务器上的浏览器一直开着。
-    if (activeRef.current) void accountsApi.cancelLogin(account.id).catch(() => undefined)
-    onClose()
-  }
-
-  const state = fresh ? st?.state ?? 'starting' : 'starting'
-  const ended = !!err || (fresh && (state === 'failed' || state === 'cancelled'))
-  const plat = account.platform_label
-  // X 不扫码：在画面里点输入框，下面输账号、密码（2026-12-03，信息渠道 → 社交媒体）。
-  const isX = account.platform === 'x'
-
-  let headline: string
-  let tone = 'text-ink'
-  if (err) {
-    headline = err
-    tone = 'text-accent'
-  } else if (state === 'done') {
-    headline = `登录好了${st?.message ? `：${st.message}` : ''}。马上关掉这个窗口…`
-    tone = 'text-ok'
-  } else if (state === 'failed') {
-    headline = `没登录上${st?.message ? `：${st.message}` : ''}`
-    tone = 'text-accent'
-  } else if (state === 'cancelled') {
-    headline = `已取消${st?.message ? `：${st.message}` : ''}`
-    tone = 'text-ink-soft'
-  } else if (state === 'checking') {
-    headline = '页面显示已经登录，正在检查…'
-  } else if (state === 'waiting') {
-    headline = isX
-      ? '点画面里的输入框，在下面输入 X 的账号、密码，按「回车」；要验证码就照样输'
-      : `用${plat} App 扫画面里的二维码；扫完要验证就在画面上操作`
-  } else {
-    headline = '正在打开登录页…'
-  }
-
-  const showImage = fresh && !!st?.image
-  const imgUrl = showImage ? accountsApi.loginImageUrl(account.id, st?.image_mtime) : ''
-
-  return (
-    <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      onMouseDown={(e) => e.target === e.currentTarget && close()}
-    >
-      <div className="flex max-h-[96vh] w-full max-w-4xl flex-col gap-3 overflow-y-auto rounded-xl border border-line bg-surface p-4 text-xs shadow-xl">
-        <div className="flex items-start gap-2">
-          <div className="min-w-0 flex-1">
-            <h3 className="text-sm font-semibold">
-              {isX ? '登录' : '扫码登录'} · {plat} · {account.name}
-              <span className="ml-1.5 font-mono text-[11px] font-normal text-ink-soft">{account.key}</span>
-            </h3>
-            <p className={`mt-1 whitespace-pre-wrap leading-relaxed ${tone}`}>{headline}</p>
-            {!err && state === 'waiting' && st?.page?.url && (
-              <p className="mt-0.5 truncate font-mono text-[11px] text-ink-soft" title={st.page.url}>
-                {st.page.title} · {st.page.url}
-              </p>
-            )}
-          </div>
-          <button onClick={close} className="text-base leading-none text-ink-soft hover:text-ink" aria-label="关闭">
-            ×
-          </button>
-        </div>
-
-        <div className="relative w-full">
-          {showImage ? (
-            <>
-              <img
-                src={imgUrl}
-                alt={`服务器上${plat}登录页的实时画面`}
-                onClick={state === 'waiting' ? clickFrame : undefined}
-                className={`aspect-[16/10] w-full rounded-md border border-line bg-white object-contain ${
-                  state === 'waiting' ? 'cursor-pointer' : ''
-                }`}
-              />
-              {pulse && Date.now() - pulse.n < 1500 && (
-                <span
-                  key={pulse.n}
-                  className="pointer-events-none absolute h-6 w-6 -translate-x-1/2 -translate-y-1/2 animate-ping rounded-full bg-accent/60"
-                  style={{ left: `${pulse.x * 100}%`, top: `${pulse.y * 100}%` }}
-                />
-              )}
-            </>
-          ) : (
-            <div className="flex aspect-[16/10] w-full items-center justify-center rounded-md border border-dashed border-line bg-surface-alt text-ink-soft">
-              {ended ? '没有画面' : '等服务器上的浏览器打开登录页，一般要十几秒…'}
-            </div>
-          )}
-        </div>
-
-        {state === 'waiting' && showImage && (
-          <div className="space-y-2 rounded-md border border-line bg-surface-alt/40 p-2.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type={hideTyped ? 'password' : 'text'}
-                autoComplete="off"
-                value={typed}
-                onChange={(e) => setTyped(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && sendText()}
-                maxLength={64}
-                placeholder="要输入的内容：验证码、手机号……（先点一下画面里的输入框）"
-                className={`${ctrl} min-w-[16rem] flex-1`}
-              />
-              <button onClick={sendText} disabled={!typed} className={primary}>
-                输入
-              </button>
-              <button onClick={() => send({ type: 'key', key: 'Enter' })} className={btn}>
-                回车
-              </button>
-              <button onClick={() => send({ type: 'key', key: 'Backspace' })} className={btn}>
-                退格
-              </button>
-              <label className="flex items-center gap-1 text-ink-soft">
-                <input type="checkbox" checked={hideTyped} onChange={(e) => setHideTyped(e.target.checked)} />
-                输密码时隐藏
-              </label>
-            </div>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-ink-soft">画面：</span>
-              <button onClick={() => send({ type: 'scroll', dy: -400 })} className={btn}>↑ 上</button>
-              <button onClick={() => send({ type: 'scroll', dy: 400 })} className={btn}>↓ 下</button>
-              <button onClick={() => send({ type: 'scroll', dx: -500 })} className={btn}>← 左</button>
-              <button onClick={() => send({ type: 'scroll', dx: 500 })} className={btn}>→ 右</button>
-              <button onClick={() => send({ type: 'reload' })} className={btn}>刷新页面</button>
-            </div>
-          </div>
-        )}
-
-        {isX ? <p className="leading-relaxed text-[11px] text-ink-soft">
-          画面是服务器上那个浏览器的实时截图（约每秒一张），在画面上点哪儿就点到哪儿。先点画面里的「手机号码、邮件地址或用户名」输入框，
-          在上面输入后按「回车」，再输入密码。登录成功后，采集用的 auth_token 会自动存进设置，推特账号和 X 搜索下一轮就用上；密码不保存。
-          没人操作的话 5 分钟后自动结束。
-        </p> : <p className="leading-relaxed text-[11px] text-ink-soft">
-          画面是服务器上那个浏览器的实时截图（约每秒一张），在画面上点哪儿就点到哪儿。用手机 App 扫二维码；
-          扫完如果要短信验证码、要点「确认」，先点画面里的输入框或按钮，再在上面输入。也可以直接用画面里的手机号 + 验证码登录。
-          {plat}有时扫完还要在手机上点一下「确认登录」。没人操作的话 5 分钟后自动结束。
-        </p>}
-
-        <div className="flex gap-2">
-          {ended && (
-            <button onClick={() => setAttempt((n) => n + 1)} className={primary}>
-              重试
-            </button>
-          )}
-          {!ended && state !== 'done' && (
-            <button disabled={cancelling} onClick={() => void cancel()} className={btn}>
-              {cancelling ? '取消中…' : '取消登录'}
-            </button>
-          )}
-          <button onClick={close} className={`${btn} ml-auto`}>
-            关闭
-          </button>
-        </div>
-      </div>
-    </div>
-  )
-}
-
 // ------------------------------------------------------------ 试一下挑号 --
 
 function RouteTry({
@@ -1048,7 +753,7 @@ function RouteTry({
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.nativeEvent.isComposing) void run()
           }}
-          placeholder="视频标题，比如：WorkBuddy 三分钟做一份周报"
+          placeholder="视频标题，比如：三分钟做一份周报"
           className={`${ctrl} flex-1 basis-60`}
         />
         <select value={kind} onChange={(e) => setKind(e.target.value)} className={`${ctrl} w-auto`}>

@@ -85,7 +85,8 @@ class XCollectAccountTests(unittest.TestCase):
         self.assertEqual(platforms.x_auth_token({"cookies": [state["cookies"][1]]}), "")
         plat = platforms.get("x")
         self.assertEqual(plat.media, "collect")
-        self.assertEqual(asyncio.run(plat.check(state))[0], True)
+        # 2026-12-05：检查会真打开 x.com/home（要浏览器，这里不跑），判定逻辑见 x_verdict。
+        self.assertEqual(platforms.x_verdict("https://x.com/home", True)[0], True)
         self.assertEqual(asyncio.run(plat.check({}))[0], False)
         self.assertIn("x", accounts.ALL_PLATFORMS)
         self.assertNotIn("x", accounts.PUBLISH_PLATFORMS)

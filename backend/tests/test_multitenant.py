@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.api import billing as billing_api, catalog, channel_modules, desk, integrations, mcp, routes
+from app.api import setup as setup_api
 from app.api.auth import require_access, router as auth_router
 from app.db import get_db
 from app.models import (
@@ -48,10 +49,14 @@ class Base_(unittest.TestCase):
         fetch = patch("app.api.routes._initial_feed_fetch")
         fetch.start()
         self.addCleanup(fetch.stop)
+        # 添加 rss 前的校验抓取（services/feed_preview.check_rss）：测试里不联网。
+        check = patch("app.services.feed_preview.check_rss")
+        check.start()
+        self.addCleanup(check.stop)
         app = FastAPI()
         app.include_router(auth_router, prefix="/api")
         for r in (routes.router, channel_modules.router, integrations.router, billing_api.router, desk.router,
-                  mcp.router, catalog.router):
+                  mcp.router, catalog.router, setup_api.router):
             app.include_router(r, prefix="/api", dependencies=[Depends(require_access)])
         app.dependency_overrides[get_db] = lambda: self.db
         self.app = app
@@ -148,7 +153,8 @@ class ReaderIsolationTests(Base_):
         self.assertEqual(b.patch(f"/api/channel-modules/{made.json()['id']}", json={"name": "x"}).status_code, 404)
         self.assertEqual(self.add_rss(b, module_id=made.json()["id"]).status_code, 404)
         names = sorted(m["name"] for m in a.get("/api/channel-modules").json())
-        self.assertEqual(names, ["审美网站", "灵感"])
+        # 没订审美站点的新用户不会自动多出一个空的「审美网站」模块
+        self.assertEqual(names, ["灵感"])
 
     def test_member_star_does_not_trigger_admin_pipelines(self):
         a = self.as_(self.alice)
@@ -241,6 +247,7 @@ class AccessAndBillingTests(Base_):
 
 class SignupTests(Base_):
     def test_open_invite_closed(self):
+        self.conf["signup_mode"] = "open"  # 新装默认是 closed
         r = self.anon.post("/api/auth/register", json={"username": "carol", "password": "password123", "email": "c@example.org"})
         self.assertEqual(r.status_code, 201, r.text)
         self.assertEqual(r.json()["plan"], "free")
@@ -299,6 +306,17 @@ class TokenAndMcpTests(Base_):
         self.assertEqual(made.status_code, 201)
         headers = {"Authorization": "Bearer " + made.json()["token"]}
         self.assertNotEqual(self.anon.get("/api/reports", headers=headers).status_code, 403)
+
+
+class SetupStatusTests(Base_):
+    def test_admin_sees_checklist_members_do_not(self):
+        r = self.as_(self.admin).get("/api/setup/status")
+        self.assertEqual(r.status_code, 200, r.text)
+        ids = {i["id"] for i in r.json()["items"]}
+        self.assertTrue({"ai", "signup", "worker", "feeds"} <= ids)
+        ai = next(i for i in r.json()["items"] if i["id"] == "ai")
+        self.assertEqual(ai["status"], "todo")
+        self.assertEqual(self.as_(self.alice).get("/api/setup/status").status_code, 403)
 
 
 class MigrationTests(unittest.TestCase):

@@ -194,7 +194,9 @@ class XWeb:
             break
         code = rep.status_code if rep is not None else 0
         if code in (401, 403):
-            raise TransientFetchError(f"X 拒绝了请求（HTTP {code}），auth_token 可能已失效或账号被限")
+            msg = f"X 拒绝了请求（HTTP {code}），auth_token 可能已失效或账号被限"
+            await asyncio.to_thread(mark_token_expired, self.auth_token, msg)
+            raise TransientFetchError(msg)
         if code == 429:
             raise TransientFetchError("X 限流了（HTTP 429）")
         raise TransientFetchError(f"X 接口 {op} 返回 HTTP {code}（接口可能又改版了）")
@@ -232,5 +234,28 @@ class XWeb:
             resp = c.get("https://x.com/home")
             ct0 = c.cookies.get("ct0")
         if not ct0:
-            raise TransientFetchError(f"用 auth_token 换不到 ct0（HTTP {resp.status_code}，停在 {resp.url}），token 可能已失效")
+            msg = f"用 auth_token 换不到 ct0（HTTP {resp.status_code}，停在 {resp.url}），token 可能已失效"
+            mark_token_expired(self.auth_token, msg)
+            raise TransientFetchError(msg)
         return ct0
+
+
+def mark_token_expired(token: str, detail: str) -> int:
+    """采集碰到 auth_token 失效（2026-12-05）：把用着这个令牌的管理员 X 采集号标成「已过期」，账号连接页上就看得到。
+
+    只是记账：出什么错都吞掉，不能因为这个把采集本身弄挂。返回标了几个号。"""
+    if not token:
+        return 0
+    try:
+        from ..db import session_scope
+        from ..services import accounts, vault
+
+        def same_token(acc) -> bool:
+            state = vault.decrypt_json(acc.session_enc) or {}
+            return any(c.get("name") == "auth_token" and c.get("value") == token for c in state.get("cookies") or [])
+
+        with session_scope() as db:
+            return accounts.mark_collect_expired(db, "x", f"采集时发现登录失效：{detail}", matches=same_token)
+    except Exception:  # noqa: BLE001
+        logger.warning("could not mark the X collect account expired", exc_info=True)
+        return 0

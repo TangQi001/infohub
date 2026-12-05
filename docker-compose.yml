@@ -1,12 +1,23 @@
 name: infohub
 
+# 构建时的软件源。默认官方源；在国内构建可以在 .env 里设（见 README「China mirrors」）：
+#   INFOHUB_APT_MIRROR=mirrors.aliyun.com
+#   INFOHUB_PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+#   INFOHUB_NPM_REGISTRY=https://registry.npmmirror.com
+x-backend-build: &backend-build
+  context: ./backend
+  args:
+    APT_MIRROR: ${INFOHUB_APT_MIRROR:-}
+    PIP_INDEX_URL: ${INFOHUB_PIP_INDEX_URL:-}
+
 services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-infohub}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-infohub}
+      # 没有默认密码：.env 里必须有（scripts/install.sh 会生成一个）。
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env (scripts/install.sh generates one)}
       POSTGRES_DB: ${POSTGRES_DB:-infohub}
     volumes:
       # Assets live outside the repo so the code can be cloned, moved or wiped
@@ -20,15 +31,17 @@ services:
       retries: 10
 
   api:
-    build: ./backend
+    build: *backend-build
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
-      TZ: Asia/Shanghai
+      TZ: ${TZ:-Asia/Shanghai}
+      # oss:private-begin
       INFOHUB_SCRIPT_HUB: /script-hub
-      INFOHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-infohub}:${POSTGRES_PASSWORD:-infohub}@db:5432/${POSTGRES_DB:-infohub}
+      # oss:private-end
+      INFOHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-infohub}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-infohub}
     env_file:
       - path: .env
         required: false
@@ -37,54 +50,61 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
+      # oss:private-begin
       - ${SCRIPT_HUB_HOME:-${INFOHUB_STORE:-./store}/app/script-hub}:/script-hub
+      # oss:private-end
       - ${INFOHUB_STORE:-./store}/app:/data
       # CreateHub finished videos, written on the host by ops/create_runner.py.
       # Read-only: the API only streams them, nothing in a web-facing container
       # should be able to modify produced assets.
       - ${INFOHUB_STORE:-./store}/createhub:/data/createhub:ro
-      # CreateHub 工作台（2026-10-03）：内容工厂和教程素材只读——改稿件状态由宿主机的
-      # 工作台助手（ops/ops_runner.py）去做；只有网页上传的素材包需要容器自己写。
-      - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
+      # CreateHub 工作台（2026-10-03）：教程素材只读；只有网页上传的素材包需要容器自己写。
       - ${INFOHUB_STORE:-./store}/library:/data/library:ro
       - ${INFOHUB_STORE:-./store}/uploads:/data/uploads
       # 安卓 App 的安装包和 latest.json（android/build.sh 发布），只读，供手机自动更新。
       - ${INFOHUB_STORE:-./store}/apk:/data/apk:ro
-      # 工作台「文件」页另外两个根目录，都在资产目录之外，**只读**：
-      #   INFOHUB_WB_DOCS        同步树里的 WorkBuddy教程/（Syncthing 双向同步，容器绝不能写）
-      # 没配就挂仓库里的空目录，页面上显示「没挂进来」，别的不受影响。
+      # oss:private-begin
+      # 老稿件存档，以及资产目录之外的同步树（Syncthing 双向同步，容器绝不能写），都只读。
+      - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
       - ${INFOHUB_WB_DOCS:-./store/extra/wb-docs}:/data/wb-docs:ro
+      # oss:private-end
     command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
 
   worker:
-    build: ./backend
+    build: *backend-build
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
-      TZ: Asia/Shanghai
+      TZ: ${TZ:-Asia/Shanghai}
+      # oss:private-begin
       INFOHUB_SCRIPT_HUB: /script-hub
-      INFOHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-infohub}:${POSTGRES_PASSWORD:-infohub}@db:5432/${POSTGRES_DB:-infohub}
+      # oss:private-end
+      INFOHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-infohub}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-infohub}
     env_file:
       - path: .env
         required: false
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
+      # oss:private-begin
       - ${SCRIPT_HUB_HOME:-${INFOHUB_STORE:-./store}/app/script-hub}:/script-hub
+      # oss:private-end
       - ${INFOHUB_STORE:-./store}/app:/data
       # 教程库索引也在这儿（宿主机的 create_runner 写）。worker 的 tutorial_pass 要按它排片——
       # 2026-09-16 漏了这一行：api 挂了、worker 没挂，网页上教程库有 37 条，
       # 排片那一轮却读到 0 条，安安静静什么都不排。只读，理由和 api 那边一样。
       - ${INFOHUB_STORE:-./store}/createhub:/data/createhub:ro
       # 视频管线（2026-10-03）：worker 的 pipeline_pass 要列管线文件夹里有哪些东西才能排片，
-      # 所以「文件」页的五个根目录这里也得挂一份——漏挂的后果和上面教程库那次一样，
+      # 所以「文件」页的几个根目录这里也得挂一份——漏挂的后果和上面教程库那次一样，
       # 安安静静一条不排（日志里只有「没挂进来」的警告）。worker 只读不写，全部 :ro。
-      - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
       - ${INFOHUB_STORE:-./store}/library:/data/library:ro
       - ${INFOHUB_STORE:-./store}/uploads:/data/uploads:ro
+      # oss:private-begin
+      - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
       - ${INFOHUB_WB_DOCS:-./store/extra/wb-docs}:/data/wb-docs:ro
+      # oss:private-end
     command: ["python", "-m", "app.worker"]
 
   # 浏览器会话模块 + 发布模块（2026-10-10，app/modules/browser、app/modules/publish）：
@@ -92,19 +112,23 @@ services:
   # 以及需求雷达里要开浏览器搜的源（小红书 / 抖音 / B 站 / 快手搜索）。
   # 替代原来的 social-auto-upload、xiaohongshu-mcp、MediaCrawler。只从 ops_requests 里领浏览器那几类请求（services/ops.py）。
   # （X 的时间线和搜索在 worker 里直连 X 网页版接口，RSSHub 也不要了。）
-  # 不要它就整段删掉：账号页的「扫码登录」会一直排队，别的模块不受影响。
+  # 可选（profile "browser"）：在 .env 里写 COMPOSE_PROFILES=browser 才会起。不起它时
+  # 账号页的「扫码登录」和发布队列会一直排队，别的模块不受影响。
   browser:
+    profiles: ["browser"]
     build:
-      context: ./backend
+      <<: *backend-build
       dockerfile: Dockerfile.browser
     restart: unless-stopped
     depends_on:
       db:
         condition: service_healthy
     environment:
-      TZ: Asia/Shanghai
+      TZ: ${TZ:-Asia/Shanghai}
+      # oss:private-begin
       INFOHUB_SCRIPT_HUB: /script-hub
-      INFOHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-infohub}:${POSTGRES_PASSWORD:-infohub}@db:5432/${POSTGRES_DB:-infohub}
+      # oss:private-end
+      INFOHUB_DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-infohub}:${POSTGRES_PASSWORD:?}@db:5432/${POSTGRES_DB:-infohub}
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
     env_file:
       - path: .env
@@ -114,15 +138,19 @@ services:
     # Chromium 的共享内存默认 64M，开两三个页面就崩。
     shm_size: 1gb
     volumes:
-      # /data/secret.key（登录态加密钥匙）也在这里，和 api 共用一把。
+      # oss:private-begin
       - ${SCRIPT_HUB_HOME:-${INFOHUB_STORE:-./store}/app/script-hub}:/script-hub
+      # oss:private-end
+      # /data/secret.key（登录态加密钥匙）也在这里，和 api 共用一把。
       - ${INFOHUB_STORE:-./store}/app:/data
       # 扫码进度和画面写在 createhub/_status/logins/，所以这里要能写；成片只读不改。
       - ${INFOHUB_STORE:-./store}/createhub:/data/createhub
-      - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
       - ${INFOHUB_STORE:-./store}/library:/data/library:ro
       - ${INFOHUB_STORE:-./store}/uploads:/data/uploads:ro
+      # oss:private-begin
+      - ${INFOHUB_STORE:-./store}/factory:/data/factory:ro
       - ${INFOHUB_WB_DOCS:-./store/extra/wb-docs}:/data/wb-docs:ro
+      # oss:private-end
       # 镜像里已经下载过 Chromium；宿主机已有 ms-playwright 目录时挂进来能省下载（版本要有 chromium-1208）。
       - ${PLAYWRIGHT_BROWSERS:-./store/extra/ms-playwright}:/ms-playwright-host:ro
       # 从 social-auto-upload 搬家：第一次启动把 <平台>_<key>.json 导进保险箱（已有登录态的号跳过）。
@@ -137,16 +165,18 @@ services:
       args:
         # Baked in at build time; the browser talks to the API through this path.
         VITE_API_BASE: ${VITE_API_BASE:-/api}
+        NPM_REGISTRY: ${INFOHUB_NPM_REGISTRY:-}
     restart: unless-stopped
     depends_on:
       - api
     ports:
       - "${INFOHUB_PORT:-8099}:80"
 
+  # oss:private-begin
   # ---------------------------------------------------------------------
   # 出片引擎（可选，profile "engine"，2026-10-10）：beatreel + 出片助手，一键部署时用。
   #     bash scripts/install.sh --engine          （拉 beatreel 源码、生成口令、构建、启动）
-  # owner 服务器上 beatreel 和两个助手是宿主机上的 systemd 单元（ops/systemd/），不起这两个服务。
+  # 也可以像 ops/systemd/ 那样把 beatreel 和两个助手跑成宿主机上的 systemd 单元，那就不起这两个服务。
   #
   # 两个服务把资产目录挂在同一个路径（/store）：出片助手交给 beatreel 的素材是文件路径，beatreel 交回来的
   # 成片也是路径，两边看到的必须是同一棵树。
@@ -164,7 +194,7 @@ services:
       - path: ${BEATREEL_KEYS_FILE:-./store/extra/beatreel-keys.env}
         required: false
     environment:
-      TZ: Asia/Shanghai
+      TZ: ${TZ:-Asia/Shanghai}
       BEATREEL_CHROME: ${BEATREEL_CHROME:-/usr/bin/chromium}
       BEATREEL_HOME: /store/beatreel
       # 听 0.0.0.0 时 beatreel 要口令；maker 带同一个口令来。scripts/install.sh 会生成。
@@ -209,7 +239,7 @@ services:
       INFOHUB_STORE: /store
       INFOHUB_CREATE_LOCK: /tmp/createhub.lock
       INFOHUB_RUNNER_MODE: container
-      TZ: Asia/Shanghai
+      TZ: ${TZ:-Asia/Shanghai}
       INFOHUB_SCRIPT_HUB: /script-hub
       INFOHUB_PUBLIC_STORE: ${INFOHUB_STORE:-./store}
       INFOHUB_RENDER_TMP: /store/createhub/_tmp
@@ -224,3 +254,4 @@ services:
       - ${PLAYWRIGHT_BROWSERS:-./store/extra/ms-playwright}:/ms-playwright-host:ro
       - ${SCRIPT_HUB_HOME:-${INFOHUB_STORE:-./store}/app/script-hub}:/script-hub
       - ${BEATREEL_KEYS_FILE:-./store/extra/beatreel-keys.env}:/run/beatreel-keys.env:ro
+  # oss:private-end

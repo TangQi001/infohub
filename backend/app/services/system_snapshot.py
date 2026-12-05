@@ -9,7 +9,10 @@ from ..db import session_scope
 from ..run_history import record
 from . import heartbeat, runtime_settings, module_health
 
-REGISTRY = Path(__file__).resolve().parent.parent / "modules/system.json"
+# 自己的模块清单（system.json，不进开源版）优先；没有就用仓库里的通用示例。
+_MODULES = Path(__file__).resolve().parent.parent / "modules"
+REGISTRY = next((p for p in (_MODULES / "system.json", _MODULES / "system.example.json") if p.is_file()),
+                _MODULES / "system.example.json")
 OUT = Path(settings.data_dir) / "_status/system.json"
 
 def write_snapshot():

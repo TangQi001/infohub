@@ -6,7 +6,7 @@ language, optionally suffixed with a window -- "python:weekly".
 
 "search:<GitHub search query>" switches to the public search API instead, e.g.
 "search:topic:agent-skills". It finds repos created in the last 90 days, ordered
-by stars, and records each repo's licence -- workbuddy-creator only adapts
+by stars, and records each repo's licence -- downstream writers should only adapt
 permissively licensed projects, and the trending page does not show licences.
 Unauthenticated search allows 10 requests a minute, plenty for a few feeds.
 """

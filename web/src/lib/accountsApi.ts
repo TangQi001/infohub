@@ -58,10 +58,23 @@ export interface Account {
   /** 服务器上有没有存着登录态。 */
   has_session: boolean
   session_at: string | null
+  /** publish = 发布用（按人）；collect = 采集用（只有管理员能管，全站采集共用）。 */
+  purpose?: AccountPurpose
+  /** 登录状态：已连接 / 已过期 / 没查出来 / 没登录过。 */
+  status?: AccountStatus
+  last_checked_at?: string | null
+  last_error?: string
+  media?: PlatformMedia
+  /** 仅登录：能登录、能检查，还不能自动发布（微博、视频号）。 */
+  login_only?: boolean
 }
 
+export type AccountPurpose = 'publish' | 'collect'
+export type AccountStatus = 'connected' | 'expired' | 'unknown' | 'never'
+export type PlatformMedia = 'video' | 'article' | 'collect' | 'login'
+
 export interface AccountsList {
-  platforms: { id: string; label: string; media?: 'video' | 'article' | 'collect' }[]
+  platforms: { id: string; label: string; media?: PlatformMedia }[]
   kinds: { id: string; label: string }[]
   route_mode: RouteMode
   accounts: Account[]
@@ -76,9 +89,11 @@ export interface AccountInput {
   tags?: [string, string][]
   auto?: boolean
   is_default?: boolean
+  /** 只在建号时有用；collect 只有管理员能建。 */
+  purpose?: AccountPurpose
 }
 
-export type LoginStateName = 'idle' | 'starting' | 'waiting' | 'checking' | 'done' | 'failed' | 'cancelled'
+export type LoginStateName = 'idle' | 'queued' | 'starting' | 'waiting' | 'checking' | 'done' | 'failed' | 'cancelled'
 
 /** 对登录画面的一次操作；x、y 是画面上的比例（0–1）。 */
 export type LoginInput =
@@ -99,7 +114,20 @@ export interface LoginState {
   image_mtime: number | null
   /** 服务器上那个浏览器现在打开的页面。 */
   page?: { url: string; title: string } | null
+  /** 有没有单独截出来的二维码（扫码优先）。 */
+  qr?: boolean
+  qr_mtime?: number | null
+  /** 排队时排第几（state = queued）。 */
+  position?: number | null
   account: Account
+}
+
+export interface CookieImportResult {
+  account: Account
+  imported: number
+  skipped: number
+  format: 'json' | 'netscape' | 'header' | 'x_token'
+  check: OpsRequest
 }
 
 export interface RoutePick {
@@ -119,6 +147,9 @@ export const ACCOUNT_KEY_RE = /^[a-z0-9_-]{1,32}$/
 
 export const accountsApi = {
   list: () => request<AccountsList>('/accounts'),
+
+  /** 账号连接页用：平台里带上「仅登录」的（微博、视频号）。 */
+  listWithLogin: () => request<AccountsList>('/accounts?with_login=true'),
 
   /** 采集用的号：X 采集号、各平台的搜索号（radar）。设置「信息渠道 → 社交媒体」用。 */
   listCollect: () => request<AccountsList>('/accounts?scope=collect'),
@@ -150,6 +181,17 @@ export const accountsApi = {
   /** 登录页截图（带二维码）。传 image_mtime 让浏览器换新图。 */
   loginImageUrl: (id: number, mtime?: number | null) =>
     `${BASE}/accounts/${id}/login.png${mtime != null ? `?t=${encodeURIComponent(String(mtime))}` : ''}`,
+
+  /** 只有二维码那一块的截图。 */
+  loginQrUrl: (id: number, mtime?: number | null) =>
+    `${BASE}/accounts/${id}/login/qr.jpg${mtime != null ? `?t=${encodeURIComponent(String(mtime))}` : ''}`,
+
+  /** 导入 Cookie：JSON 数组、cookies.txt、`a=b; c=d`；X 还可以只贴 auth_token。服务器存好后自动排一次检查。 */
+  importCookies: (id: number, text: string, ct0?: string) =>
+    request<CookieImportResult>(`/accounts/${id}/cookies`, { method: 'POST', body: JSON.stringify({ text, ct0: ct0 || undefined }) }),
+
+  /** 退出：删掉服务器上存的登录态，账号资料留着。 */
+  logout: (id: number) => request<Account>(`/accounts/${id}/logout`, { method: 'POST' }),
 
   route: (body: { title: string; summary?: string; kind?: string; platforms: string[]; mode?: RouteMode }) =>
     request<RouteResult>('/accounts/route', { method: 'POST', body: JSON.stringify(body) }),

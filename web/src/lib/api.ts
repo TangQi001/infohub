@@ -140,8 +140,14 @@ export interface Entry {
   create_task?: { id: number; status: string } | null
 }
 
+// 推送源里按「报告」显示的作者（运营日报一类）。
+const REPORT_AUTHORS = new Set(['PublishHub'])
+// oss:private-begin
+REPORT_AUTHORS.add('WorkBuddy Creator')
+// oss:private-end
+
 export function isDailyReport(entry: Pick<Entry, 'feed_kind' | 'author'> | null): boolean {
-  return entry?.feed_kind === 'push' && (entry.author === 'PublishHub' || entry.author === 'WorkBuddy Creator')
+  return entry?.feed_kind === 'push' && REPORT_AUTHORS.has(String(entry.author))
 }
 
 export type ReportStatus = 'pending' | 'running' | 'ready' | 'failed'
@@ -207,13 +213,37 @@ export interface Preset {
   title: string
   description: string
   count: number
+  /** 卡片上的 emoji、订上后进哪个分组、前几个源的名字。 */
+  icon?: string
+  folder?: string
+  sample?: string[]
+}
+
+/** POST /feeds/preview：网址识别出的一个候选订阅源，带最近几条。 */
+export interface PreviewCandidate {
+  kind: FeedKind
+  external_id: string
+  title: string
+  site_url: string
+  icon?: string | null
+  items: { title: string; url: string | null; published_at: string | null }[]
+  subscribed: boolean
+}
+
+export interface OpmlImportResult {
+  added: number
+  existing: number
+  skipped: { url: string; reason: string }[]
+  failed: number
+  limit_reached: boolean
+  total: number
 }
 
 // ---------------------------------------------------------------- CreateHub --
 // The video queue. Tasks are created by starring an entry (material), by a daily
 // report finishing (daily), by uploads and files, or by video pipelines, and
 // produced on the host by the CreateHub runner (beatreel). 'tutorial' only
-// remains for tasks made before the WorkBuddy line was removed (2026-10-09).
+// remains for tasks made before the tutorial line was removed (2026-10-09).
 
 export type CreateTaskKind = 'material' | 'daily' | 'tutorial' | 'upload' | 'file'
 
@@ -395,7 +425,7 @@ export interface EngineInfo {
   } | null
 }
 
-/** 工作台「文件」页的一个根目录（我的素材包、教程素材库、稿件、同步树里的 WorkBuddy 教程、tuoken）。 */
+/** 工作台「文件」页的一个根目录（我的素材包、教程素材库、老稿件存档……，见 services/file_roots.py）。 */
 export interface FileRoot {
   id: string
   label: string
@@ -682,7 +712,17 @@ export async function agentChat(
   if (buf.trim()) onEvent(JSON.parse(buf) as AgentEvent)
 }
 
+export interface SetupItem {
+  id: string
+  label: string
+  status: 'ok' | 'todo' | 'warn' | 'info'
+  detail: string
+  target: { module: string; tab: string | null } | null
+}
+export interface SetupStatus { items: SetupItem[]; done: number; total: number; todo: number }
+
 export const api = {
+  setupStatus: () => request<SetupStatus>('/setup/status'),
   automations: () => request<AutomationState>('/automations'),
   toggleAutomation: (id: string, enabled: boolean) =>
     request<{ status: string }>(`/automations/${encodeURIComponent(id)}`, {
@@ -723,7 +763,20 @@ export const api = {
   presets: () => request<Preset[]>('/presets'),
 
   applyPreset: (name: string) =>
-    request<{ added: number; skipped: number }>(`/presets/${encodeURIComponent(name)}`, { method: 'POST' }),
+    request<{ added: number; skipped: number; limit_reached?: boolean }>(`/presets/${encodeURIComponent(name)}`, { method: 'POST' }),
+
+  previewFeed: (url: string) => request<{ candidates: PreviewCandidate[]; message: string }>('/feeds/preview', {
+    method: 'POST', body: JSON.stringify({ url }),
+  }),
+
+  importOpml: (xml: string) => request<OpmlImportResult>('/feeds/import/opml', { method: 'POST', body: JSON.stringify({ xml }) }),
+
+  /** 导出的 OPML 文件（带登录 cookie 取，再交给浏览器下载）。 */
+  exportOpml: async (): Promise<Blob> => {
+    const res = await fetch(`${BASE}/feeds/export.opml`)
+    if (!res.ok) throw new Error(`导出失败（HTTP ${res.status}）`)
+    return res.blob()
+  },
 
   updateFeed: (
     id: number,

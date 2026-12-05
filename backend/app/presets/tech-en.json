@@ -1,0 +1,39 @@
+{
+  "order": 5,
+  "icon": "🌍",
+  "title": "英文科技媒体",
+  "folder": "Tech",
+  "description": "The Verge、Ars Technica、TechCrunch 等英文科技新闻，加上 Hacker News 首页。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://www.theverge.com/rss/index.xml",
+      "title": "The Verge"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://feeds.arstechnica.com/arstechnica/index",
+      "title": "Ars Technica"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://techcrunch.com/feed/",
+      "title": "TechCrunch"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.wired.com/feed/rss",
+      "title": "Wired"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.technologyreview.com/feed/",
+      "title": "MIT Technology Review"
+    },
+    {
+      "kind": "hackernews",
+      "external_id": "front_page",
+      "title": "Hacker News · Front Page"
+    }
+  ]
+}

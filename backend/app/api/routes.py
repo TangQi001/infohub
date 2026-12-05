@@ -346,6 +346,38 @@ def discover_feed(payload: DiscoverFeedIn) -> dict:
         raise HTTPException(422, str(exc)) from exc
 
 
+class PreviewItem(BaseModel):
+    title: str
+    url: str | None = None
+    published_at: str | None = None
+
+
+class PreviewCandidate(DiscoveredFeed):
+    icon: str | None = None
+    items: list[PreviewItem] = []
+    subscribed: bool = False
+
+
+class PreviewOut(BaseModel):
+    candidates: list[PreviewCandidate]
+    message: str
+
+
+@router.post("/feeds/preview", response_model=PreviewOut, summary="识别网址里的订阅源，并预览最近几条")
+def preview_feed(payload: DiscoverFeedIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """「添加订阅」对话框：粘网址 → 候选源（RSS / 网页 / GitHub 仓库）+ 每个最多 5 条最新内容。"""
+    from ..services import feed_preview
+    try:
+        result = feed_preview.preview(payload.url)
+    except PageFetchError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    uid = _uid(request, db)
+    for c in result["candidates"]:
+        feed = db.scalar(select(Feed).where(Feed.kind == FeedKind(c["kind"]), Feed.external_id == c["external_id"]).limit(1))
+        c["subscribed"] = feed is not None and tenancy.get_sub(db, uid, feed.id) is not None
+    return result
+
+
 class DesignChannelOption(BaseModel):
     id: str
     title: str
@@ -435,6 +467,13 @@ def add_feed(payload: FeedIn, background_tasks: BackgroundTasks, request: Reques
     created = feed is None
     if feed is not None and tenancy.get_sub(db, uid, feed.id) is not None:
         raise HTTPException(409, "这个渠道已经添加")
+    if feed is None and payload.kind is FeedKind.rss:
+        # 新源先抓一次：明显不是 RSS/Atom 的（网页、404）当场拒掉，别留一个永远报错的源。已有的源不再查。
+        from ..services import feed_preview
+        try:
+            feed_preview.check_rss(external_id)
+        except PageFetchError as exc:
+            raise HTTPException(422, str(exc)) from exc
     if feed is None:
         feed = Feed(
             kind=payload.kind,
@@ -1671,15 +1710,26 @@ def list_presets() -> list[dict[str, object]]:
 
 
 @router.post("/presets/{name}")
-def apply_preset(name: str, request: Request, db: Session = Depends(get_db)) -> dict[str, int]:
+def apply_preset(name: str, background_tasks: BackgroundTasks, request: Request, db: Session = Depends(get_db)) -> dict:
     """Add every feed of a preset that is not there yet; existing ones are untouched."""
     uid = _uid(request, db)
     try:
         result = presets.apply(db, name, uid, privileged=billing.is_creator(db, uid))
     except KeyError:
-        raise HTTPException(404, "no such preset")
+        raise HTTPException(404, "没有这个订阅包")
     db.commit()
+    fresh = [fid for fid in result.pop("feed_ids", [])
+             if (f := db.get(Feed, fid)) is not None and f.last_fetched_at is None]
+    if fresh:
+        # 刚订上就能看到内容，不用等下一轮采集。
+        background_tasks.add_task(initial_fetch_many, fresh)
     return result
+
+
+def initial_fetch_many(feed_ids: list[int], limit: int = 30) -> None:
+    """订阅包、OPML 导入后：把还没抓过的源挨个抓一次（最多 limit 个，剩下的等采集器）。"""
+    for fid in feed_ids[:limit]:
+        _initial_feed_fetch(fid)
 
 
 # ------------------------------------------------------------------ autoselect
@@ -1714,7 +1764,7 @@ def run_autoselect(payload: AutoselectIn, db: Session = Depends(get_db)) -> dict
 # 系统总览：服务器上各个模块现在怎么样、彼此怎么连。
 #
 # 容器看不见宿主机的 systemd 和 docker，所以状态由宿主机采集器
-# （Transfer_home/tools/system/collect.py，每分钟一次）写成 JSON，放进已经只读挂进来的
+# （pipeline/system/collect.py，或 worker 里的 services/system_snapshot.py，每分钟一次）写成 JSON，放进
 # createhub 目录下的 _status/（`_` 开头，不会和视频的 slug 撞）。这里只负责拼上
 # 数据库里现成的数字和设置值。
 SYSTEM_STATUS = Path(settings.data_dir) / "_status" / "system.json"

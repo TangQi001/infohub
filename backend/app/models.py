@@ -426,7 +426,7 @@ class CreateTaskKind(str, enum.Enum):
 
     material -- one starred entry turned into a video about that article/repo.
     daily    -- one day's daily report turned into a "what happened today" video.
-    tutorial -- one section of a ready-made illustrated WorkBuddy tutorial
+    tutorial -- one section of a ready-made illustrated tutorial
                 (pipeline/content-factory/tutorial-library.mjs) turned into a how-to video.
     upload   -- a pack of files the user uploaded in the workbench (text + images);
                 only the beatreel engine makes these.
@@ -776,7 +776,12 @@ class SocialAccount(Base):
     每个号属于一个用户（owner_id；NULL = 管理员的老号），成员只能用自己的号发自己的片子。见 services/accounts.py。"""
 
     __tablename__ = "social_accounts"
-    __table_args__ = (UniqueConstraint("platform", "key", name="uq_social_account"),)
+    # 2026-12-05：唯一性从「全站 (platform, key)」改成「每人每种用途 (owner, platform, purpose, key)」——
+    # 两个创作者都能有 douyin/main。owner_id 为空（管理员老号）按 0 算，免得 NULL 互不相等漏过去。
+    # 老库上的 uq_social_account 约束在 db.py 里删掉、这个索引在那里补建。
+    __table_args__ = (
+        Index("uq_social_account_owner", text("coalesce(owner_id, 0)"), "platform", "purpose", "key", unique=True),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     platform: Mapped[str] = mapped_column(String(20), index=True)
@@ -801,6 +806,13 @@ class SocialAccount(Base):
     # 浏览器会话模块（M2）：Playwright storage_state，services/vault.py 加密。B 站另存 biliup 的 cookie 格式。
     session_enc: Mapped[str | None] = mapped_column(Text, default=None)
     session_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    # 账号连接（2026-12-05）：publish = 发布用（按人）；collect = 采集用（X 采集号、各平台搜索号，只许管理员建，
+    # 它的登录态会被全站采集用到）。
+    purpose: Mapped[str] = mapped_column(String(10), nullable=False, default="publish", server_default=text("'publish'"))
+    # connected | expired | unknown | never：登录、定时检查、导入 Cookie、采集碰壁都会更新它。
+    status: Mapped[str | None] = mapped_column(String(10), default="never")
+    last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    last_error: Mapped[str] = mapped_column(Text, default="")
 
 
 class ArticlePost(Base):

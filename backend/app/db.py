@@ -111,6 +111,11 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("folders", "owner_id", "INTEGER"),
     ("channel_modules", "owner_id", "INTEGER"),
     ("users", "email", "VARCHAR(200)"),
+    # 账号连接（2026-12-05）：用途、登录状态、最近一次检查。
+    ("social_accounts", "purpose", "VARCHAR(10) NOT NULL DEFAULT 'publish'"),
+    ("social_accounts", "status", "VARCHAR(10)"),
+    ("social_accounts", "last_checked_at", "TIMESTAMP WITH TIME ZONE"),
+    ("social_accounts", "last_error", "TEXT NOT NULL DEFAULT ''"),
 )
 
 
@@ -134,6 +139,7 @@ def _add_missing_columns(conn) -> None:
     conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_entries_untranslated ON entries (published_at) WHERE translated_at IS NULL"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_video_pipelines_owner_id ON video_pipelines (owner_id)"))
+    _social_accounts_purpose(conn)
     # create_all() does not add indexes to a table that already exists either.
     conn.execute(
         text('CREATE INDEX IF NOT EXISTS ix_entries_pain_score ON entries ("pain_score")')
@@ -151,6 +157,30 @@ def _add_missing_columns(conn) -> None:
     conn.execute(
         text('CREATE INDEX IF NOT EXISTS ix_create_tasks_publish_status ON create_tasks ("publish_status")')
     )
+
+
+def _social_accounts_purpose(conn) -> None:
+    """账号连接（2026-12-05）：回填用途和状态，唯一性改成每人每种用途。幂等，每次启动都跑。
+
+    - X 号、标识 radar 的搜索号 → collect（接口不许建这两种发布号，所以反复跑不会误伤）；
+    - status 为空的老行按 logged_in / 有没有登录态补；last_checked_at 抄 checked_at；
+    - 老的全站唯一约束 uq_social_account（platform, key）删掉，补建 uq_social_account_owner。
+      新约束比老的宽，回填完不可能撞。
+    """
+    conn.execute(text("UPDATE social_accounts SET purpose = 'collect' "
+                      "WHERE purpose <> 'collect' AND (platform = 'x' OR key = 'radar')"))
+    conn.execute(text(
+        "UPDATE social_accounts SET status = CASE "
+        "WHEN session_enc IS NULL THEN 'never' WHEN logged_in IS TRUE THEN 'connected' "
+        "WHEN logged_in IS FALSE THEN 'expired' ELSE 'unknown' END, "
+        "last_checked_at = COALESCE(last_checked_at, checked_at), "
+        "last_error = CASE WHEN logged_in IS FALSE THEN COALESCE(detail, '') ELSE last_error END "
+        "WHERE status IS NULL"
+    ))
+    conn.execute(text("ALTER TABLE social_accounts DROP CONSTRAINT IF EXISTS uq_social_account"))
+    conn.execute(text("DROP INDEX IF EXISTS uq_social_account"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_social_account_owner "
+                      "ON social_accounts (coalesce(owner_id, 0), platform, purpose, key)"))
 
 
 # Widening an existing column, unlike adding one, has to happen *before*

@@ -6,10 +6,9 @@ import { feedMenuItems } from '../lib/menus'
 import { FieldControl, Row, Section, Toggle } from './Settings'
 import FeedIcon from './FeedIcon'
 import Icon, { SymbolIcon } from './Icon'
-import BeatreelModels from './BeatreelModels'
 import AIProviders from './AIProviders'
 import Personal, { type PersonalSection } from './Personal'
-import EngineSettings from './EngineSettings'
+import { BeatreelModels, EngineSettings, hasPublishHub } from '../lib/extensions'
 import AccountsPage from './Accounts'
 import ModulesPage from './Modules'
 import IntegrationSettings from './IntegrationSettings'
@@ -19,10 +18,13 @@ import AgentPanel from './AgentPanel'
 import HotkeyRecorder from './HotkeyRecorder'
 import { formatHotkey } from '../lib/hotkey'
 import { HOME_CARDS } from './Home'
-import { AddFeed, GroupEditor, ModuleEditor, NewGroup, NewModule, SIDEBAR_MODULES } from './Sidebar'
-import SocialAccounts from './SocialAccounts'
+import { GroupEditor, ModuleEditor, NewGroup, NewModule, SIDEBAR_MODULES } from './Sidebar'
+import { AddFeed } from './AddFeed'
+import ConnectionsPage from './connections/ConnectionsPage'
 import AIPageSources from './AIPageSources'
-import { useAuth } from './Auth'
+import { UserAdmin, useAuth } from './Auth'
+import BillingAdmin from './BillingAdmin'
+import SetupChecklist from './SetupChecklist'
 import { planLabel } from './PlanPage'
 import { isAdmin } from '../lib/authApi'
 import { isAndroidApp } from '../lib/nativeApp'
@@ -41,7 +43,8 @@ import { isAndroidApp } from '../lib/nativeApp'
 
 type Render =
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
-  | 'modules' | 'personal' | 'integrations' | 'social' | 'modfeeds' | 'modsettings' | 'mcp' | 'apidocs' | 'plan'
+  | 'modules' | 'personal' | 'integrations' | 'connections' | 'modfeeds' | 'modsettings' | 'mcp' | 'apidocs' | 'plan'
+  | 'setup' | 'users' | 'billingadmin'
 
 interface TabDef {
   id: string
@@ -70,10 +73,10 @@ const MODULES: ModuleDef[] = [
   {
     id: 'sources',
     icon: '🗂️',
-    label: '全部渠道与分组',
+    label: '订阅源与分组',
     desc: '',
     tabs: [
-      { id: 'feeds', label: '渠道', render: 'feeds' },
+      { id: 'feeds', label: '订阅源', render: 'feeds' },
       { id: 'groups', label: '分组', render: 'groups' },
     ],
   },
@@ -86,14 +89,13 @@ const MODULES: ModuleDef[] = [
   },
   {
     // 社交媒体（2026-12-03）：推特、抖音、小红书……先登录账号才抓得到，登录工具就放在第一页。
-    id: 'social', icon: '💬', label: '社交媒体', desc: '推特（X）、抖音、小红书、快手等平台：登录采集账号、管理关注的账号和关键词。',
+    id: 'social', icon: '💬', label: '社交媒体', desc: '推特（X）、抖音、小红书、快手等平台：管理关注的账号和关键词。采集用的账号在「账号连接」登录。',
     tabs: [
-      { id: 'accounts', label: '登录与账号', render: 'social' },
       { id: 'feeds', label: '账号与关键词', render: 'feeds', channel: 'social' },
       {
         id: 'settings', label: '采集设置',
         keys: ['twitter_interval_minutes', 'x_search_interval_minutes', 'x_search_per_query', 'x_search_auth_token', 'twitter_bridge'],
-        hint: 'X 的令牌一般不用手填：在「登录与账号」登录 X 后会自动保存。',
+        hint: 'X 的令牌一般不用手填：在「账号连接」登录 X 后会自动保存。',
       },
     ],
   },
@@ -136,15 +138,16 @@ const MODULES: ModuleDef[] = [
         label: '出片引擎',
         // 默认模板和画面方向使用设置中心统一草稿与保存按钮。
         // keys 只是认领这三个键，免得它们掉进「其他」。
-        render: 'engine',
+        // 引擎设置页是可选模块：没装就按普通设置项显示这两个键。
+        render: EngineSettings ? 'engine' : 'fields',
         keys: ['createhub_beatreel_template', 'createhub_beatreel_aspect'],
         hint: '出片引擎是 beatreel：这里选默认模板和画面方向，模型在「beatreel 引擎」那一页配。',
       },
-      { id: 'beatreel', label: 'beatreel 引擎', render: 'beatreel' },
+      ...(BeatreelModels ? [{ id: 'beatreel', label: 'beatreel 引擎', render: 'beatreel' as const }] : []),
       {
         id: 'auto', label: '自动出片',
         keys: ['createhub_line_material', 'createhub_daily_auto', 'createhub_autoselect_enabled',
-          'createhub_autoselect_per_day', 'createhub_autoselect_exclude', 'createhub_material_on_star'],
+          'createhub_autoselect_per_day', 'createhub_autoselect_exclude', 'createhub_material_on_star', 'createhub_auto_upload'],
       },
       { id: 'personal', label: '我的视频默认值', render: 'personal', personal: 'video' },
     ],
@@ -199,6 +202,23 @@ const MODULES: ModuleDef[] = [
       },
       { id: 'personal', label: '我的发布节奏', render: 'personal', personal: 'publish' },
     ],
+  },
+  {
+    // 账号连接（2026-12-05）：采集号（管理员）和发布号（创作者）的登录、导入 Cookie、检查都在这一页。
+    id: 'setup', icon: '🚀', label: '开始使用', desc: '新站点要配的几样东西，配好一项亮一项。',
+    tabs: [{ id: 'setup', label: '配置清单', render: 'setup' }],
+  },
+  {
+    id: 'users', icon: '👥', label: '用户与会员', desc: '账号、注册方式、套餐额度和兑换码。',
+    tabs: [
+      { id: 'users', label: '用户', render: 'users' },
+      { id: 'signup', label: '注册与套餐', group: 'billing' },
+      { id: 'codes', label: '兑换码与流水', render: 'billingadmin' },
+    ],
+  },
+  {
+    id: 'connections', icon: '🔑', label: '账号连接', desc: '',
+    tabs: [{ id: 'connections', label: '账号连接', render: 'connections' }],
   },
   {
     id: 'plan', icon: '👑', label: '会员', desc: '套餐、到期时间、今天的用量；输兑换码开通或续费创作者。',
@@ -256,17 +276,26 @@ interface SectionDef {
 
 const WORKSPACE_SECTIONS: Record<Mode, SectionDef[]> = {
   infohub: [
-    { label: '信息渠道', modules: ['sources', 'rss', 'social'], channels: true },
-    { label: '阅读与处理', modules: ['process', 'collect'] },
+    { label: '订阅', modules: ['sources', 'rss', 'social'], channels: true },
+    { label: '阅读与 AI', modules: ['providers', 'process', 'collect'] },
   ],
   createhub: [
     { label: '创作', modules: ['models', 'creative', 'select'] },
+    // 没装 PublishHub 时没有发布工作区，发布设置归到 CreateHub。
+    ...(hasPublishHub ? [] : [{ label: '发布', modules: ['publish'] }]),
   ],
   publishhub: [
     { label: '发布', modules: ['publish'] },
   ],
 }
-const SHARED_SECTION: SectionDef = { label: '账户与系统', modules: ['plan', 'profile', 'developer', 'providers', 'github', 'platform', 'ui', 'other'] }
+/** 最上面：开始使用（只有管理员看得到，成员被 memberTabAllowed 滤掉）。 */
+const START_SECTION: SectionDef = { label: '开始', modules: ['setup'] }
+const SHARED_SECTIONS: SectionDef[] = [
+  { label: '账户', modules: ['connections', 'plan', 'profile', 'ui'] },
+  { label: '系统', modules: ['users', 'developer', 'github', 'platform', 'other'] },
+]
+/** 迁移标记之类的内部键：不出现在任何页面，也不掉进「其他」。 */
+const INTERNAL_KEYS = ['ai_settings_migrated', 'createhub_desk_migrated', 'createhub_flows_migrated']
 const WORKSPACE_LABEL: Record<Mode, string> = { infohub: 'InfoHub', createhub: 'CreateHub', publishhub: 'PublishHub' }
 
 /**
@@ -277,6 +306,7 @@ function memberTabAllowed(moduleId: string, tabId: string): boolean {
   if (moduleId.startsWith('mod:')) return tabId === 'feeds' || tabId === 'manage'
   const allowed: Record<string, string[]> = {
     sources: ['feeds', 'groups'], rss: ['feeds'], social: ['feeds'], profile: ['personal'], plan: ['plan'],
+    connections: ['connections'],
     ui: ['home', 'sidebar', 'look'],
     developer: isAndroidApp() ? ['tokens', 'mcp', 'apidocs'] : [],
   }
@@ -399,6 +429,7 @@ export default function SettingsCenter({
         if (t.group) groups.add(t.group)
       }
     }
+    INTERNAL_KEYS.forEach((k) => claimed.add(k))
     // 自建模块：网站 + 模块设置；里面有审美站点的，审美的采集设置也放进来（「抓取与提取」里就不再重复）。
     const designHome = sourceModules.find((m) => feeds.some((f) => f.module_id === m.id && f.kind === 'design'))
     const own: ModuleDef[] = sourceModules.map((m) => ({
@@ -518,14 +549,14 @@ export default function SettingsCenter({
       <aside className="settings-navigation flex w-52 shrink-0 flex-col overflow-y-auto border-r border-line bg-surface-alt/30 py-3">
         <p className="px-4 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">设置中心</p>
         {admin && <div className="settings-workspaces" role="tablist" aria-label="哪个工作区的设置">
-          {(Object.keys(WORKSPACE_LABEL) as Mode[]).map((w) => (
+          {(Object.keys(WORKSPACE_LABEL) as Mode[]).filter((w) => w !== 'publishhub' || hasPublishHub).map((w) => (
             <button key={w} role="tab" aria-selected={w === ws} onClick={() => switchWs(w)} className={w === ws ? 'is-active' : ''}
               title={`${WORKSPACE_LABEL[w]} 的设置`}>
               {WORKSPACE_LABEL[w].replace('Hub', '')}
             </button>
           ))}
         </div>}
-        {[...WORKSPACE_SECTIONS[ws], SHARED_SECTION].map(({ label, modules: ids, channels }) => <Fragment key={label}>
+        {[START_SECTION, ...WORKSPACE_SECTIONS[ws], ...SHARED_SECTIONS].map(({ label, modules: ids, channels }) => <Fragment key={label}>
           <div className="settings-section-label flex items-center">
             <span className="flex-1">{label}</span>
             {channels && (
@@ -664,16 +695,20 @@ export default function SettingsCenter({
             </div>
           )}
 
-          {render === 'engine' && (
+          {render === 'engine' && EngineSettings && (
             <div className="flex min-h-full">
               <EngineSettings template={String(draft.createhub_beatreel_template ?? 'auto')}
                 aspect={String(draft.createhub_beatreel_aspect ?? '')}
-                onChange={(key, value) => setDraft((d) => ({ ...d, [key]: value }))} />
+                onChange={(key: string, value: string) => setDraft((d) => ({ ...d, [key]: value }))} />
             </div>
           )}
 
           {render === 'accounts' && <AccountsPage />}
-          {render === 'social' && <SocialAccounts xTokenSet={config?.x_search_enabled ?? false} onChanged={onSaved} />}
+          {render === 'connections' && <ConnectionsPage hideTitle onOpenDetails={admin ? () => {
+            setWs('publishhub')
+            setModuleId('publish')
+            setTabByModule((prev) => ({ ...prev, publish: 'accounts' }))
+          } : undefined} />}
           {render === 'modfeeds' && module.source && <FeedTable key={module.id} sourceModule={module.source} modules={sourceModules}
             feeds={feeds} folders={folders} config={config}
             group={channelGroups[module.id] ?? '*'} onGroup={(name) => setChannelGroups((groups) => ({ ...groups, [module.id]: name }))}
@@ -694,6 +729,14 @@ export default function SettingsCenter({
           )}
 
           {render === 'aiproviders' && <AIProviders />}
+          {render === 'setup' && <SetupChecklist onGo={(m, t) => {
+            const owner = workspaceOf(m)
+            if (owner) setWs(owner)
+            setModuleId(m)
+            if (t) setTabByModule((prev) => ({ ...prev, [m]: t }))
+          }} />}
+          {render === 'users' && <div className="mx-auto w-full max-w-4xl px-4 pb-10 pt-4"><UserAdmin /></div>}
+          {render === 'billingadmin' && <div className="mx-auto w-full max-w-4xl px-4 pb-10 pt-4"><BillingAdmin /></div>}
           {render === 'personal' && <Personal key={tab.personal} section={tab.personal ?? 'profile'} />}
           {render === 'plan' && (
             <div className="mx-auto w-full max-w-3xl space-y-3 px-4 pb-10 pt-2 text-sm">
@@ -709,7 +752,7 @@ export default function SettingsCenter({
             </div>
           )}
 
-          {render === 'beatreel' && (
+          {render === 'beatreel' && BeatreelModels && (
             <div className="mx-auto w-full max-w-2xl px-5 py-4 pb-10">
               <p className="mb-3 text-xs leading-relaxed text-ink-soft">
                 以下模型按环节保存；默认模板和画面方向使用设置中心顶部的保存按钮。改动从下一条任务开始生效。

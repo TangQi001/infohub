@@ -132,6 +132,8 @@ def public(e: dict, base: str, subscribed: set[str]) -> dict:
     if e.get("type") == "rsshub" and e.get("example"):
         out["example_url"] = (base or DEFAULT_RSSHUB).rstrip("/") + e["example"]
     out["subscribed"] = bool(url and _norm_url(url) in subscribed)
+    # RSSHub 路由要实例配 cookie / key 才能用（公共实例多半不行）：界面上标出来。直接 RSS 恒为 False。
+    out["needs_config"] = bool(e.get("needs_config"))
     return out
 
 

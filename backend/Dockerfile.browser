@@ -8,7 +8,8 @@ ENV PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
-ARG APT_MIRROR=mirrors.aliyun.com
+# 软件源：APT_MIRROR / PIP_INDEX_URL 留空走官方源，国内构建在 .env 里设 INFOHUB_APT_MIRROR / INFOHUB_PIP_INDEX_URL。
+ARG APT_MIRROR=
 RUN if [ -n "$APT_MIRROR" ]; then \
         sed -i "s|deb.debian.org|$APT_MIRROR|g" \
             /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true; \
@@ -20,9 +21,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /srv
-ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
+ARG PIP_INDEX_URL=
 COPY requirements.txt requirements-browser.txt ./
-RUN pip install --no-cache-dir -r requirements.txt -r requirements-browser.txt \
+RUN PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple}" pip install --no-cache-dir -r requirements.txt -r requirements-browser.txt \
     && python -m patchright install-deps chromium \
     && (python -m patchright install chromium || echo "chromium 没下载成功：运行时请把宿主机的 ms-playwright 目录挂到 /ms-playwright")
 

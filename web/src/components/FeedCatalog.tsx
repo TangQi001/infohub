@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { api, type CatalogEntry, type Folder } from '../lib/api'
 import FeedIcon from './FeedIcon'
 import Icon from './Icon'
@@ -6,14 +6,19 @@ import Icon from './Icon'
 /**
  * 「RSS 订阅 → 发现订阅源」（2026-12-03）：在内置目录里搜（RSSHub 路由、中文独立博客、AI/科技精选……），
  * 一键订阅进分组。RSSHub 路由带必填参数的，展开填参数再订。目录见 backend/app/services/feed_catalog.py。
+ * 两处用：设置中心的 RSS 订阅页，和「添加订阅」对话框的「发现」页（compact：不显示来源说明，空结果提示可换）。
  */
 const PAGE = 30
 
-export default function FeedCatalog({ initialQuery = '', folders, defaultFolder, onChanged }: {
+export default function FeedCatalog({ initialQuery = '', folders, defaultFolder, onChanged, compact = false, emptyHint }: {
   initialQuery?: string
   folders: Folder[]
   defaultFolder: string
   onChanged: () => void
+  /** 嵌在对话框里：少一行来源说明。 */
+  compact?: boolean
+  /** 目录里没搜到时的提示；不给用默认那句。 */
+  emptyHint?: ReactNode
 }) {
   const [q, setQ] = useState(initialQuery)
   const [tag, setTag] = useState('')
@@ -89,7 +94,7 @@ export default function FeedCatalog({ initialQuery = '', folders, defaultFolder,
       </div>
       <div className="channel-manager-count">
         <span>{loading && !items.length ? '搜索中…' : `找到 ${total.toLocaleString()} 个订阅源`}</span>
-        <span>来源：RSSHub（Folo 同款路由）· 中文独立博客 · awesome-rss-feeds · 工程博客 · 精选</span>
+        {!compact && <span>来源：RSSHub（Folo 同款路由）· 中文独立博客 · awesome-rss-feeds · 工程博客 · 精选</span>}
       </div>
       {error && <p className="px-1 pb-2 text-sm text-accent">{error}</p>}
       <ul className="feed-catalog-list">
@@ -100,7 +105,7 @@ export default function FeedCatalog({ initialQuery = '', folders, defaultFolder,
         ))}
       </ul>
       {!loading && items.length === 0 && !error && (
-        <p className="feed-catalog-empty">目录里没找到。可以换个说法，或者点右上角「添加 RSS 订阅」直接粘贴网址——会自动从网页里找 RSS。</p>
+        <p className="feed-catalog-empty">{emptyHint ?? '目录里没找到。可以换个说法，或者点右上角「添加 RSS 订阅」直接粘贴网址——会自动从网页里找 RSS。'}</p>
       )}
       {items.length < total && (
         <button className="feed-catalog-more" disabled={loading} onClick={() => load(items.length)}>
@@ -111,7 +116,7 @@ export default function FeedCatalog({ initialQuery = '', folders, defaultFolder,
   )
 }
 
-function CatalogRow({ entry: e, folder, expanded, onToggle, onSubscribed }: {
+export function CatalogRow({ entry: e, folder, expanded, onToggle, onSubscribed }: {
   entry: CatalogEntry; folder: string; expanded: boolean; onToggle: () => void; onSubscribed: () => void
 }) {
   const [params, setParams] = useState<Record<string, string>>({})
@@ -180,6 +185,7 @@ function CatalogRow({ entry: e, folder, expanded, onToggle, onSubscribed }: {
               {e.params?.[p] && <small>{e.params[p]}</small>}
             </label>
           ))}
+          {e.needs_config && <p className="feed-catalog-warn">这条路由要 RSSHub 实例配置 cookie 或 key，公共实例多半抓不到；可以在设置里换成自建的 RSSHub。</p>}
           {e.example_url && <p className="feed-catalog-example">示例：<code>{e.example_url}</code></p>}
           <div className="flex items-center gap-2">
             <button className="channel-primary" disabled={busy || missing} onClick={() => void subscribe()}>

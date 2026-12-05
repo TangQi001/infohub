@@ -42,7 +42,7 @@ ROUTES_BY_SCOPE = {
     "channels": {
         "GET": ("/folders", "/feeds", "/feeds/{feed_id}", "/channels/design-sites", "/channel-modules",
                 "/catalog/feeds", "/catalog/feeds/tags", "/catalog/feeds/{entry_id}"),
-        "POST": ("/feeds", "/feeds/discover", "/catalog/feeds/{entry_id}/subscribe"),
+        "POST": ("/feeds", "/feeds/discover", "/feeds/preview", "/catalog/feeds/{entry_id}/subscribe"),
         "PATCH": ("/feeds/{feed_id}",),
     },
     "generate": {
@@ -54,7 +54,11 @@ ROUTES_BY_SCOPE = {
         "PUT": ("/workbench/uploads/{upload_id}/files/{name}",),
     },
     "publish_read": {
-        "GET": ("/articles", "/articles/{aid}", "/desk", "/desk/{task_id}", "/publish/log", "/publishhub/reports", "/accounts"),
+        "GET": ("/articles", "/articles/{aid}", "/desk", "/desk/{task_id}", "/publish/log", "/accounts",
+                # oss:private-begin
+                "/publishhub/reports",
+                # oss:private-end
+                ),
     },
     "publish": {
         "POST": ("/articles", "/articles/{aid}/retry", "/desk/{task_id}/approve", "/desk/{task_id}/publish-now", "/desk/{task_id}/republish"),
@@ -68,6 +72,9 @@ for scope, methods in ROUTES_BY_SCOPE.items():
         for path in paths:
             PATH_SCOPES.setdefault((method, "/api" + path), set()).add(scope)
 
+# 外部 PublishHub 代理（可选模块）的令牌白名单；开源版没有这个代理，表是空的。
+PUBLISHHUB: dict[str, dict[str, tuple[str, ...]]] = {}
+# oss:private-begin
 PUBLISHHUB = {
     "publish_read": {
         "GET": ("platforms", "accounts", "jobs", "jobs/{job_id}", "metrics/capabilities",
@@ -75,6 +82,7 @@ PUBLISHHUB = {
     },
     "publish": {"POST": ("upload", "jobs", "targets/{target_id}/retry")},
 }
+# oss:private-end
 PROXY_PATHS = [
     (method, path, scope, re.compile(re.sub(r"\\\{[a-z_]+\\\}", "[0-9]+", re.escape(path))))
     for scope, methods in PUBLISHHUB.items() for method, paths in methods.items() for path in paths

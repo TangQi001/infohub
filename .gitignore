@@ -55,3 +55,6 @@ dist/
 
 # Hand-made snapshots of edited files
 /.backups/
+
+# Hand-made fix backups (kept on disk, never committed)
+_fix-backup-*/

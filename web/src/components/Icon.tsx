@@ -46,7 +46,7 @@ const symbolMap: Record<string, IconName> = {
   '🗂️':'archive','📝':'file','🚀':'send','⚙️':'settings','🗺️':'globe',
   '📥':'download','🌐':'languages','📬':'inbox','🔥':'activity','⏱':'clock',
   '🤖':'sparkles','🧪':'activity','💡':'sun','📈':'activity','💰':'database','🌍':'globe',
-  '💬':'message','🔌':'plug',
+  '💬':'message','🔌':'plug','🔑':'key','👥':'shield','👑':'crown',
 }
 export function SymbolIcon({ symbol, size = 17 }: { symbol: string; size?: number }) {
   return <Icon name={symbolMap[symbol] || 'folder'} size={size} />

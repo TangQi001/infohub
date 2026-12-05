@@ -3,7 +3,7 @@
 > 2026-10-13 当前实现：管线有 owner_id，成员只能使用自己的 source.uploads。
 > 出片由 compose 的 maker/engine 处理；审核和发布状态在 create_tasks，发布由 browser 队列处理。
 > 分镜选择 writer=engine/infohub，InfoHub 模式需具体模板，可用 write_model 指定登记模型。
-> 新参数、迁移和验证见 [重构收尾说明](reconstruction-20261013.md)。下文早期记录中的 pi/tuoken/watch 不再执行。
+> 下文早期记录中的 pi/tuoken/watch 老引擎已经删除、不再执行。
 
 2026-10-05 起，自动出片全部用「视频管线」表达：产线流程图上画出来的就是管线本身，
 加节点、连线、改设置都在流程图上做。原来写死的五条自动线（日报片、日报里自动挑选题、
@@ -45,8 +45,8 @@ watch.mjs → 分发器）不变，只是多认几个 options。
 | source.report_daily | source | run → items | – | 日报本身做一条「今天发生了什么」（触发带来的日报，没有就用最新一份） |
 | source.report_items | source | run → items | – | 日报里列出的文章，按日报里的顺序 |
 | source.starred | source | run → items | lookback_days(int, 默认 3) | 触发带来的那篇收藏；没有就取最近几天收藏了、还没做过的 |
-| source.tutorial_library | source | run → items | – | 教程库（WorkBuddy 蓝皮书、社区案例、网络教程）里还没做过的小节，按顺序 |
-| source.tutorial_topics | source | run → items | use_drafts(bool, 默认开) | WorkBuddy 教程写作：先出已经写好、还没做成视频的教程稿（~/tuoken/content/教程/ 里 drafted 的），再出选题池（topics.md）里没写的题；没写的题不够 9 个时请工作台助手补一批（ops 动作 tutorial_topics_refill） |
+| source.tutorial_library | source | run → items | – | 教程库（上游教程、社区案例、网络教程）里还没做过的小节，按顺序 |
+| source.tutorial_topics | source | run → items | use_drafts(bool, 默认开) | 教程写作：先出已经写好、还没做成视频的教程稿（drafted 状态的），再出选题池（topics.md）里没写的题；没写的题不够 9 个时请工作台助手补一批（ops 动作 tutorial_topics_refill） |
 | source.folder | source | run → items | folder(folder: {root, path}) | 「文件」里一个文件夹的子项（子文件夹或 md/txt），按名字顺序，做过的跳过 |
 | filter.keywords | filter | items → items | include(str, 逗号分隔), exclude(str) | 标题/来源/摘要里含或不含这些词 |
 | filter.limit | filter | items → items | count(int) | 只留前 N 条（每次运行） |

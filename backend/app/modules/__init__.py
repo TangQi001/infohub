@@ -92,7 +92,7 @@ REGISTRY: tuple[ModuleInfo, ...] = (
     ModuleInfo(
         "make.beatreel", "beatreel 出片引擎", "make",
         "写分镜或照现成稿出片：配音、画面、字幕、配乐。独立服务，maker 容器的出片助手把任务交给 engine 容器。",
-        ("maker", "engine"), ("ops/create_runner.py", "github.com/TangQi001/beatreel"),
+        ("maker", "engine"), ("ops/create_runner.py", "pipeline/engines/"),
         replaces="tuoken、video-auto", settings=("models", "engine"), tables=("create_tasks",),
     ),
     ModuleInfo(

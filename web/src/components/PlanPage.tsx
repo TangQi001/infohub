@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import Icon from './Icon'
 import { billingApi, type BillingMe, type Me } from '../lib/authApi'
+import { t } from '../lib/i18n'
 
 /**
  * 会员页（2026-12-05）：当前套餐、到期时间、今天的用量、创作者权益、输兑换码。
@@ -9,8 +10,8 @@ import { billingApi, type BillingMe, type Me } from '../lib/authApi'
  */
 
 export function planLabel(me: Me): string {
-  if (me.role === 'admin') return '管理员'
-  return me.creator ? '创作者' : '免费版'
+  if (me.role === 'admin') return t('plan.label.admin')
+  return me.creator ? t('plan.label.creator') : t('plan.label.free')
 }
 
 function day(iso: string | null): string {
@@ -56,7 +57,7 @@ export default function PlanPage({ reason, onClose, onChanged }: { reason?: stri
       const next = await billingApi.redeem(code.trim())
       setData(next)
       setCode('')
-      setMsg({ ok: true, text: `兑换成功：创作者会员到 ${day(next.expires_at)}` })
+      setMsg({ ok: true, text: t('plan.redeem.success', { date: day(next.expires_at) }) })
       await onChanged?.()
     } catch (err) {
       setMsg({ ok: false, text: err instanceof Error ? err.message : String(err) })
@@ -75,12 +76,12 @@ export default function PlanPage({ reason, onClose, onChanged }: { reason?: stri
         className="plan-page max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-line bg-surface shadow-xl"
         onClick={(e) => e.stopPropagation()}
         role="dialog"
-        aria-label="会员"
+        aria-label={t('plan.title')}
       >
         <header className="flex items-center gap-2 border-b border-line px-5 py-3">
           <Icon name="crown" size={18} />
-          <h2 className="text-sm font-semibold">会员</h2>
-          <button onClick={onClose} className="ml-auto text-ink-soft hover:text-ink" aria-label="关闭"><Icon name="close" size={16} /></button>
+          <h2 className="text-sm font-semibold">{t('plan.title')}</h2>
+          <button onClick={onClose} className="ml-auto text-ink-soft hover:text-ink" aria-label={t('common.close')}><Icon name="close" size={16} /></button>
         </header>
 
         <div className="space-y-5 px-5 py-4 text-sm">
@@ -90,54 +91,54 @@ export default function PlanPage({ reason, onClose, onChanged }: { reason?: stri
             </p>
           )}
           {error && <p className="text-xs text-accent">{error}</p>}
-          {!data && !error && <p className="text-xs text-ink-soft">加载中…</p>}
+          {!data && !error && <p className="text-xs text-ink-soft">{t('common.loading')}</p>}
 
           {data && (
             <>
               <section className="plan-cards grid gap-3 sm:grid-cols-2">
                 <div className={`rounded-xl border p-4 ${!creator && !admin ? 'border-accent' : 'border-line'}`}>
-                  <p className="text-xs text-ink-soft">免费版</p>
-                  <p className="mt-1 text-lg font-semibold">InfoHub 阅读器</p>
+                  <p className="text-xs text-ink-soft">{t('plan.free.tag')}</p>
+                  <p className="mt-1 text-lg font-semibold">{t('plan.free.name')}</p>
                   <ul className="mt-2 space-y-1 text-xs text-ink-soft">
-                    <li>· 自己的订阅、分组、模块、已读与收藏</li>
-                    <li>· 订阅最多 {data.free_limits.max_feeds} 个源</li>
-                    <li>· 每天手动 AI（摘要 / 翻译 / AI 页面）{data.free_limits.ai_daily} 次</li>
-                    <li>· RSS、网页、GitHub、HN、Reddit、V2EX、审美站点、热榜</li>
+                    <li>· {t('plan.free.perkOwn')}</li>
+                    <li>· {t('plan.free.perkFeeds', { n: data.free_limits.max_feeds })}</li>
+                    <li>· {t('plan.free.perkAi', { n: data.free_limits.ai_daily })}</li>
+                    <li>· {t('plan.free.perkSources')}</li>
                   </ul>
-                  {!creator && !admin && <p className="mt-3 text-xs font-medium text-accent">当前套餐</p>}
+                  {!creator && !admin && <p className="mt-3 text-xs font-medium text-accent">{t('plan.current')}</p>}
                 </div>
                 <div className={`rounded-xl border p-4 ${creator && !admin ? 'border-accent' : 'border-line'}`}>
-                  <p className="text-xs text-ink-soft">创作者</p>
-                  <p className="mt-1 text-lg font-semibold">阅读 + 创作 + 发布</p>
+                  <p className="text-xs text-ink-soft">{t('plan.creator.tag')}</p>
+                  <p className="mt-1 text-lg font-semibold">{t('plan.creator.name')}</p>
                   <ul className="mt-2 space-y-1 text-xs text-ink-soft">
                     {data.perks.map((p) => <li key={p}>· {p}</li>)}
-                    <li>· 订阅最多 {data.creator_limits.max_feeds} 个源，每天手动 AI {data.creator_limits.ai_daily} 次</li>
+                    <li>· {t('plan.creator.limits', { feeds: data.creator_limits.max_feeds, ai: data.creator_limits.ai_daily })}</li>
                   </ul>
-                  {creator && !admin && <p className="mt-3 text-xs font-medium text-accent">当前套餐 · 到 {day(data.expires_at)}</p>}
+                  {creator && !admin && <p className="mt-3 text-xs font-medium text-accent">{t('plan.currentUntil', { date: day(data.expires_at) })}</p>}
                 </div>
               </section>
 
               {admin ? (
-                <p className="text-xs text-ink-soft">你是管理员，不受套餐限制。兑换码在「账号 → 会员与兑换码」里生成。</p>
+                <p className="text-xs text-ink-soft">{t('plan.adminNote')}</p>
               ) : (
                 <>
                   <section className="grid grid-cols-2 gap-3 text-xs sm:grid-cols-3">
                     <div className="rounded-lg border border-line p-3">
-                      <p className="text-ink-soft">订阅</p>
+                      <p className="text-ink-soft">{t('plan.usage.feeds')}</p>
                       <p className="mt-1 text-base font-semibold">{data.feeds} / {data.limits.max_feeds ?? '∞'}</p>
                     </div>
                     <div className="rounded-lg border border-line p-3">
-                      <p className="text-ink-soft">今天 AI</p>
+                      <p className="text-ink-soft">{t('plan.usage.ai')}</p>
                       <p className="mt-1 text-base font-semibold">{aiUsed} / {data.limits.ai_daily ?? '∞'}</p>
                     </div>
                     <div className="col-span-2 rounded-lg border border-line p-3 sm:col-span-1">
-                      <p className="text-ink-soft">创作者到期</p>
-                      <p className="mt-1 text-base font-semibold">{creator ? day(data.expires_at) : '未开通'}</p>
+                      <p className="text-ink-soft">{t('plan.usage.expires')}</p>
+                      <p className="mt-1 text-base font-semibold">{creator ? day(data.expires_at) : t('plan.usage.notActive')}</p>
                     </div>
                   </section>
 
                   <form onSubmit={redeem} className="space-y-2 rounded-xl border border-line p-4">
-                    <h3 className="flex items-center gap-1.5 text-xs font-semibold"><Icon name="ticket" size={14} /> {creator ? '续费' : '开通创作者'}：输入兑换码</h3>
+                    <h3 className="flex items-center gap-1.5 text-xs font-semibold"><Icon name="ticket" size={14} /> {t('plan.redeem.title', { action: creator ? t('plan.redeem.renew') : t('plan.redeem.activate') })}</h3>
                     <div className="flex flex-wrap gap-2">
                       <input
                         value={code}
@@ -148,18 +149,18 @@ export default function PlanPage({ reason, onClose, onChanged }: { reason?: stri
                         className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2.5 py-2 font-mono text-sm uppercase tracking-wider"
                       />
                       <button type="submit" disabled={busy || !code.trim()} className="rounded-md bg-accent px-4 py-2 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40">
-                        {busy ? '兑换中…' : '兑换'}
+                        {busy ? t('plan.redeem.submitting') : t('plan.redeem.submit')}
                       </button>
                     </div>
                     {msg && <p className={`text-xs ${msg.ok ? 'text-ok' : 'text-accent'}`}>{msg.text}</p>}
-                    <p className="text-xs text-ink-soft">续费从原到期时间往后加，不会浪费剩下的天数。</p>
+                    <p className="text-xs text-ink-soft">{t('plan.redeem.note')}</p>
                   </form>
 
                   <section className="rounded-xl bg-surface-alt p-4 text-xs leading-relaxed">
-                    <h3 className="mb-1 font-semibold">怎么买兑换码</h3>
+                    <h3 className="mb-1 font-semibold">{t('plan.purchase.title')}</h3>
                     {data.purchase_note
                       ? <p className="whitespace-pre-wrap"><Linkified text={data.purchase_note} /></p>
-                      : <p className="text-ink-soft">管理员还没有填写购买方式，请联系管理员。</p>}
+                      : <p className="text-ink-soft">{t('plan.purchase.empty')}</p>}
                   </section>
                 </>
               )}

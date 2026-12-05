@@ -44,7 +44,13 @@ class Field:
 
 # 「供应商名/模型名」这类设置的下拉选项不写死：describe() 按「AI 供应商」表现算（M4，2026-10-09）。
 # 这里只放一个兜底，表还空着的时候页面上至少有当前值和它。
-MODEL_CHOICES: tuple[str, ...] = ("nai-chat/deepseek-v4.1-flash",)
+MODEL_CHOICES: tuple[str, ...] = ()
+# 日报写稿模型的默认值：新装留空，到「AI 供应商」里登记后再选。
+DEFAULT_REPORT_MODEL = ""
+# oss:private-begin
+MODEL_CHOICES = ("nai-chat/deepseek-v4.1-flash",)
+DEFAULT_REPORT_MODEL = "nai-chat/deepseek-v4.1-flash"
+# oss:private-end
 # 下拉选项从 ai_providers 来的那几项。
 PROVIDER_MODEL_KEYS = ("model_infohub_report", "model_createhub_storyboard", "ai_model", "pain_model", "translate_model", "ai_page_model", "agent_model")
 
@@ -82,7 +88,7 @@ EDITABLE: tuple[Field, ...] = (
           "内部标记：原来单独的 API 地址和密钥已经迁成「AI 供应商」里的一家。一般不用动。"),
     Field("ai_reasoning_effort", "choice", "max", "ai", "思考强度",
           ("", "minimal", "low", "medium", "high", "max", "xhigh"),
-          "传给 [OI] 兼容网关的 reasoning_effort。buddy 的 deepseek-v4.1-flash 支持 "
+          "传给 [OI] 兼容网关的 reasoning_effort。deepseek-v4.1-flash 一类思考型模型支持 "
           "minimal/low/medium/high/max/xhigh，默认 high；留空则不传。"),
 
     Field("ai_page_enabled", "bool", True, "ai_page", "启用 AI 页面版", (),
@@ -178,6 +184,11 @@ EDITABLE: tuple[Field, ...] = (
     Field("publish_bilibili_line", "choice", "bda2", "publish", "B 站上传线路",
           ("", "bda2", "tx", "txa", "alia", "bldsa"),
           "biliup 往哪条 CDN 线传。留空 = 让它自己测速挑；2026-10-10 它挑中的 bldsa 证书过期、直接失败，所以默认写死 bda2。"),
+    # 账号连接（2026-12-05）：browser 容器定时查登录还有没有效、同时开几个远程登录。
+    Field("account_check_hours", "int", 12, "publish", "账号登录定时检查间隔（小时）", (),
+          "超过这么久没检查的已登录账号，会在后台逐个重新检查一次（错开进行）。0 = 不定时检查。"),
+    Field("login_concurrency", "int", 3, "publish", "同时进行的远程登录上限", (),
+          "每个远程登录都开一个浏览器；超过上限的排队，弹窗里显示排第几。"),
     # 稿件台「通过」时默认勾上哪些平台（键名沿用老上传线的，库里存的值不用迁）。
     Field("createhub_upload_douyin", "bool", True, "publish", "默认发抖音", (),
           "稿件台点「通过」时默认勾上的平台；每条稿件通过时还能再改。管线里的发布节点有自己的平台列表。"),
@@ -202,7 +213,7 @@ EDITABLE: tuple[Field, ...] = (
     # 宿主机上的工作台助手（ops_runner.py）每分钟按这个约定把值写回 models.yaml，再渲染成
     # systemd 读的 models.env（这套 2026-10-10 删了：模型全走「AI 供应商」，网页上改就生效）。所以改模型在网页上改就行，
     # 不用 ssh 上去改文件；下一次跑的那个单元就用新值。
-    Field("model_infohub_report", "choice", "nai-chat/deepseek-v4.1-flash", "models",
+    Field("model_infohub_report", "choice", DEFAULT_REPORT_MODEL, "models",
           "日报写稿模型", MODEL_CHOICES,
           "每天把前一天的信息源汇总成日报。改完下一份日报生效。"
           "写成「供应商名/模型名」，下拉里是「AI 供应商」里登记的模型。"),
@@ -260,8 +271,8 @@ EDITABLE: tuple[Field, ...] = (
     Field("github_issue_token", "secret", "", "github", "GitHub Access Token", (),
           "填了才能发 Issue。推荐用 Fine-grained token：只选下面那个仓库，权限里 Issues 设为 Read and write；"
           "经典 token 则需要 repo（私有仓库）或 public_repo（公开仓库）。留空不改动已保存的 token。"),
-    Field("github_issue_repo", "str", "TangQi001/infohub", "github", "Issue 发到哪个仓库", (),
-          "格式 owner/repo，例如 TangQi001/infohub。"),
+    Field("github_issue_repo", "str", "", "github", "Issue 发到哪个仓库", (),
+          "格式 owner/repo，例如 your-name/infohub。留空则不能发 Issue。"),
     Field("github_issue_labels", "str", "", "github", "默认标签", (),
           "逗号分隔，例如 bug,来自网页。标签在仓库里不存在时 GitHub 会自动创建。留空不加标签。"),
 
@@ -296,7 +307,7 @@ EDITABLE: tuple[Field, ...] = (
           "上面的钟点按这个时区算，例如 Europe/London、Asia/Shanghai。"),
 
     # -- 注册与会员（多用户，2026-12-05）------------------------------------------
-    Field("signup_mode", "choice", "open", "billing", "注册方式", ("open", "invite", "closed"),
+    Field("signup_mode", "choice", "closed", "billing", "注册方式", ("open", "invite", "closed"),
           "open 任何人可注册；invite 需填邀请码或有效兑换码；closed 只能管理员在用户管理里建号。"),
     Field("signup_invite_code", "secret", "", "billing", "邀请码", (),
           "邀请制时注册要填的码。留空则邀请制下只有兑换码能注册。"),

@@ -119,6 +119,8 @@ def mcp_tools(request: Request) -> dict:
     return {"endpoint": "/api/mcp", "tools": [t.describe() for t in hub_tools.visible(scopes, level)]}
 
 
+PROXY_BODIES: dict[str, dict] = {}
+# oss:private-begin
 PROXY_BODIES = {
     "/api/publishhub/upload": {"multipart/form-data": {"schema": {
         "type": "object", "required": ["files"],
@@ -144,6 +146,7 @@ PROXY_BODIES = {
         },
     }}},
 }
+# oss:private-end
 
 
 @router.get("/openapi.json")

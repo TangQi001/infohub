@@ -3,8 +3,10 @@ import DOMPurify from 'dompurify'
 import { api, designCoverUrl, isDailyReport, KIND_LABEL, type ClientConfig, type Entry } from '../lib/api'
 import PainCard from './PainCard'
 import AIPage from './AIPage'
-import ToolTopicBoard from './ToolTopicBoard'
+import { ToolTopicBoard } from '../lib/extensions'
 import Icon from './Icon'
+import { useAuth } from './Auth'
+import { isCreator } from '../lib/authApi'
 import type { Prefs } from '../lib/prefs'
 
 interface Props {
@@ -122,6 +124,7 @@ function TextBody({ blocks, lang, className = '', code }: { blocks: string[]; la
 }
 
 export default function Reader({ entry, config, prefs, onBack, onToggleRead, onToggleStar, onMakeVideo, onEnriched, onShowHelp }: Props) {
+  const creator = isCreator(useAuth().me)
   const [busy, setBusy] = useState<Enrichment | 'video' | null>(null)
   const busyRef = useRef(false)
   const mounted = useRef(true)
@@ -162,7 +165,7 @@ export default function Reader({ entry, config, prefs, onBack, onToggleRead, onT
   }, [onEnriched])
 
   // 热点工具选题（tool-scout）：正文换成可操作的选题看板，AI 摘要 / 翻译 / 页面版都不适用。
-  const isToolTopics = entry?.feed_kind === 'push' && entry?.author === 'ToolScout'
+  const isToolTopics = entry?.feed_kind === 'push' && entry?.author === 'ToolScout' && ToolTopicBoard != null
   const dailyReport = isDailyReport(entry)
   const isOperationalReport = dailyReport || isToolTopics
   const entryId = entry?.id
@@ -314,7 +317,7 @@ export default function Reader({ entry, config, prefs, onBack, onToggleRead, onT
           {!isOperationalReport && config?.translate_enabled && <button onClick={() => void enrich('translation', entry.id)} disabled={busy !== null || pagePending} className={`${button} text-accent`} title={`翻译为${languageName(target)}${config.translate_ai_fallback ? '；免费服务不可用时使用已配置 AI，用量计入 AI 统计' : ''}`}>
             <Icon name="languages" size={14} />{busy === 'translation' ? '翻译中…' : partial ? '补全译文' : wrongLanguage ? '更新译文' : translated ? '检查译文' : '翻译全文'}
           </button>}
-          {!isOperationalReport && <button onClick={() => {
+          {!isOperationalReport && creator && <button onClick={() => {
             if (busyRef.current) return
             busyRef.current = true
             setBusy('video')
@@ -355,7 +358,7 @@ export default function Reader({ entry, config, prefs, onBack, onToggleRead, onT
           </div>}
           {shownMode === 'ai' && <AIPage entry={entry} enabled={Boolean(config?.ai_page_enabled)} waitingForSource={pagePending || (autoPage && !entry.page_status)} submitting={aiRequestId === entry.id} onGenerate={(prompt) => void generateAIPage(entry.id, true, prompt)} />}
           {shownMode === 'translation' && <section className="min-w-0" aria-label="译文"><TextBody blocks={translationBlocks} lang={entry.translation_target_lang || target} code={sourceBlocks} /></section>}
-          {shownMode === 'original' && isToolTopics && <ToolTopicBoard entryId={entry.id} />}
+          {shownMode === 'original' && isToolTopics && ToolTopicBoard && <ToolTopicBoard entryId={entry.id} />}
           {shownMode === 'original' && !isToolTopics && <section className="min-w-0" aria-label={isOperationalReport ? '报告正文' : '原文'} lang={translated ? 'en' : undefined}>{original}</section>}
           {shownMode === 'both' && (bilingualBlocks.length > 0
             ? <section className="bilingual" aria-label="逐段双语对照">

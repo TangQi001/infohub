@@ -9,7 +9,7 @@
   记一行 ops_requests，宿主机上的工作台助手（ops/ops_runner.py）认领、做完、回写结果。
   动作只有 OPS_ACTIONS 里这几种，请求是数据，不是命令行。
 
-2026-10-09：稿件台搬进数据库（api/desk.py，M6），老的 factory 目录状态机和 WorkBuddy 教程素材库的入口删了。
+2026-10-09：稿件台搬进数据库（api/desk.py，M6），老的 factory 目录状态机和教程素材库的入口删了。
 
 任何来自请求的路径片段都过一遍 _safe_name / _inside，不让 ../ 之类的东西碰到文件系统。
 """

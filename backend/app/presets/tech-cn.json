@@ -1,0 +1,34 @@
+{
+  "order": 1,
+  "icon": "📱",
+  "title": "科技资讯",
+  "folder": "科技资讯",
+  "description": "中文科技媒体和博客：数码、互联网、效率工具。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://sspai.com/feed",
+      "title": "少数派"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.ifanr.com/feed",
+      "title": "爱范儿"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.ithome.com/rss/",
+      "title": "IT之家"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.ruanyifeng.com/blog/atom.xml",
+      "title": "阮一峰的网络日志"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.v2ex.com/index.xml",
+      "title": "V2EX 最热"
+    }
+  ]
+}

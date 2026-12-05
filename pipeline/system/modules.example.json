@@ -1,0 +1,638 @@
+{
+  "_说明": "宿主机采集器（collect.py）的模块清单示例（开源版）。自己的部署复制成同目录的 modules.json 再改，存在 modules.json 时优先读它。",
+  "lines": [
+    {
+      "id": "info",
+      "name": "信息线",
+      "flow": true,
+      "desc": "把各个信息源抓进 InfoHub，每天定时汇总成日报。"
+    },
+    {
+      "id": "v-manual",
+      "name": "手动出片",
+      "flow": true,
+      "desc": "你亲手排的：看帖子时点「🎬 做成视频」、视频页里搜一篇、「资料」里挑文件或素材包。自动的都在下面各条视频管线里。"
+    },
+    {
+      "id": "video",
+      "name": "出片",
+      "flow": true,
+      "desc": "各条来源线排进同一个队列，出片调度每 2 分钟认领一条：写稿（截图）→ 成稿配音渲染，或交给 beatreel → 进内容工厂。出片总开关就是这里的「出片调度」定时器。",
+      "switch_unit": "infohub-create.timer"
+    },
+    {
+      "id": "upload",
+      "name": "上传线",
+      "flow": true,
+      "desc": "确认过的片子按节奏发到各平台。"
+    },
+    {
+      "id": "infra",
+      "name": "基础设施",
+      "flow": false,
+      "desc": "上面几条线共用的代理、同步、数据库和外部接口。"
+    }
+  ],
+  "map": {
+    "_说明": "「产线流程图」页怎么画：按 lines 里的顺序一条线一行，行内按 modules 里的先后排列，连线用 edges。hide 里的模块只留在系统总览的列表里，不画进图——图是给人看流程的，塞满就没人看了。 线上的 switch：画在这一行标题旁边的总开关（一个设置键）；switch_unit：总开关是一个定时器（出片调度），开关它就是启停那个 systemd 定时器。 2026-10-05：自动出片全部改成视频管线（docs/flows.md），管线各占一行由 /api/system 动态插在 v-tutorial 后面；素材视频、日报视频两条固定线退役。 zones：流程图从左往右的几个区。每条视频管线一横行穿过各区，节点按类别（categories）落进对应的区；系统模块按 modules（点名）或 lines（整条线）归进区，排在区的下半截，是各条管线共用的。哪个区都不归的老线进 extras 那张卡片。 模块的 control：没有自己开关的模块说明它听谁的——follows（跟着哪个模块跑）、always（常驻，不用开关）、manual（你点了才动）；setting + invert 给模块指定一个设置键当开关。有 enabled_setting 或 .timer 探测的模块不用写，开关自动认。",
+    "lines": [
+      "info",
+      "v-manual",
+      "v-tutorial",
+      "video",
+      "upload",
+      "tutorial",
+      "article"
+    ],
+    "hide": [
+      "pain-radar",
+      "autoselect",
+      "daily-video"
+    ],
+    "zones": [
+      {
+        "id": "z-src",
+        "title": "① 素材",
+        "desc": "什么时候跑、从哪取素材；下面是共用的信息源和素材库",
+        "categories": [
+          "trigger",
+          "source"
+        ],
+        "lines": [
+          "info",
+          "v-manual",
+          "v-tutorial"
+        ]
+      },
+      {
+        "id": "z-pick",
+        "title": "② 挑选",
+        "desc": "关键词、限条数、AI 挑",
+        "categories": [
+          "filter"
+        ]
+      },
+      {
+        "id": "z-make",
+        "title": "③ 出片引擎",
+        "desc": "每条管线用自己的引擎和模型；下面是共用的队列和引擎（出片调度 = 出片总开关）",
+        "categories": [
+          "generate"
+        ],
+        "lines": [
+          "video"
+        ]
+      },
+      {
+        "id": "z-review",
+        "title": "④ 确认",
+        "desc": "自动通过，或停在稿件台等你点",
+        "categories": [
+          "review"
+        ],
+        "modules": [
+          "review-gate"
+        ]
+      },
+      {
+        "id": "z-pub",
+        "title": "⑤ 发布",
+        "desc": "每条管线发自己选的平台和号；下面是共用的分发器",
+        "categories": [
+          "publish"
+        ],
+        "lines": [
+          "upload"
+        ]
+      }
+    ],
+    "extras": {
+      "title": "不经过视频管线的老线",
+      "desc": "教程看板：人改完稿点「完成」才出片；每日图文稿：每天 07:00 写一篇图文"
+    }
+  },
+  "modules": [
+    {
+      "id": "infohub-collect",
+      "line": "info",
+      "name": "InfoHub 抓取",
+      "kind": "docker",
+      "desc": "RSS、GitHub 趋势、HN、Reddit、V2EX、一品威客、抖音热榜，加上 X 的账号时间线和搜索（直连 X 网页版接口，2026-10-10 起不经 RSSHub）。境外源经代理；一个源连错 10 次会被自动停掉。小红书 / 抖音 / B 站 / 快手的关键词搜索在发布模块（browser 容器）里跑。",
+      "schedule": "RSS 20 分钟 · HN/X/Reddit 30 分钟 · GitHub 180 分钟",
+      "entry": "backend/app/worker.py",
+      "config": [
+        {
+          "label": "抓取间隔",
+          "setting_group": "抓取"
+        },
+        {
+          "label": "数据",
+          "path": "./store"
+        }
+      ],
+      "probes": [
+        {
+          "type": "docker",
+          "names": [
+            "infohub-worker-1"
+          ]
+        }
+      ],
+      "settings": [
+        "rss_interval_minutes",
+        "hackernews_interval_minutes",
+        "github_interval_minutes",
+        "telegram_interval_minutes",
+        "retention_days",
+        "twitter_interval_minutes"
+      ],
+      "control": {
+        "always": "常驻：按各来源的间隔一直在抓（间隔在右边设置里改）"
+      }
+    },
+    {
+      "id": "daily-report",
+      "line": "info",
+      "name": "每日日报",
+      "kind": "timer",
+      "desc": "worker 每分钟看一次钟，到点为前一天排任务，两分钟内由 worker 里的 AI 代理（PydanticAI）写成日报；模型和 key 在「AI 供应商」。日报一出来就触发视频线。",
+      "entry": "backend/app/services/agents/report.py",
+      "enabled_setting": "report_enabled",
+      "config": [
+        {
+          "label": "开关和钟点",
+          "setting_group": "每日日报"
+        },
+        {
+          "label": "模型",
+          "path": "AI 供应商（网页设置）"
+        }
+      ],
+      "probes": [
+        {
+          "type": "passive",
+          "text": "在 worker 容器里，跟着 InfoHub 一起跑"
+        }
+      ],
+      "settings": [
+        "report_enabled",
+        "report_hour",
+        "report_retention_days"
+      ]
+    },
+    {
+      "id": "infohub-web",
+      "line": "info",
+      "name": "InfoHub 网页与接口",
+      "kind": "docker",
+      "desc": "你正在看的这个页面，以及所有流水线调用的 /api。收藏（★）也在这里点。",
+      "entry": "http://127.0.0.1:8099",
+      "probes": [
+        {
+          "type": "docker",
+          "names": [
+            "infohub-api-1",
+            "infohub-web-1"
+          ]
+        },
+        {
+          "type": "http",
+          "url": "http://127.0.0.1:8099/api/health",
+          "text": "接口正常"
+        }
+      ],
+      "settings": [
+        "ai_enabled",
+        "ai_model",
+        "auto_translate_enabled",
+        "translate_provider"
+      ],
+      "control": {
+        "always": "网页和接口，一直开着"
+      }
+    },
+    {
+      "id": "pain-radar",
+      "line": "info",
+      "name": "痛点雷达",
+      "kind": "api",
+      "desc": "给勾了「痛点扫描」的源逐条打分，找值得做产品的抱怨。",
+      "enabled_setting": "pain_enabled",
+      "config": [
+        {
+          "label": "开关和模型",
+          "setting_group": "痛点雷达"
+        }
+      ],
+      "probes": [
+        {
+          "type": "passive",
+          "text": "跟着抓取进程跑"
+        }
+      ]
+    },
+    {
+      "id": "reader-pick",
+      "line": "v-manual",
+      "name": "阅读器里挑",
+      "kind": "api",
+      "desc": "看帖子时点右上角「🎬 做成视频」（快捷键 v），或在「视频 → 素材视频」里搜一篇。收藏自动出片现在是一条视频管线（收藏出片）。",
+      "probes": [
+        {
+          "type": "passive",
+          "text": "你点了就排"
+        }
+      ],
+      "settings": [],
+      "control": {
+        "manual": "你在阅读器里点「做成视频」才排一条"
+      }
+    },
+    {
+      "id": "daily-video",
+      "line": "video",
+      "name": "日报片",
+      "kind": "api",
+      "desc": "日报一生成完就排一部日报视频；「视频 → 日报视频」里也能给指定日期补一部。",
+      "probes": [
+        {
+          "type": "passive",
+          "text": "日报生成完时触发"
+        }
+      ],
+      "enabled_setting": "createhub_daily_auto",
+      "settings": [
+        "createhub_daily_auto",
+        "report_hour"
+      ]
+    },
+    {
+      "id": "file-pick",
+      "line": "v-manual",
+      "name": "文件 / 素材包",
+      "kind": "api",
+      "desc": "工作台「文件」里任意文件或文件夹点「做成视频」，或「上传素材」传一个素材包。只走 beatreel 引擎。",
+      "probes": [
+        {
+          "type": "passive",
+          "text": "你点了就排"
+        }
+      ],
+      "control": {
+        "manual": "你在「资料」里选中文件、写提示词才排"
+      }
+    },
+    {
+      "id": "autoselect",
+      "line": "video",
+      "name": "自动选题",
+      "kind": "api",
+      "desc": "日报出来后按日报里的排序往下挑（跳过排除词、没原文链接的、已经排过的），每份日报挑几条单独出片。写稿时还会再判一次值不值得做。",
+      "enabled_setting": "createhub_autoselect_enabled",
+      "config": [
+        {
+          "label": "条数和排除词",
+          "setting_group": "CreateHub 视频"
+        }
+      ],
+      "probes": [
+        {
+          "type": "passive",
+          "text": "日报生成完成时触发"
+        }
+      ],
+      "settings": [
+        "createhub_line_material",
+        "createhub_autoselect_enabled",
+        "createhub_autoselect_per_day",
+        "createhub_autoselect_exclude"
+      ]
+    },
+    {
+      "id": "createhub-queue",
+      "line": "video",
+      "name": "CreateHub 队列",
+      "kind": "api",
+      "desc": "所有视频任务在这里排队：日报片、自动选题、教程片、收藏、手动排。按先来后到认领，同一时间只出一条。",
+      "entry": "/api/createhub/tasks",
+      "probes": [
+        {
+          "type": "passive",
+          "text": ""
+        }
+      ],
+      "settings": [
+        "createhub_daily_auto",
+        "createhub_material_on_star",
+        "createhub_autoselect_enabled"
+      ],
+      "control": {
+        "always": "只是排队的地方，不用开关：排进来的出不出片，看「出片调度」"
+      }
+    },
+    {
+      "id": "create-runner",
+      "line": "video",
+      "name": "出片调度",
+      "kind": "timer",
+      "desc": "每 2 分钟认领一条任务交给 beatreel 出片；成片搬进 store，文案和标题回报稿件台。",
+      "schedule": "每 2 分钟",
+      "entry": "ops/create_runner.py",
+      "config": [
+        {
+          "label": "服务单元（含代理和 NO_PROXY）",
+          "path": "docker-compose.yml"
+        }
+      ],
+      "probes": [
+        {
+          "type": "timer",
+          "unit": "infohub-create.timer"
+        }
+      ],
+      "settings": []
+    },
+    {
+      "id": "review-gate",
+      "line": "upload",
+      "name": "人工确认",
+      "kind": "script",
+      "desc": "稿件台（数据库里）：出好的片子在这里看、通过、退回、重做。通过时选发到哪些平台的哪个号，排进发布队列。",
+      "probes": [
+        {
+          "type": "review"
+        }
+      ],
+      "settings": [],
+      "control": {
+        "always": "常驻：视频管线的片子是停在这里等你点「通过」还是直接排发布，看各条管线卡片里的「确认」节点"
+      }
+    },
+    {
+      "id": "infohub-browser",
+      "line": "upload",
+      "name": "发布模块（browser 容器）",
+      "kind": "docker",
+      "desc": "InfoHub 自己的浏览器会话 + 发布模块（2026-10-10 起替掉 social-auto-upload）：网页上扫码登录、登录态加密存库、按时间窗 / 间隔 / 每天上限把稿件台通过的视频发到抖音、快手、小红书、B 站，文章发到知乎、CSDN。 需求雷达里小红书 / 抖音 / B 站 / 快手的关键词搜索也在这里跑（替掉 xiaohongshu-mcp、MediaCrawler）。",
+      "entry": "backend/app/modules/{browser,publish}",
+      "config": [
+        {
+          "label": "发布设置",
+          "setting_group": "发布"
+        }
+      ],
+      "probes": [
+        {
+          "type": "docker",
+          "names": [
+            "infohub-browser-1"
+          ]
+        }
+      ],
+      "settings": [
+        "publish_enabled",
+        "publish_private",
+        "publish_window",
+        "publish_min_gap_minutes",
+        "publish_daily_cap"
+      ],
+      "control": {
+        "setting": "publish_enabled",
+        "text": "开着 = 稿件台排进发布队列的片子按节奏真的发出去（发出去就收不回）；关着 = 排着不发"
+      }
+    },
+    {
+      "id": "article-publisher",
+      "line": "upload",
+      "name": "图文发布（知乎 / CSDN）",
+      "kind": "service",
+      "desc": "管线里的「图文发布」节点和网页「📝 图文发布」页把文章排进来，由发布模块（browser 容器）用账号的登录态发到知乎、CSDN；默认只存草稿，设置里可以改成直接发布。",
+      "entry": "backend/app/modules/publish/articles",
+      "config": [
+        {
+          "label": "账号与登录态",
+          "path": "设置 → 发布 → 自媒体账号（加密存在数据库）"
+        }
+      ],
+      "probes": [
+        {
+          "type": "docker",
+          "names": [
+            "infohub-browser-1"
+          ]
+        }
+      ],
+      "settings": [
+        "article_publish_mode",
+        "article_default_tags"
+      ],
+      "control": {
+        "follows": "infohub-browser",
+        "text": "跟着发布模块（browser 容器）跑：发不发、发到哪看管线「图文发布」节点和网页上勾的平台"
+      }
+    },
+    {
+      "id": "platform-douyin",
+      "line": "upload",
+      "name": "抖音",
+      "kind": "external",
+      "probes": [
+        {
+          "type": "platform",
+          "platform": "douyin"
+        }
+      ],
+      "settings": [
+        "createhub_upload_douyin"
+      ],
+      "control": {
+        "follows": "infohub-browser",
+        "text": "发不发这个平台，看每条管线「发布」节点和稿件台「通过」时勾的平台；用哪个号在 设置 → 发布 → 自媒体账号"
+      },
+      "desc": "发布模块按队列往这里发；每次尝试记在 设置 → 发布 → 发布记录。"
+    },
+    {
+      "id": "platform-bilibili",
+      "line": "upload",
+      "name": "B 站",
+      "kind": "external",
+      "desc": "发布模块按队列往这里发；每次尝试记在 设置 → 发布 → 发布记录。",
+      "probes": [
+        {
+          "type": "platform",
+          "platform": "bilibili"
+        }
+      ],
+      "settings": [
+        "createhub_upload_bilibili"
+      ],
+      "control": {
+        "follows": "infohub-browser",
+        "text": "发不发这个平台，看每条管线「发布」节点和稿件台「通过」时勾的平台；用哪个号在 设置 → 发布 → 自媒体账号"
+      }
+    },
+    {
+      "id": "platform-kuaishou",
+      "line": "upload",
+      "name": "快手",
+      "kind": "external",
+      "desc": "发布模块按队列往这里发；每次尝试记在 设置 → 发布 → 发布记录。",
+      "probes": [
+        {
+          "type": "platform",
+          "platform": "kuaishou"
+        }
+      ],
+      "settings": [
+        "createhub_upload_kuaishou"
+      ],
+      "control": {
+        "follows": "infohub-browser",
+        "text": "发不发这个平台，看每条管线「发布」节点和稿件台「通过」时勾的平台；用哪个号在 设置 → 发布 → 自媒体账号"
+      }
+    },
+    {
+      "id": "platform-xiaohongshu",
+      "line": "upload",
+      "name": "小红书",
+      "kind": "external",
+      "desc": "发布模块按队列往这里发；每次尝试记在 设置 → 发布 → 发布记录。",
+      "probes": [
+        {
+          "type": "platform",
+          "platform": "xiaohongshu"
+        }
+      ],
+      "settings": [
+        "createhub_upload_xiaohongshu"
+      ],
+      "control": {
+        "follows": "infohub-browser",
+        "text": "发不发这个平台，看每条管线「发布」节点和稿件台「通过」时勾的平台；用哪个号在 设置 → 发布 → 自媒体账号"
+      }
+    },
+    {
+      "id": "postgres",
+      "line": "infra",
+      "name": "InfoHub 数据库",
+      "kind": "docker",
+      "desc": "条目、日报、视频队列、设置都在这里。",
+      "probes": [
+        {
+          "type": "docker",
+          "names": [
+            "infohub-db-1"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "llm",
+      "line": "infra",
+      "name": "模型网关",
+      "kind": "external",
+      "desc": "日报、摘要、写稿都走「AI 供应商」里配的 OpenAI 兼容接口。",
+      "config": [
+        {
+          "label": "流水线模型",
+          "path": "AI 供应商（网页设置）"
+        },
+        {
+          "label": "pi 网关清单",
+          "path": "~/.pi/agent/models.json"
+        }
+      ],
+      "probes": [
+        {
+          "type": "passive",
+          "text": "用量和余额在网关后台看"
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": "review-gate",
+      "to": "infohub-browser",
+      "label": "通过并排进发布队列"
+    },
+    {
+      "from": "infohub-collect",
+      "to": "postgres",
+      "label": "新条目"
+    },
+    {
+      "from": "postgres",
+      "to": "daily-report",
+      "label": "每天定时汇总前一天",
+      "setting": "report_enabled"
+    },
+    {
+      "from": "llm",
+      "to": "daily-report",
+      "label": "写日报"
+    },
+    {
+      "from": "infohub-web",
+      "to": "reader-pick",
+      "label": "看帖子时挑"
+    },
+    {
+      "from": "createhub-queue",
+      "to": "create-runner",
+      "label": "每 2 分钟认领一条"
+    },
+    {
+      "from": "reader-pick",
+      "to": "createhub-queue",
+      "label": "★ 收藏的、点了做成视频的"
+    },
+    {
+      "from": "file-pick",
+      "to": "createhub-queue",
+      "label": "文件 / 素材包做的"
+    },
+    {
+      "from": "daily-report",
+      "to": "daily-video",
+      "label": "日报出来排日报片",
+      "setting": "createhub_daily_auto"
+    },
+    {
+      "from": "daily-report",
+      "to": "autoselect",
+      "label": "从日报里挑选题",
+      "setting": "createhub_autoselect_enabled"
+    },
+    {
+      "from": "daily-video",
+      "to": "createhub-queue",
+      "label": "日报片"
+    },
+    {
+      "from": "autoselect",
+      "to": "createhub-queue",
+      "label": "挑出来的"
+    },
+    {
+      "from": "infohub-browser",
+      "to": "platform-douyin",
+      "label": "按队列发布"
+    },
+    {
+      "from": "infohub-browser",
+      "to": "platform-bilibili",
+      "label": "按队列发布"
+    },
+    {
+      "from": "infohub-browser",
+      "to": "platform-kuaishou",
+      "label": "按队列发布"
+    },
+    {
+      "from": "infohub-browser",
+      "to": "platform-xiaohongshu",
+      "label": "按队列发布"
+    }
+  ]
+}

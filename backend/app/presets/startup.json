@@ -1,0 +1,29 @@
+{
+  "order": 6,
+  "icon": "🚀",
+  "title": "产品与创业",
+  "folder": "产品与创业",
+  "description": "新产品、创业随笔和科技商业分析。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://www.producthunt.com/feed",
+      "title": "Product Hunt"
+    },
+    {
+      "kind": "rss",
+      "external_id": "http://www.aaronsw.com/2002/feeds/pgessays.rss",
+      "title": "Paul Graham Essays"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://stratechery.com/feed/",
+      "title": "Stratechery"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://hnrss.org/show",
+      "title": "Hacker News · Show HN"
+    }
+  ]
+}

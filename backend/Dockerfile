@@ -9,11 +9,10 @@ ENV PYTHONUNBUFFERED=1 \
 # runtime, not at build time. fonts-noto-cjk is what makes the PDF legible: with
 # no CJK face installed the text still lays out, it just renders as boxes.
 # tzdata is what makes "a day" mean a Beijing day rather than a UTC one.
-# Measured from this host: deb.debian.org serves at ~120 KB/s and mirrors.aliyun
-# at ~510 KB/s, which is the difference between a two-minute step and a
-# ten-minute one for the 57 MB CJK font package below. Overridable so the image
-# still builds outside China, where the default is the faster one.
-ARG APT_MIRROR=mirrors.aliyun.com
+# APT_MIRROR swaps deb.debian.org for a mirror host (e.g. mirrors.aliyun.com,
+# much faster from mainland China for the 57 MB CJK font package below). Empty
+# = the official Debian mirrors. compose passes INFOHUB_APT_MIRROR from .env.
+ARG APT_MIRROR=
 RUN if [ -n "$APT_MIRROR" ]; then \
         sed -i "s|deb.debian.org|$APT_MIRROR|g" \
             /etc/apt/sources.list.d/debian.sources /etc/apt/sources.list 2>/dev/null || true; \
@@ -33,11 +32,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /srv
 
 COPY requirements.txt .
-# Same story for PyPI: ~90 KB/s from this host, which made the pip step take ten
-# minutes whenever requirements.txt changed. ARGs are visible to RUN as env vars,
-# and pip reads PIP_INDEX_URL; pass an empty value to use pypi.org.
-ARG PIP_INDEX_URL=https://mirrors.aliyun.com/pypi/simple/
-RUN pip install --no-cache-dir -r requirements.txt
+# Same for PyPI: PIP_INDEX_URL (e.g. https://mirrors.aliyun.com/pypi/simple/);
+# empty = pypi.org. compose passes INFOHUB_PIP_INDEX_URL from .env.
+ARG PIP_INDEX_URL=
+RUN PIP_INDEX_URL="${PIP_INDEX_URL:-https://pypi.org/simple}" pip install --no-cache-dir -r requirements.txt
 
 COPY app ./app
 

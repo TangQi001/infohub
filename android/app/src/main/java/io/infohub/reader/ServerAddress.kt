@@ -4,7 +4,8 @@ import java.net.URI
 import java.net.URISyntaxException
 import java.util.Locale
 
-internal const val DEFAULT_SERVER_URL = "https://infohub.203.0.113.10.sslip.io/"
+/** 构建时给的默认服务器（app/build.gradle.kts 的 INFOHUB_SERVER_URL）；空串表示首次打开时让用户填。 */
+internal val DEFAULT_SERVER_URL: String = BuildConfig.DEFAULT_SERVER_URL
 
 internal data class Origin(val scheme: String, val host: String, val port: Int) {
     val address: String get() = "$scheme://$host:$port"

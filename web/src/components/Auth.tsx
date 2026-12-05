@@ -6,6 +6,7 @@ import {
 } from '../lib/authApi'
 import PlanPage, { planLabel } from './PlanPage'
 import BillingAdmin from './BillingAdmin'
+import { t } from '../lib/i18n'
 
 /**
  * 登录门（多用户，2026-10-09；对外注册与会员，2026-12-05）：先问 /auth/me，没登录就给登录 / 注册框。
@@ -72,7 +73,7 @@ export function AuthGate({ app }: { app: () => ReactNode }) {
   }, [])
 
   if (me === undefined) {
-    return <div className="flex h-full items-center justify-center text-sm text-ink-soft">加载中…</div>
+    return <div className="flex h-full items-center justify-center text-sm text-ink-soft">{t('common.loading')}</div>
   }
   if (me === null) return <LoginPage onLogin={setMe} />
 
@@ -130,72 +131,72 @@ function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
     <div className="login-layout">
       <aside className="login-story">
         <div className="login-wordmark"><HubMark size={35} /><span>InfoHub</span></div>
-        <div className="login-story-content"><p className="eyebrow">A HOME FOR YOUR CURIOSITY</p><h2>好信息，<br />值得有个好去处。</h2><p>让分散的信息在此汇合。<br />从阅读、思考，到下一次创作。</p><div className="login-reading-card"><Icon name="book" size={22} /><span>每天，发现一点新的可能。</span><Icon name="arrowUp" size={20} /></div></div>
-        <p className="login-story-footer">READ. REFLECT. CREATE.</p>
+        <div className="login-story-content"><p className="eyebrow">{t('auth.login.storyEyebrow')}</p><h2>{t('auth.login.storyTitle1')}<br />{t('auth.login.storyTitle2')}</h2><p>{t('auth.login.storyBody1')}<br />{t('auth.login.storyBody2')}</p><div className="login-reading-card"><Icon name="book" size={22} /><span>{t('auth.login.storyCard')}</span><Icon name="arrowUp" size={20} /></div></div>
+        <p className="login-story-footer">{t('auth.login.storyFooter')}</p>
       </aside>
       <div className="login-form-area">
       <form onSubmit={submit} className="login-form w-full max-w-sm">
         <div>
           <HubMark size={34} />
-          <p className="eyebrow mt-8">{registering ? 'CREATE YOUR WORKSPACE' : 'YOUR PERSONAL WORKSPACE'}</p>
-          <h1 className="mt-3 text-2xl font-semibold tracking-tight">{registering ? '开一个信息空间。' : '欢迎回来。'}</h1>
+          <p className="eyebrow mt-8">{registering ? t('auth.register.eyebrow') : t('auth.login.eyebrow')}</p>
+          <h1 className="mt-3 text-2xl font-semibold tracking-tight">{registering ? t('auth.register.title') : t('auth.login.title')}</h1>
           <p className="mt-0.5 text-xs text-ink-soft">
-            {registering ? '免费注册即可订阅、分组、阅读；创作与发布需开通创作者会员。' : '登录你的信息空间，继续上一次的好奇。'}
+            {registering ? t('auth.register.subtitle') : t('auth.login.subtitle')}
           </p>
         </div>
         <div className="login-field">
-        <label className="login-field-label" htmlFor="login-username">用户名</label>
+        <label className="login-field-label" htmlFor="login-username">{t('auth.login.username')}</label>
         <input
           id="login-username"
           autoFocus
           autoComplete="username"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
-          placeholder={registering ? '字母、数字和 _ . -，2 到 40 位' : '用户名'}
+          placeholder={registering ? t('auth.register.usernamePlaceholder') : t('auth.login.usernamePlaceholder')}
           className={input}
         />
         </div>
         <div className="login-field">
-        <label className="login-field-label" htmlFor="login-password">密码</label>
+        <label className="login-field-label" htmlFor="login-password">{t('auth.login.password')}</label>
         <input
           id="login-password"
           type="password"
           autoComplete={registering ? 'new-password' : 'current-password'}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          placeholder={registering ? '至少 8 位' : '密码'}
+          placeholder={registering ? t('auth.register.passwordPlaceholder') : t('auth.login.passwordPlaceholder')}
           className={input}
         />
         </div>
         {registering && (
           <>
             <div className="login-field">
-              <label className="login-field-label" htmlFor="login-email">邮箱（可选）</label>
+              <label className="login-field-label" htmlFor="login-email">{t('auth.register.email')}</label>
               <input id="login-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)}
-                placeholder="用于以后找回账号" className={input} />
+                placeholder={t('auth.register.emailPlaceholder')} className={input} />
             </div>
             <div className="login-field">
-              <label className="login-field-label" htmlFor="login-code">{needCode ? '邀请码或兑换码' : '兑换码（可选）'}</label>
+              <label className="login-field-label" htmlFor="login-code">{needCode ? t('auth.register.inviteCode') : t('auth.register.redeemCode')}</label>
               <input id="login-code" value={code} onChange={(e) => setCode(e.target.value)}
-                placeholder={needCode ? '现在是邀请制，需要填写' : '有兑换码可直接开通创作者'} className={input} />
+                placeholder={needCode ? t('auth.register.invitePlaceholder') : t('auth.register.redeemPlaceholder')} className={input} />
             </div>
           </>
         )}
         {error && <p className="text-xs text-accent">{error}</p>}
         <button type="submit" disabled={busy || !username.trim() || !password || (registering && needCode && !code.trim())}
           className={btnPrimary + ' w-full py-2 text-sm'}>
-          <span>{busy ? (registering ? '注册中…' : '登录中…') : (registering ? '注册并进入' : '登录工作空间')}</span><Icon name="arrow" size={16} />
+          <span>{busy ? (registering ? t('auth.register.submitting') : t('auth.login.submitting')) : (registering ? t('auth.register.submit') : t('auth.login.submit'))}</span><Icon name="arrow" size={16} />
         </button>
         {signup && signup !== 'closed' ? (
           <p className="login-note">
             {registering ? (
-              <>已有账号？<button type="button" className="underline hover:text-ink" onClick={() => switchTo('login')}>登录</button></>
+              <>{t('auth.register.haveAccount')}<button type="button" className="underline hover:text-ink" onClick={() => switchTo('login')}>{t('auth.register.toLogin')}</button></>
             ) : (
-              <>还没有账号？<button type="button" className="underline hover:text-ink" onClick={() => switchTo('register')}>免费注册</button></>
+              <>{t('auth.login.noAccount')}<button type="button" className="underline hover:text-ink" onClick={() => switchTo('register')}>{t('auth.login.toRegister')}</button></>
             )}
           </p>
         ) : (
-          <p className="login-note">现在不开放注册。如需账号，请联系管理员。</p>
+          <p className="login-note">{t('auth.login.closed')}</p>
         )}
       </form>
       </div>
@@ -210,7 +211,7 @@ export function AccountButton({ className = '' }: { className?: string }) {
     <button
       onClick={openAccount}
       className={`rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink ${className}`}
-      title={`账号：${me.display_name}（${planLabel(me)}）`}
+      title={t('auth.account.buttonTitle', { name: me.display_name, plan: planLabel(me) })}
     >
       <span className="account-avatar">{(me.display_name || me.username || 'U').slice(0, 1).toUpperCase()}</span>
     </button>
@@ -227,16 +228,16 @@ function AccountDialog({ onClose }: { onClose: () => void }) {
         onClick={(e) => e.stopPropagation()}
       >
         <header className="sticky top-0 flex items-center gap-2 border-b border-line bg-surface px-5 py-3">
-          <h2 className="text-sm font-semibold">账号</h2>
+          <h2 className="text-sm font-semibold">{t('auth.account.title')}</h2>
           {me.role === 'admin' && (
             <nav className="ml-3 flex gap-1 text-xs">
-              {(['me', 'users', 'billing'] as const).map((t) => (
+              {(['me', 'users', 'billing'] as const).map((id) => (
                 <button
-                  key={t}
-                  onClick={() => setTab(t)}
-                  className={`rounded-md px-2 py-1 ${tab === t ? 'bg-accent text-white' : 'text-ink-soft hover:bg-surface-alt'}`}
+                  key={id}
+                  onClick={() => setTab(id)}
+                  className={`rounded-md px-2 py-1 ${tab === id ? 'bg-accent text-white' : 'text-ink-soft hover:bg-surface-alt'}`}
                 >
-                  {t === 'me' ? '我的账号' : t === 'users' ? '用户管理' : '会员与兑换码'}
+                  {id === 'me' ? t('auth.account.tabMe') : id === 'users' ? t('auth.account.tabUsers') : t('auth.account.tabBilling')}
                 </button>
               ))}
             </nav>
@@ -253,17 +254,17 @@ function AccountDialog({ onClose }: { onClose: () => void }) {
                 <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-xs">
                   <span>
                     {me.creator
-                      ? <>创作者会员，到期 {fmt(me.plan_expires_at ?? null)}</>
-                      : <>免费版：订阅最多 {me.limits?.max_feeds ?? '—'} 个源，每天手动 AI {me.limits?.ai_daily ?? '—'} 次</>}
+                      ? <>{t('auth.account.creatorUntil', { date: fmt(me.plan_expires_at ?? null) })}</>
+                      : <>{t('auth.account.freeLimits', { feeds: me.limits?.max_feeds ?? '—', ai: me.limits?.ai_daily ?? '—' })}</>}
                   </span>
-                  <button className={btnPrimary + ' ml-auto'} onClick={() => openPlan()}>{me.creator ? '续费 / 兑换码' : '升级创作者'}</button>
+                  <button className={btnPrimary + ' ml-auto'} onClick={() => openPlan()}>{me.creator ? t('auth.account.renew') : t('auth.account.upgrade')}</button>
                 </div>
               )}
               {me.role !== 'admin' && me.video_quota !== undefined && (
-                <p className="text-xs text-ink-soft">今天已排出片 {me.videos_today ?? 0} / {me.video_quota} 条（北京时间 0 点清零）</p>
+                <p className="text-xs text-ink-soft">{t('auth.account.videoQuota', { used: me.videos_today ?? 0, quota: me.video_quota })}</p>
               )}
               <PasswordForm />
-              <button onClick={() => void logout()} className={btn}>退出登录</button>
+              <button onClick={() => void logout()} className={btn}>{t('auth.account.logout')}</button>
             </div>
           ) : tab === 'users' ? (
             <UserAdmin />
@@ -286,14 +287,14 @@ function PasswordForm() {
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (newPw !== again) {
-      setMsg({ ok: false, text: '两次输入的新密码不一样' })
+      setMsg({ ok: false, text: t('auth.password.mismatch') })
       return
     }
     setBusy(true)
     setMsg(null)
     try {
       await authApi.changePassword(oldPw, newPw)
-      setMsg({ ok: true, text: '密码已改。别处登录着的已经退出。' })
+      setMsg({ ok: true, text: t('auth.password.changed') })
       setOldPw('')
       setNewPw('')
       setAgain('')
@@ -306,13 +307,13 @@ function PasswordForm() {
 
   return (
     <form onSubmit={submit} className="max-w-sm space-y-2 rounded-lg border border-line p-3">
-      <h3 className="text-xs font-semibold text-ink-soft">修改密码</h3>
-      <input type="password" autoComplete="current-password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} placeholder="原密码" className={input} />
-      <input type="password" autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder="新密码（至少 8 位）" className={input} />
-      <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} placeholder="再输一遍新密码" className={input} />
+      <h3 className="text-xs font-semibold text-ink-soft">{t('auth.password.title')}</h3>
+      <input type="password" autoComplete="current-password" value={oldPw} onChange={(e) => setOldPw(e.target.value)} placeholder={t('auth.password.old')} className={input} />
+      <input type="password" autoComplete="new-password" value={newPw} onChange={(e) => setNewPw(e.target.value)} placeholder={t('auth.password.new')} className={input} />
+      <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} placeholder={t('auth.password.again')} className={input} />
       {msg && <p className={`text-xs ${msg.ok ? 'text-ok' : 'text-accent'}`}>{msg.text}</p>}
       <button type="submit" disabled={busy || !oldPw || !newPw || !again} className={btnPrimary}>
-        {busy ? '保存中…' : '改密码'}
+        {busy ? t('auth.password.saving') : t('auth.password.submit')}
       </button>
     </form>
   )
@@ -325,7 +326,7 @@ function fmt(iso: string | null): string {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`
 }
 
-function UserAdmin() {
+export function UserAdmin() {
   const { me } = useAuth()
   const [rows, setRows] = useState<UserRow[] | null>(null)
   const [defaultQuota, setDefaultQuota] = useState(0)

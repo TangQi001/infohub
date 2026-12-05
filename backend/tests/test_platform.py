@@ -22,7 +22,7 @@ class PlatformTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if "infohub-refactor-db" not in str(engine.url):
-            raise RuntimeError("Tests require the dedicated disposable database")
+            raise unittest.SkipTest("integration tests need the dedicated disposable database (infohub-refactor-db)")
         init_db()
 
     def setUp(self):

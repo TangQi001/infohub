@@ -5,6 +5,8 @@ import Icon from './Icon'
 import { PainBadge } from './PainCard'
 import MobileChannelBar from './MobileChannelBar'
 import type { Selection } from './Sidebar'
+import Onboarding from './Onboarding'
+import { t } from '../lib/i18n'
 
 interface Props {
   onCollapse?: () => void
@@ -140,15 +142,17 @@ export default function EntryList({
         )}
 
         <div className="inbox-entries">
-          {error && <div role="alert" className="m-3 rounded-lg border border-accent/30 bg-accent/5 p-3 text-sm text-accent">{error}<button onClick={entries.length ? onLoadMore : onRefresh} className="ml-2 underline">重试</button></div>}
+          {error && <div role="alert" className="m-3 rounded-lg border border-accent/30 bg-accent/5 p-3 text-sm text-accent">{error}<button onClick={entries.length ? onLoadMore : onRefresh} className="ml-2 underline">{t('entries.retry')}</button></div>}
           {!error && loading && entries.length === 0 && (
-            <p className="px-4 py-6 text-sm text-ink-soft">加载中…</p>
+            <p className="px-4 py-6 text-sm text-ink-soft">{t('common.loading')}</p>
           )}
-          {!error && !loading && entries.length === 0 && (
+          {!error && !loading && entries.length === 0 && !search.trim() && !feeds.some((f) => f.external_id !== '__seeded__') ? (
+            <Onboarding compact />
+          ) : !error && !loading && entries.length === 0 && (
             <p className="px-4 py-10 text-center text-sm text-ink-soft">
-              {unreadOnly ? '当前筛选下没有未读文章' : search.trim() ? '没有找到匹配的文章' : '这里还没有内容'}
+              {unreadOnly ? t('entries.emptyUnread') : search.trim() ? t('entries.emptySearch') : t('entries.emptyNone')}
               <br />
-              <span className="text-xs">{search.trim() ? '可以换一个关键词，支持搜索原文和译文' : unreadOnly ? '关闭“未读”筛选可查看已读文章' : '新内容会在订阅源抓取后显示'}</span>
+              <span className="text-xs">{search.trim() ? t('entries.hintSearch') : unreadOnly ? t('entries.hintUnread') : t('entries.hintNone')}</span>
             </p>
           )}
 

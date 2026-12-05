@@ -33,6 +33,10 @@ class Platform:
     aim: tuple[str, ...]
     login_done: Callable[[Any], Awaitable[bool]]
     check: Callable[[dict | None], Awaitable[tuple[bool | None, str]]]
+    # 扫码优先（2026-12-05）：二维码在哪个元素里，远程登录时单独截这一块给弹窗显示大图。空 = 这个平台不扫码（X）。
+    qr: tuple[str, ...] = ()
+    # 仅登录：能登录、能检查，还没有上传自动化（微博、视频号）。
+    login_only: bool = False
 
 
 # ------------------------------------------------------------------ 抖音
@@ -162,10 +166,113 @@ async def _x_done(page: Any) -> bool:
     return bool(x_auth_token({"cookies": await page.context.cookies()}))
 
 
+# 已登录的 x.com/home 上一定有的元素；没登录会被送到 /i/flow/login 或 /login。
+X_LOGGED_IN = ('[data-testid="SideNav_AccountSwitcher_Button"]', '[data-testid="AppTabBar_Home_Link"]',
+               '[data-testid="primaryColumn"]')
+X_LOGIN_PATHS = ("/i/flow/login", "/login", "/i/flow/signup", "/account/access")
+_HEAVY = {"image", "media", "font"}
+
+
+async def _skip_heavy(route: Any) -> None:
+    """检查只要看页面结构：图片、视频、字体一概不下，省流量也快。"""
+    if route.request.resource_type in _HEAVY:
+        await route.abort()
+    else:
+        await route.continue_()
+
+
+def x_verdict(url: str, marker_seen: bool) -> tuple[bool | None, str]:
+    """打开 x.com/home 之后怎么判（纯函数，测试用）。"""
+    path = "/" + url.split("://", 1)[-1].partition("/")[2]
+    if any(path.startswith(p) for p in X_LOGIN_PATHS):
+        if path.startswith("/account/access"):
+            return False, "登录失效：X 要求验证这个账号（被锁或要人机验证）"
+        return False, "登录失效：X 把首页跳到了登录页"
+    if marker_seen:
+        return True, "登录有效（能打开 X 首页）"
+    return None, f"没查出来：首页没加载出登录后的元素（停在 {url[:120]}）"
+
+
 async def _x_check(state: dict | None) -> tuple[bool | None, str]:
+    """真打开一次 x.com/home 看是不是登录状态（2026-12-05；以前只看 auth_token 在不在）。
+    图片、视频、字体都不加载，看到登录后的元素就收。"""
     if not x_auth_token(state):
         return False, "还没有登录态（没有 auth_token）"
-    return True, "登录有效（拿到了 auth_token，推特账号和 X 搜索会用它）"
+    async with runtime.browser(headless=True) as b:
+        ctx = await runtime.new_context(b, state)
+        await ctx.route("**/*", _skip_heavy)
+        page = await ctx.new_page()
+        await page.goto("https://x.com/home", wait_until="domcontentloaded", timeout=60000)
+        seen = False
+        try:
+            await page.locator(", ".join(X_LOGGED_IN)).first.wait_for(state="attached", timeout=20000)
+            seen = True
+        except Exception:  # noqa: BLE001 - 没等到就按 URL 判
+            pass
+        return x_verdict(page.url, seen)
+
+
+# ------------------------------------------------------------------ 微博（仅登录，2026-12-05）
+WEIBO_LOGIN = "https://passport.weibo.com/sso/signin?entry=miniblog&source=miniblog&url=https%3A%2F%2Fweibo.com%2F"
+
+
+def _cookies_of(state: dict | None, *domains: str) -> dict[str, str]:
+    return {c["name"]: c.get("value", "") for c in (state or {}).get("cookies") or []
+            if c.get("name") and (c.get("domain") or "").lstrip(".").endswith(domains)}
+
+
+async def _weibo_done(page: Any) -> bool:
+    if "passport.weibo.com" in page.url or "weibo.com" not in page.url:
+        return False
+    names = _cookies_of({"cookies": await page.context.cookies()}, "weibo.com")
+    return bool(names.get("SUB")) and ("ALF" in names or "SCF" in names or "SSOLoginState" in names)
+
+
+def weibo_verdict(data: Any) -> tuple[bool | None, str]:
+    """weibo.com/ajax 接口的回包怎么判：ok=1 登录着，ok=-100 要登录。"""
+    if isinstance(data, dict) and data.get("ok") == 1:
+        return True, "登录有效（微博接口认这个登录）"
+    if isinstance(data, dict) and data.get("ok") == -100:
+        return False, "登录失效：微博说要重新登录"
+    return None, "没查出来：微博接口回了看不懂的内容"
+
+
+async def _weibo_check(state: dict | None) -> tuple[bool | None, str]:
+    ck = _cookies_of(state, "weibo.com")
+    if not ck.get("SUB"):
+        return False, "还没有登录态（没有 SUB）"
+    async with httpx.AsyncClient(timeout=20, follow_redirects=False, headers={
+        "User-Agent": "Mozilla/5.0", "Referer": "https://weibo.com/", "X-Requested-With": "XMLHttpRequest",
+    }) as c:
+        r = await c.get("https://weibo.com/ajax/feed/allGroups", cookies=ck)
+    if r.status_code in (301, 302):
+        return False, "登录失效：微博把请求跳到了登录页"
+    try:
+        return weibo_verdict(r.json())
+    except ValueError:
+        return None, f"没查出来：微博接口返回 HTTP {r.status_code}"
+
+
+# ------------------------------------------------------------------ 视频号（仅登录，2026-12-05）
+CHANNELS = "https://channels.weixin.qq.com"
+
+
+async def _channels_done(page: Any) -> bool:
+    return page.url.startswith(f"{CHANNELS}/platform") and "login" not in page.url
+
+
+async def _channels_check(state: dict | None) -> tuple[bool | None, str]:
+    if not state:
+        return False, "还没有登录态"
+    async with runtime.browser(headless=True) as b:
+        ctx = await runtime.new_context(b, state)
+        await ctx.route("**/*", _skip_heavy)
+        page = await ctx.new_page()
+        await page.goto(f"{CHANNELS}/platform", wait_until="domcontentloaded", timeout=60000)
+        await page.wait_for_timeout(4000)
+        if "login" in page.url:
+            return False, "登录失效：视频号助手跳到了登录页"
+        return True, "登录有效（能打开视频号助手）"
 
 
 # ------------------------------------------------------------------ 图文平台
@@ -197,18 +304,28 @@ def _article(pid: str) -> tuple[str, Callable, Callable]:
 def _build() -> dict[str, Platform]:
     zh_url, zh_done, zh_check = _article("zhihu")
     cs_url, cs_done, cs_check = _article("csdn")
+    dy_aim = ('div#animate_qrcode_container', 'div[class*="animate_qrcode_container"]',
+              'div[class*="scan_qrcode_login_content"]', 'img[aria-label="二维码"]')
+    ks_aim = ('div.qr-login', 'img[alt="qrcode"]')
+    bili_aim = ('div.login-scan-box', 'div[class*="qrcode"]', 'canvas')
+    wb_aim = ('div[class*="qrcode"]', 'img[src*="qr"]', 'canvas')
+    ch_aim = ('div.qrcode-wrap', 'div[class*="qrcode"]', 'iframe', 'img[class*="qrcode"]')
     return {p.id: p for p in (
-        Platform("douyin", "抖音", "video", "https://creator.douyin.com/",
-                 ('div#animate_qrcode_container', 'div[class*="animate_qrcode_container"]',
-                  'div[class*="scan_qrcode_login_content"]', 'img[aria-label="二维码"]'), _dy_done, _dy_check),
-        Platform("kuaishou", "快手", "video", KS_LOGIN, ('div.qr-login', 'img[alt="qrcode"]'), _ks_done, _ks_check),
-        Platform("xiaohongshu", "小红书", "video", f"{XHS}/login", ('.login-box-container',), _xhs_done, _xhs_check),
-        Platform("bilibili", "B站", "video", "https://passport.bilibili.com/login",
-                 ('div.login-scan-box', 'div[class*="qrcode"]', 'canvas'), _bili_done, _bili_check),
-        Platform("zhihu", "知乎", "article", zh_url, (), zh_done, zh_check),
-        Platform("csdn", "CSDN", "article", cs_url, ('div.login-box',), cs_done, cs_check),
+        Platform("douyin", "抖音", "video", "https://creator.douyin.com/", dy_aim, _dy_done, _dy_check, qr=dy_aim),
+        Platform("kuaishou", "快手", "video", KS_LOGIN, ks_aim, _ks_done, _ks_check, qr=ks_aim),
+        Platform("xiaohongshu", "小红书", "video", f"{XHS}/login", ('.login-box-container',), _xhs_done, _xhs_check,
+                 qr=('img[class*="qrcode"]', 'div[class*="qrcode"]', '.login-box-container')),
+        Platform("bilibili", "B站", "video", "https://passport.bilibili.com/login", bili_aim, _bili_done, _bili_check,
+                 qr=bili_aim),
+        Platform("zhihu", "知乎", "article", zh_url, (), zh_done, zh_check,
+                 qr=('div[class*="Qrcode"]', 'img[class*="Qrcode"]', 'canvas')),
+        Platform("csdn", "CSDN", "article", cs_url, ('div.login-box',), cs_done, cs_check,
+                 qr=('div[class*="qrcode"]', 'img[class*="qrcode"]', 'div.login-box')),
         Platform("x", "X", "collect", "https://x.com/i/flow/login",
                  ('input[autocomplete="username"]', 'input[name="password"]', 'input[name="text"]'), _x_done, _x_check),
+        Platform("weibo", "微博", "login", WEIBO_LOGIN, wb_aim, _weibo_done, _weibo_check, qr=wb_aim, login_only=True),
+        Platform("channels", "视频号", "login", f"{CHANNELS}/login.html", ch_aim, _channels_done, _channels_check,
+                 qr=ch_aim, login_only=True),
     )}
 
 
@@ -268,12 +385,12 @@ def _search_variant(base: Platform) -> Platform:
                 return False, f"登录失效：{base.label}网页版要求登录"
             return True, f"登录有效（{base.label}网页版能搜）"
 
-    return Platform(base.id, base.label, base.media, url, base.aim, done, check)
+    return Platform(base.id, base.label, base.media, url, base.aim, done, check, qr=base.qr)
 
 
-def for_account(pid: str, key: str) -> Platform | None:
-    """这个号用哪套登录 / 检查：搜索号（radar）走 www 站，其余走创作者中心。"""
+def for_account(pid: str, key: str, purpose: str | None = None) -> Platform | None:
+    """这个号用哪套登录 / 检查：采集号（purpose=collect，老的按标识 radar 认）走 www 站，其余走创作者中心。"""
     base = get(pid)
-    if base is not None and key == SEARCH_KEY and pid in _SEARCH_SITES:
+    if base is not None and (purpose == "collect" or key == SEARCH_KEY) and pid in _SEARCH_SITES:
         return _search_variant(base)
     return base

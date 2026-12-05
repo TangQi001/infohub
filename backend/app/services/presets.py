@@ -24,12 +24,19 @@ def available() -> list[dict[str, Any]]:
     out = []
     for path in sorted(PRESET_DIR.glob("*.json")):
         data = json.loads(path.read_text(encoding="utf-8"))
+        feeds = data.get("feeds") or []
         out.append({
             "name": path.stem,
             "title": data.get("title") or path.stem,
             "description": data.get("description") or "",
-            "count": len(data.get("feeds") or []),
+            "icon": data.get("icon") or "",
+            "folder": data.get("folder") or "",
+            "count": len(feeds),
+            # 卡片上列几个代表源的名字。
+            "sample": [str(f.get("title") or f.get("external_id")) for f in feeds[:4]],
+            "_order": data.get("order", 999),
         })
+    out.sort(key=lambda p: (p.pop("_order"), p["name"]))
     return out
 
 
@@ -41,12 +48,15 @@ def load(name: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def apply(db: Session, name: str, uid: int | None = None, *, privileged: bool = True) -> dict[str, int]:
+def apply(db: Session, name: str, uid: int | None = None, *, privileged: bool = True) -> dict[str, Any]:
     """Add the preset's feeds that are missing from uid's subscriptions. Returns counts.
 
     多用户后源全站共享：已有的源直接订上，没有才新建。uid 不给 = 主管理员（命令行脚本）。
     privileged=False（免费用户）时不打开痛点扫描；超出套餐来源类型 / 数量的跳过。
+    返回 added / skipped（已订或套餐外）/ limit_reached（到了订阅上限）/ feed_ids（这次订上的源，给首次抓取用）。
     """
+    from fastapi import HTTPException
+
     from . import billing, tenancy
 
     preset = load(name)
@@ -60,6 +70,8 @@ def apply(db: Session, name: str, uid: int | None = None, *, privileged: bool = 
         tenancy.ensure_folder(db, uid, folder)
 
     added = skipped = 0
+    limit_reached = False
+    feed_ids: list[int] = []
     for spec in preset.get("feeds") or []:
         kind = FeedKind(spec["kind"])
         external_id = str(spec["external_id"]).strip()
@@ -69,8 +81,9 @@ def apply(db: Session, name: str, uid: int | None = None, *, privileged: bool = 
             continue
         try:
             billing.check_can_add_feed(db, uid, kind)
-        except Exception:  # noqa: BLE001 — 套餐外的直接跳过，不让整包失败
+        except HTTPException as exc:  # 套餐外的直接跳过，不让整包失败
             skipped += 1
+            limit_reached = limit_reached or exc.status_code == 422
             continue
         if feed is None:
             feed = Feed(kind=kind, external_id=external_id, title=spec.get("title") or external_id)
@@ -79,5 +92,6 @@ def apply(db: Session, name: str, uid: int | None = None, *, privileged: bool = 
         tenancy.subscribe(db, uid, feed, folder=folder,
                           pain_scan=privileged and bool(spec.get("pain_scan", pain_scan)))
         added += 1
+        feed_ids.append(feed.id)
     db.flush()
-    return {"added": added, "skipped": skipped}
+    return {"added": added, "skipped": skipped, "limit_reached": limit_reached, "feed_ids": feed_ids}

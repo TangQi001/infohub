@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy import select
@@ -40,17 +41,102 @@ ARTICLE_PLATFORMS: dict[str, str] = {
 COLLECT_PLATFORMS: dict[str, str] = {
     "x": "X（推特）",
 }
-PUBLISH_PLATFORMS: dict[str, str] = {**PLATFORMS, **ARTICLE_PLATFORMS}
+# 仅登录（2026-12-05）：能扫码登录、能定时检查，还没有上传自动化。发布队列、稿件台都不认它们。
+LOGIN_ONLY_PLATFORMS: dict[str, str] = {
+    "weibo": "微博",
+    "channels": "视频号",
+}
+PUBLISH_PLATFORMS: dict[str, str] = {**PLATFORMS, **ARTICLE_PLATFORMS, **LOGIN_ONLY_PLATFORMS}
 ALL_PLATFORMS: dict[str, str] = {**PUBLISH_PLATFORMS, **COLLECT_PLATFORMS}
+# 采集号能建在哪些平台：X，加上需求雷达 / 国内平台搜索要在网页版搜的几个。
+SEARCH_PLATFORMS: dict[str, str] = {"douyin": "抖音", "xiaohongshu": "小红书", "kuaishou": "快手"}
+PURPOSES = ("publish", "collect")
+STATUSES = ("connected", "expired", "unknown", "never")
 
 
 def is_collect_account(a: SocialAccount) -> bool:
-    """采集用的号：X 采集号，或者各平台标识为 radar 的搜索号。从不拿来发布。"""
+    """采集用的号（purpose=collect）：X 采集号、各平台的搜索号。从不拿来发布。
+
+    purpose 列加上之前的对象（或者还没落库的）按老规则认：X，或者标识 radar。"""
+    purpose = getattr(a, "purpose", None)
+    if purpose in PURPOSES:
+        return purpose == "collect"
     return a.platform in COLLECT_PLATFORMS or a.key == SEARCH_KEY
 
 
+def infer_purpose(platform: str, key: str, asked: str | None = None) -> str:
+    """建号时的用途：明说了就按说的；X 和标识 radar 的一定是采集号。"""
+    if platform in COLLECT_PLATFORMS or key == SEARCH_KEY:
+        return "collect"
+    return asked if asked in PURPOSES else "publish"
+
+
 def platform_media(pid: str) -> str:
-    return "video" if pid in PLATFORMS else "article" if pid in ARTICLE_PLATFORMS else "collect"
+    if pid in PLATFORMS:
+        return "video"
+    if pid in ARTICLE_PLATFORMS:
+        return "article"
+    return "login" if pid in LOGIN_ONLY_PLATFORMS else "collect"
+
+
+def owner_is_admin(db: Session, a: SocialAccount) -> bool:
+    if a.owner_id is None:
+        return True
+    u = db.get(User, a.owner_id)
+    return u is not None and u.role == "admin"
+
+
+def writes_global_credentials(db: Session, a: SocialAccount) -> bool:
+    """这个号登录好了能不能写全站的采集凭据（x_search_auth_token）：只有管理员的 X 采集号能。
+
+    2026-12-05 的安全修复：以前任何人登录 X 都会覆盖全站令牌。"""
+    return a.platform == "x" and is_collect_account(a) and owner_is_admin(db, a)
+
+
+def login_basename(account_id: int, platform: str, key: str) -> str:
+    """远程登录的画面、状态文件名。带上 id：标识只在同一个人里唯一，两个人都能有 douyin/main。"""
+    return f"{platform}_{key}_{account_id}"
+
+
+def status_of(good: bool | None, has_session: bool) -> str:
+    if not has_session:
+        return "never"
+    return "connected" if good else "expired" if good is False else "unknown"
+
+
+def record_check(a: SocialAccount, good: bool | None, detail: str, *, when: datetime | None = None) -> None:
+    """一次检查（登录完、定时检查、手动检查、导入 Cookie、采集碰壁）的结果写回这一行。调用方提交。"""
+    now = when or datetime.now(timezone.utc)
+    if good is None and a.session_enc and a.status in ("connected", "expired"):
+        # 这次没查出来（网络抖了、页面改版）：别把「已连接 / 已过期」冲成「未知」，记下原因就好。
+        a.checked_at = a.last_checked_at = now
+        a.detail = a.last_error = (detail or "")[:2000]
+        return
+    a.logged_in = good
+    a.detail = (detail or "")[:2000]
+    a.checked_at = now
+    a.last_checked_at = now
+    a.status = status_of(good, bool(a.session_enc))
+    a.last_error = "" if good else (detail or "")[:2000]
+
+
+def mark_collect_expired(db: Session, platform: str, detail: str, *, matches: Any = None) -> int:
+    """采集那边碰到「凭据失效」：把管理员的这个平台的采集号标成 expired。
+
+    matches(account) 可选：只标符合的（X：auth_token 和采集用的那个一样的号）。返回标了几个。调用方提交。"""
+    n = 0
+    for a in db.execute(select(SocialAccount).where(SocialAccount.platform == platform)).scalars():
+        if not is_collect_account(a) or not a.session_enc or not owner_is_admin(db, a):
+            continue
+        if matches is not None:
+            try:
+                if not matches(a):
+                    continue
+            except Exception:  # noqa: BLE001 - 解不开的号不归它管
+                continue
+        record_check(a, False, detail)
+        n += 1
+    return n
 # 内容类型 = CreateHub 任务的 kind。账号可以只收某几类（教程号只发教程片）。
 KINDS: dict[str, str] = {
     "material": "素材视频",
@@ -92,6 +178,12 @@ def account_out(a: SocialAccount) -> dict:
         # 保险箱里有没有这个号的登录态（不回传登录态本身）。
         "has_session": bool(a.session_enc),
         "session_at": a.session_at.isoformat() if a.session_at else None,
+        "purpose": "collect" if is_collect_account(a) else "publish",
+        "status": a.status if a.status in STATUSES else status_of(a.logged_in, bool(a.session_enc)),
+        "last_checked_at": (a.last_checked_at or a.checked_at).isoformat() if (a.last_checked_at or a.checked_at) else None,
+        "last_error": a.last_error or "",
+        "media": platform_media(a.platform),
+        "login_only": a.platform in LOGIN_ONLY_PLATFORMS,
     }
 
 
@@ -137,7 +229,7 @@ def route(
     ask: dict[str, list[SocialAccount]] = {}
     for plat in platforms:
         # 搜索号（key=radar，需求雷达拿它去搜）从不拿来发布：搜得多了被风控，别连累发出去的内容。
-        mine = [a for a in accounts if a.platform == plat and a.key != SEARCH_KEY]
+        mine = [a for a in accounts if a.platform == plat and not is_collect_account(a)]
         cands = [a for a in mine if a.auto and (not loads(a.kinds, []) or kind in loads(a.kinds, []))]
         default = next((a for a in mine if a.is_default), None)
         if len(cands) == 1:

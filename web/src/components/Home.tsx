@@ -4,6 +4,9 @@ import FeedIcon from './FeedIcon'
 import Icon, { SymbolIcon } from './Icon'
 import { scoreClass } from './PainCard'
 import type { Selection } from './Sidebar'
+import { hasPublishHub } from '../lib/extensions'
+import { useAuth } from './Auth'
+import { isAdmin, isCreator } from '../lib/authApi'
 
 /**
  * 首页：顶栏切「概览 / 痛点推荐 / 渠道」，概览是一组卡片。
@@ -173,7 +176,11 @@ function Overview({
   const f = data.feeds
   const c = data.create
 
-  const kpis: { label: string; value: string; sub: string; icon: string; onClick?: () => void; warn?: boolean }[] = [
+  const { me } = useAuth()
+  // 免费用户（2026-12-05）：雷达、日报、需求雷达、发布是管理员的，视频是创作者的——不给点了没反应的按钮。
+  const admin = isAdmin(me)
+  const creator = isCreator(me)
+  const allKpis: { label: string; value: string; sub: string; icon: string; onClick?: () => void; warn?: boolean; only?: 'admin' | 'creator' }[] = [
     {
       icon: '📥', label: '今日抓取', value: String(e.today), sub: `近 24 小时 ${e.last_24h} 条`,
       onClick: () => onSelect({ type: 'all' }),
@@ -185,7 +192,7 @@ function Overview({
     {
       icon: '🎯', label: '雷达命中', value: String(e.pain_hits_today),
       sub: data.pain_enabled ? `今天打分 ${e.pain_scored_today} 条` : '痛点打分没开',
-      onClick: () => onSelect({ type: 'pain' }),
+      onClick: () => onSelect({ type: 'pain' }), only: 'admin',
     },
     {
       icon: '📡', label: '可用渠道', value: `${f.healthy}/${f.total}`,
@@ -198,9 +205,10 @@ function Overview({
     },
     {
       icon: '🎬', label: '视频队列', value: String(c.pending),
-      sub: `生成中 ${c.running} · 今日出片 ${c.ready_today}`, onClick: onOpenCreate,
+      sub: `生成中 ${c.running} · 今日出片 ${c.ready_today}`, onClick: onOpenCreate, only: 'creator',
     },
   ]
+  const kpis = allKpis.filter((k) => !k.only || (k.only === 'admin' ? admin : creator))
 
   return (
     <div className="overview-grid">
@@ -213,11 +221,10 @@ function Overview({
         <section className="quick-actions" aria-label="常用操作">
           {([
             ['inbox', '阅读收件箱', () => onSelect({ type: 'all' })],
-            ['book', '每日日报', () => onSelect({ type: 'report' })],
-            ['radar', '需求雷达', () => onSelect({ type: 'demand-radar' })],
+            ...(admin ? [['book', '每日日报', () => onSelect({ type: 'report' })], ['radar', '需求雷达', () => onSelect({ type: 'demand-radar' })]] as const : []),
             ['star', '我的收藏', () => onSelect({ type: 'starred' })],
-            ['video', '视频制作', onOpenCreate],
-            ['send', '发布与数据', () => onSelect({ type: 'publishhub' })],
+            ['video', creator ? '视频制作' : '视频制作（会员）', onOpenCreate],
+            ...(hasPublishHub && admin ? [['send', '发布与数据', () => onSelect({ type: 'publishhub' })]] as const : []),
           ] as const).map(([icon, label, action]) => <button key={label} onClick={action}><span><Icon name={icon} size={21} strokeWidth={1.6} /></span>{label}</button>)}
         </section>
       </div>

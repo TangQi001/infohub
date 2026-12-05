@@ -50,6 +50,18 @@ def seed(db: Session, uid: int) -> None:
     if db.get(AppSetting, flag) is not None:
         return
     name, icon = DESIGN_MODULE
+    has_design = db.scalar(
+        select(FeedSubscription.feed_id).join(Feed, Feed.id == FeedSubscription.feed_id)
+        .where(FeedSubscription.user_id == uid, Feed.kind == FeedKind.design).limit(1)
+    )
+    if has_design is None:
+        # 新用户（开源版，2026-12-05）没订审美站点就不凭空建一个空的「审美网站」模块。
+        db.add(AppSetting(key=flag, value="1"))
+        try:
+            db.commit()
+        except IntegrityError:
+            db.rollback()
+        return
     module = db.scalar(select(ChannelModule).where(ChannelModule.owner_id == uid, ChannelModule.name == name))
     if module is None:
         module = ChannelModule(owner_id=uid, name=name, icon=icon, sort_order=0)

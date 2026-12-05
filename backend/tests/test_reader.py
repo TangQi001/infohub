@@ -188,11 +188,13 @@ class ReaderTests(unittest.TestCase):
     def test_html_only_body_is_used_for_display_and_translation(self):
         entry = self.add(content_text=None, content_html='<h2>Heading</h2><p>The actual body.</p><script>ignore me</script>')
         self.db.commit()
-        self.assertEqual(self.get(f'entries/{entry.id}')['content_text'], 'Heading\nThe actual body.')
+        # 段落之间空一行还是只换行都行，要紧的是标题和正文都在、脚本不在。
+        lines = lambda text: [line for line in text.splitlines() if line.strip()]
+        self.assertEqual(lines(self.get(f'entries/{entry.id}')['content_text']), ['Heading', 'The actual body.'])
         with patch('app.api.routes.translate', return_value='正文译文') as call:
             response = self.client.post(f'/api/entries/{entry.id}/translate')
             self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(call.call_args_list[0].args[0], 'Heading\nThe actual body.')
+            self.assertEqual(lines(call.call_args_list[0].args[0]), ['Heading', 'The actual body.'])
 
     def test_explicit_target_rebuilds_unknown_legacy_language(self):
         entry = self.add(translation='旧中文译文', title_translated='旧中文标题')

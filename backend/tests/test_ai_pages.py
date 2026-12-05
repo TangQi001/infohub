@@ -41,7 +41,7 @@ class AIPageTests(unittest.TestCase):
                            page_content_html='<a href="/owner/repo/docs">Docs</a>', page_status='ready',
                            published_at=datetime.now(timezone.utc))
         self.db.add(self.entry); own_all(self.engine, self.db); self.db.commit()
-        self.conf = {'ai_page_enabled': True, 'ai_page_model': 'workbuddy/deepseek-v4.1-flash', 'ai_page_prompt': '用途优先'}
+        self.conf = {'ai_page_enabled': True, 'ai_page_model': 'gateway/deepseek-v4.1-flash', 'ai_page_prompt': '用途优先'}
         self.settings = patch('app.services.ai_pages.runtime_settings.load', return_value=self.conf)
         self.settings.start()
 

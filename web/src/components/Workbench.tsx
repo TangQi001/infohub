@@ -22,7 +22,7 @@ import type { OpenSettings } from '../lib/settingsTargets'
 /**
  * CreateHub 工作台（2026-10-03）：产线的素材、稿件和引擎都在这里看、在这里点。
  *
- * 原来这些散在服务器的几处目录里（同步树里的 内容工厂/、WorkBuddy教程素材/，tuoken 的看板），
+ * 原来这些散在服务器的几处目录里（同步树里的 内容工厂/、教程素材/，看板），
  * 改一个稿件状态要去 Windows 上改 index.md 等同步。现在数据都在 InfoHub 的资产目录里，
  * 页面读接口；要在服务器上动手的（改状态、刷新索引、搜网络教程）由宿主机的工作台助手去做，
  * 所以按钮点下去是「已提交」，几秒后刷新才看到结果。
@@ -301,7 +301,7 @@ export function UploadsPage({ onQueued, hint }: { onQueued: () => void; hint?: R
         <input
           value={title}
           onChange={(e) => setTitle(e.target.value)}
-          placeholder="标题（视频讲什么，例如：用 WorkBuddy 三步整理周报）"
+          placeholder="标题（视频讲什么，例如：三步整理一份周报）"
           className="w-full rounded-md border border-line bg-surface px-2 py-1.5"
         />
         <textarea
@@ -518,6 +518,12 @@ const GROUP_EXTS = /\.(md|markdown|txt|png|jpe?g|webp|gif|mp4|mov|pdf)$/i
  *   写一句提示词 →「生成一条视频」；或者「让 AI 规划多条」：AI 读完素材给出几条方案，
  *   你改标题、要求、删掉不要的，确认后才排进队列。
  */
+// 「文件」页默认打开的根目录（services/file_roots.py 的键）。
+let DEFAULT_ROOT = 'uploads'
+// oss:private-begin
+DEFAULT_ROOT = 'wb'
+// oss:private-end
+
 function FilesPage({ onQueued }: { onQueued: () => void }) {
   const [roots, setRoots] = useState<FileRoot[]>([])
   const [groups, setGroups] = useState<AssetGroup[]>([])
@@ -526,9 +532,9 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
       const raw = window.localStorage.getItem('infohub.files.view')
       if (raw) return JSON.parse(raw) as FilesView
     } catch {
-      /* 记不住就从 WorkBuddy 教程开始 */
+      /* 记不住就从默认根目录开始 */
     }
-    return { kind: 'root', root: 'wb', path: '' }
+    return { kind: 'root', root: DEFAULT_ROOT, path: '' }
   })
   const [listing, setListing] = useState<FileListing | null>(null)
   const [groupData, setGroupData] = useState<{ group: AssetGroup; items: GroupItem[] } | null>(null)
@@ -853,7 +859,7 @@ function FilesPage({ onQueued }: { onQueued: () => void }) {
                       void run('del', async () => {
                         await api.deleteGroup(currentGroup.id)
                         loadGroups()
-                        go({ kind: 'root', root: 'wb', path: '' })
+                        go({ kind: 'root', root: DEFAULT_ROOT, path: '' })
                         return '分组删了，文件都还在'
                       })
                     }}

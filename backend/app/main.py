@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import importlib
 import logging
 from contextlib import asynccontextmanager
 
@@ -19,19 +20,18 @@ from .api.integrations import router as integrations_router
 from .api.github_issues import router as github_issues_router
 from .api.app_update import router as app_update_router
 from .api.channel_modules import router as channel_modules_router
-from .api.buddy import router as buddy_router
 from .api.demand_radar import router as demand_radar_router
 from .api.desk import router as desk_router
 from .api.modules import router as modules_router
 from .api.publish import router as publish_router
 from .api.preferences import router as preferences_router
 from .api.storyboards import router as storyboards_router
-from .api.publishhub import router as publishhub_router
-from .api.tool_topics import router as tool_topics_router
 from .api.catalog import router as catalog_router
+from .api.opml import router as opml_router
 from .api.mcp import router as mcp_router
 from .api.agent import router as agent_router
 from .api.billing import router as billing_router
+from .api.setup import router as setup_router
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
 from .services.agents.migrate import migrate_legacy_settings
@@ -39,6 +39,23 @@ from .services.auth import bootstrap_admin
 from .services import tenancy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+
+# 可选模块（开源版里没有）：按名字加载，文件不在就跳过，别的接口照常。
+OPTIONAL_ROUTERS = ("buddy", "publishhub", "tool_topics")
+
+
+def _optional_routers() -> list:
+    found = []
+    for name in OPTIONAL_ROUTERS:
+        try:
+            module = importlib.import_module(f"{__package__}.api.{name}")
+        except ModuleNotFoundError as exc:
+            if exc.name != f"{__package__}.api.{name}":
+                raise  # 模块在、但它的依赖缺了：照常报错，别悄悄吞掉
+            logging.getLogger(__name__).info("optional router %s not installed, skipped", name)
+            continue
+        found.append(module.router)
+    return found
 
 
 @asynccontextmanager
@@ -77,10 +94,11 @@ app.include_router(auth_router, prefix="/api")
 # Everything else: logged-in admin or runner token; other users reach only
 # services/auth.USER_ROUTES, plus CREATOR_ROUTES with an active membership (default deny).
 for _router in (
-    router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router, desk_router,
-    modules_router, publish_router, publishhub_router, preferences_router, storyboards_router, buddy_router, demand_radar_router,
-    tool_topics_router, automations_router, integrations_router, github_issues_router, app_update_router,
-    channel_modules_router, catalog_router, mcp_router, agent_router, billing_router,
+    # opml_router 在 router 前面：GET /feeds/export.opml 要先于 /feeds/{feed_id} 匹配。
+    opml_router, router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router, desk_router,
+    modules_router, publish_router, preferences_router, storyboards_router, demand_radar_router,
+    automations_router, integrations_router, github_issues_router, app_update_router,
+    channel_modules_router, catalog_router, mcp_router, agent_router, billing_router, setup_router, *_optional_routers(),
 ):
     app.include_router(_router, prefix="/api", dependencies=[Depends(require_access)])
 

@@ -3,7 +3,9 @@
 一秒一圈：
 - 领 ops_requests 里归它的动作（services/ops.BROWSER_ACTIONS）：扫码登录（起一个后台协程，马上回话）、
   登录画面上的操作、取消、查登录、发图文；
-- 每 PUBLISH_EVERY 秒跑一轮发布队列（app/modules/publish/queue.py），同一时间只发一条（发布要开有头浏览器，吃内存）。
+- 每 PUBLISH_EVERY 秒跑一轮发布队列（app/modules/publish/queue.py），同一时间只发一条（发布要开有头浏览器，吃内存）；
+- 每 HEALTH_EVERY 秒看一眼有没有超过 account_check_hours 小时没查的已登录账号，挑几个错开查（2026-12-05）。
+远程登录同时最多 login_concurrency 个（LoginGate），多的排队。
 
 启动时：起 Xvfb（有头上传用）、把老的 social-auto-upload cookie 目录导进保险箱（只导还没有登录态的号）、
 把上次跑到一半的「发布中」放回队列。
@@ -13,17 +15,20 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from datetime import datetime, timezone
+import random
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from ...db import init_db, session_scope
 from ...models import CreateTask, OpsRequest, SocialAccount
+from ...services import accounts as acc_svc
 from ...services import heartbeat
 from ...services import ops as ops_queue
+from ...services import runtime_settings
 from . import platforms, runtime, sessions
-from .login import LoginSession, set_state
+from .login import LoginGate, LoginSession, clear_images, publish_global_token, set_state
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 log = logging.getLogger("infohub.browser")
@@ -37,6 +42,10 @@ _collecting: asyncio.Task | None = None
 COLLECT_EVERY = int(os.environ.get("INFOHUB_COLLECT_EVERY", "300"))
 XHS_MCP_COOKIES = Path(os.environ.get("INFOHUB_XHS_MCP_COOKIES", "/import/xhs-mcp/cookies.json"))
 _background: set[asyncio.Task] = set()
+_gate = LoginGate()
+_health: asyncio.Task | None = None
+HEALTH_EVERY = int(os.environ.get("INFOHUB_HEALTH_EVERY", "600"))
+HEALTH_BATCH = 4  # 一轮最多查几个号，号和号之间停 20~60 秒
 
 
 def _spawn(coro) -> asyncio.Task:
@@ -58,24 +67,70 @@ def _account(p: dict) -> SocialAccount | None:
 
 
 async def _check(acc: SocialAccount) -> tuple[bool | None, str]:
-    plat = platforms.for_account(acc.platform, acc.key)
+    plat = platforms.for_account(acc.platform, acc.key, acc.purpose)
     if plat is None:
         return None, f"不支持的平台：{acc.platform}"
     try:
         state = sessions.load_state(acc)
     except Exception as exc:  # noqa: BLE001 - 解不开（主密钥换过）
-        return False, str(exc)
-    try:
-        good, detail = await plat.check(state)
-    except Exception as exc:  # noqa: BLE001
-        return None, f"检查出错：{type(exc).__name__}: {str(exc)[:200]}"
+        good, detail, state = False, f"登录态解不开：{exc}", None
+    else:
+        try:
+            good, detail = await plat.check(state)
+        except Exception as exc:  # noqa: BLE001
+            good, detail = None, f"检查出错：{type(exc).__name__}: {str(exc)[:200]}"
     with session_scope() as db:
         a = db.get(SocialAccount, acc.id)
         if a is not None:
-            a.logged_in = good
-            a.detail = detail[:2000]
-            a.checked_at = datetime.now(timezone.utc)
+            acc_svc.record_check(a, good, detail)
+            # 导入的 Cookie / 定时检查通过的 X 采集号：令牌也同步进全站设置（只认管理员的号）。
+            publish_global_token(db, a, state, good)
     return good, detail
+
+
+def due_for_health(rows: list[SocialAccount], now: datetime, hours: float, busy: set[int]) -> list[SocialAccount]:
+    """该定时检查的号（纯函数，测试用）：有登录态、不在登录 / 检查中、超过 hours 小时没查过；最久没查的排前面。"""
+    if hours <= 0:
+        return []
+    cutoff = now - timedelta(hours=hours)
+    out = []
+    for a in rows:
+        last = a.last_checked_at or a.checked_at
+        if last is not None and last.tzinfo is None:
+            last = last.replace(tzinfo=timezone.utc)
+        if a.session_enc and a.id not in busy and (last is None or last < cutoff):
+            out.append((last or datetime.min.replace(tzinfo=timezone.utc), a))
+    out.sort(key=lambda t: (t[0], t[1].id))
+    return [a for _, a in out]
+
+
+async def health_tick() -> None:
+    """定时检查：挑几个最久没查的号，一个一个查，中间停一会儿（别同时开一堆浏览器，也别一齐打平台）。"""
+    with session_scope() as db:
+        hours = float(runtime_settings.load(db).get("account_check_hours") or 0)
+        if hours <= 0:
+            return
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+        rows = list(db.execute(select(SocialAccount).where(
+            SocialAccount.session_enc.is_not(None),
+            or_(SocialAccount.last_checked_at.is_(None), SocialAccount.last_checked_at < cutoff),
+        )).scalars())
+        for a in rows:
+            db.expunge(a)
+    busy = set(_logins) | _checking
+    for i, acc in enumerate(due_for_health(rows, datetime.now(timezone.utc), hours, busy)[:HEALTH_BATCH]):
+        if i:
+            await asyncio.sleep(random.uniform(20, 60))
+        if acc.id in _logins or acc.id in _checking:
+            continue
+        _checking.add(acc.id)
+        try:
+            good, detail = await _check(acc)
+            log.info("health check %s/%s#%s: %s %s", acc.platform, acc.key, acc.id, good, detail[:120])
+        except Exception:  # noqa: BLE001 - 一个号查坏了不影响下一个
+            log.exception("health check %s failed", acc.id)
+        finally:
+            _checking.discard(acc.id)
 
 
 async def _run_check(op_id: int, acc: SocialAccount) -> None:
@@ -135,7 +190,7 @@ async def handle(op) -> tuple[bool, str] | None:
     acc = _account(p)
     if acc is None:
         return False, "没有这个账号"
-    name = f"{acc.platform}_{acc.key}"
+    name = acc_svc.login_basename(acc.id, acc.platform, acc.key)
     if action == "account_check":
         if acc.id in _checking:
             return True, "这个号正在检查，等那一次的结果"
@@ -152,13 +207,29 @@ async def handle(op) -> tuple[bool, str] | None:
     if action == "account_login":
         if acc.id in _logins:
             return True, "这个号的扫码登录已经在进行了"
-        sess = LoginSession(acc.id, acc.platform, acc.key)
+        sess = LoginSession(acc.id, acc.platform, acc.key, acc.purpose)
         _logins[acc.id] = sess
 
         async def run() -> None:
             try:
+                # 并发上限：轮不到就写 queued + 第几位，网页弹窗里显示「排队中」。
+                while not sess.cancelled:
+                    with session_scope() as db:
+                        cap = int(runtime_settings.load(db).get("login_concurrency") or 3)
+                    pos = _gate.try_enter(acc.id, cap)
+                    if pos == 0:
+                        break
+                    set_state(name, state="queued", position=pos, message=f"同时登录的人有点多，排在第 {pos} 位…",
+                              started_at=datetime.now().astimezone().isoformat())
+                    await asyncio.sleep(2)
+                if sess.cancelled:
+                    clear_images(name)
+                    set_state(name, state="cancelled", message="已取消", position=None)
+                    return
+                set_state(name, position=None)
                 await sess.run()
             finally:
+                _gate.leave(acc.id)
                 _logins.pop(acc.id, None)
 
         _spawn(run())
@@ -231,7 +302,7 @@ def startup() -> None:
 
 
 async def main() -> None:
-    global _publishing, _collecting
+    global _publishing, _collecting, _health
     # 和 api / worker 同时起来时，它们在加列（ALTER TABLE 要排它锁），这里读 feeds 会死锁
     # （2026-10-10 上线时碰到一次）。等几秒再试，别靠容器重启兜底。
     from sqlalchemy.exc import OperationalError
@@ -251,6 +322,7 @@ async def main() -> None:
     last_publish = 0.0
     loop = asyncio.get_running_loop()
     last_collect = loop.time() - COLLECT_EVERY + 90  # 启动 90 秒后第一轮，别和导入、发布挤在一起
+    last_health = loop.time() - HEALTH_EVERY + 300  # 启动 5 分钟后第一轮定时检查
     while True:
         heartbeat.beat("browser", display=os.environ.get("DISPLAY") or "", logins=len(_logins))
         try:
@@ -283,6 +355,9 @@ async def main() -> None:
         if (_collecting is None or _collecting.done()) and loop.time() - last_collect >= COLLECT_EVERY:
             last_collect = loop.time()
             _collecting = _spawn(collect_tick())
+        if (_health is None or _health.done()) and loop.time() - last_health >= HEALTH_EVERY:
+            last_health = loop.time()
+            _health = _spawn(health_tick())
         await asyncio.sleep(0.5 if _logins else 1.0)
 
 

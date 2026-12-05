@@ -7,7 +7,7 @@
   → 取前几条(createhub_autoselect_per_day) → 视频生成 → 确认 → 发布。
   开关 = createhub_line_material 且 createhub_autoselect_enabled。
 * 收藏出片：收藏一篇 → 收藏的文章 → 视频生成 → 确认 → 发布。开关 = createhub_line_material 且 createhub_material_on_star。
-* WorkBuddy 教程：定时(日报钟点) → 教程库 → 每天限额(createhub_tutorial_per_day) → 视频生成(不截图)
+* 教程视频：定时(日报钟点) → 教程库 → 每天限额(createhub_tutorial_per_day) → 视频生成(不截图)
   → 确认(自动上传和教程片自动上传都开着才 auto) → 发布(只抖音、快手)。开关 = createhub_tutorial_enabled。
 * 每条老文件夹管线（graph 为空的行）原地换成图：定时(日报钟点) → 文件夹 → 每天限额(per_day) → 视频生成(brief)
   → 确认 → 发布。id、名字、开关不变。
@@ -51,7 +51,7 @@ TUTORIAL_PLATFORMS = ("douyin", "kuaishou")
 NAME_DAILY = "日报视频"
 NAME_PICK = "日报挑选题"
 NAME_STAR = "收藏出片"
-NAME_TUTORIAL = "WorkBuddy 教程"
+NAME_TUTORIAL = "教程视频"
 
 
 def _targets(conf: dict, only: tuple[str, ...] | None = None) -> dict:

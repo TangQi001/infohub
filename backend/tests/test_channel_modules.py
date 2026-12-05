@@ -29,6 +29,9 @@ class ChannelModulesTests(unittest.TestCase):
         lookup = patch.object(auth, "user_for_session", side_effect=lambda db, cookie: db.get(User, admin_id) if cookie == session else None)
         lookup.start()
         self.addCleanup(lookup.stop)
+        check = patch("app.services.feed_preview.check_rss")  # 添加 rss 前的校验抓取：测试里不联网
+        check.start()
+        self.addCleanup(check.stop)
         app = FastAPI()
         for router in (routes.router, integrations.router, preferences.router):
             app.include_router(router, prefix="/api", dependencies=[Depends(require_access)])

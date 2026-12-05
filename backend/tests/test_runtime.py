@@ -15,9 +15,12 @@ from unittest.mock import patch
 from app.services import vault
 from app import run_history
 
-REPO = Path("/repo")
+# 整个仓库挂在哪（测试容器里习惯挂到 /repo）；只挂了 backend 时，用到仓库其它目录的测试跳过。
+REPO = Path(os.environ.get("INFOHUB_REPO", "/repo"))
 
 def load(name, path):
+    if not Path(path).is_file():
+        raise unittest.SkipTest(f"{path} 不在（没挂整个仓库，或这是不带该模块的版本）")
     spec = importlib.util.spec_from_file_location(name, path)
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
@@ -57,7 +60,10 @@ class RuntimeTests(unittest.TestCase):
             child = "import os,time,pathlib; pathlib.Path(os.environ['TEST_MARKERS'], 'child.pid').write_text(str(os.getpid())); time.sleep(300)"
             render = "import os,time,pathlib,subprocess,sys; pathlib.Path(os.environ['TEST_MARKERS'], 'render.pid').write_text(str(os.getpid())); subprocess.Popen([sys.executable,'-c'," + repr(child) + "]); time.sleep(300)"
             (ops / "create_runner.py").write_text(render)
-            launcher = "import importlib.util,pathlib; s=importlib.util.spec_from_file_location('maker','/repo/ops/engine/maker.py'); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.HERE=pathlib.Path(" + repr(str(ops)) + "); m.main()"
+            maker = REPO / "ops/engine/maker.py"
+            if not maker.is_file():
+                self.skipTest(f"{maker} 不在")
+            launcher = "import importlib.util,pathlib; s=importlib.util.spec_from_file_location('maker'," + repr(str(maker)) + "); m=importlib.util.module_from_spec(s); s.loader.exec_module(m); m.HERE=pathlib.Path(" + repr(str(ops)) + "); m.main()"
             env = {**os.environ, "INFOHUB_CREATE_START_DELAY": "0", "INFOHUB_STORE": str(root),
                    "INFOHUB_SCRIPT_HUB": str(root / "hub"), "TEST_MARKERS": str(root)}
             proc = subprocess.Popen([sys.executable, "-c", launcher], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)

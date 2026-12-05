@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 
 import { DEFAULT_ISSUE_HOTKEY } from './hotkey'
+import { hasPublishHub } from './extensions'
 
 export type Theme = 'light' | 'dark' | 'system'
 
@@ -60,7 +61,9 @@ function read(): Prefs {
     const raw = localStorage.getItem(KEY)
     const params = new URLSearchParams(window.location.search)
     const routeMode = params.get('workspace') || (params.get('view') === 'publish' ? 'publishhub' : null)
-    const fromRoute = {mode: (['infohub','createhub','publishhub'].includes(routeMode || '') ? routeMode : 'infohub') as Mode}
+    // PublishHub 是可选模块，没装就不认这个工作区。
+    const modes = hasPublishHub ? ['infohub','createhub','publishhub'] : ['infohub','createhub']
+    const fromRoute = {mode: (modes.includes(routeMode || '') ? routeMode : 'infohub') as Mode}
     if (!raw) return {...DEFAULT_PREFS, ...fromRoute}
     // Merge so a preference added in a later version still gets its default.
     const stored = JSON.parse(raw) as Partial<Prefs>

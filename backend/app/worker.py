@@ -10,6 +10,7 @@ the host. See services/reports.py.
 """
 from __future__ import annotations
 
+import importlib.util
 import logging
 import signal
 import time
@@ -265,7 +266,8 @@ def report_write_pass() -> None:
                 day = report.report_date
                 tz = reports.get_tz(str(conf.get("report_timezone") or ""))
                 report.entry_count = reports.entry_count_for(db, day, tz)
-                spec = str(conf.get("model_infohub_report") or "").strip()
+                # 没单独设日报模型就用默认模型（新装两个都要先在「AI 供应商」里登记）。
+                spec = str(conf.get("model_infohub_report") or conf.get("ai_model") or "").strip()
                 count = report.entry_count
             logger.info("writing daily report %s (%s entries) with %s", day, count, spec)
 
@@ -597,8 +599,10 @@ def main() -> None:
     scheduler.add_job(write_snapshot, 'interval', minutes=1, id='system_snapshot',
                       max_instances=1, coalesce=True,
                       next_run_time=datetime.now(timezone.utc) + timedelta(seconds=5))
-    scheduler.add_job(publishhub_report_pass, "interval", minutes=1, id="publishhub_report", max_instances=1, coalesce=True,
-                      next_run_time=datetime.now(timezone.utc) + timedelta(seconds=15))
+    # PublishHub 日报是可选模块（开源版没有），文件不在就不排这个任务。
+    if importlib.util.find_spec(f"{__package__}.services.publishhub_reports") is not None:
+        scheduler.add_job(publishhub_report_pass, "interval", minutes=1, id="publishhub_report", max_instances=1,
+                          coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(seconds=15))
     scheduler.start()
     apply_schedule(scheduler)
     logger.info("worker started; jobs=%s", [j.id for j in scheduler.get_jobs()])

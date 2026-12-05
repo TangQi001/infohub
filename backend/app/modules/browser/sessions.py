@@ -33,6 +33,7 @@ def clear_state(acc: SocialAccount) -> None:
     acc.session_enc = None
     acc.session_at = None
     acc.logged_in = False
+    acc.status = "never"
 
 
 def import_legacy_cookies(db: Session, root: Path) -> list[str]:
@@ -76,12 +77,12 @@ def import_xhs_mcp(db: Session, path: Path) -> str | None:
     items = raw.get("cookies") if isinstance(raw, dict) else raw
     if not isinstance(items, list) or not items:
         return None
-    acc = db.execute(select(SocialAccount).where(SocialAccount.platform == "xiaohongshu",
-                                                  SocialAccount.key == "radar")).scalar_one_or_none()
+    acc = db.execute(select(SocialAccount).where(SocialAccount.platform == "xiaohongshu", SocialAccount.key == "radar",
+                                                  SocialAccount.owner_id.is_(None))).scalars().first()
     if acc is not None and acc.session_enc:
         return None
     if acc is None:
-        acc = SocialAccount(platform="xiaohongshu", key="radar", name="搜索号",
+        acc = SocialAccount(platform="xiaohongshu", key="radar", name="搜索号", purpose="collect",
                             note="需求雷达搜小红书用的号（从 xiaohongshu-mcp 搬过来）。不参与发布。", auto=False)
         db.add(acc)
     cookies = []

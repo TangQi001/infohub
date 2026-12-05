@@ -30,11 +30,16 @@ from zoneinfo import ZoneInfo
 
 HOME = Path.home()
 HERE = Path(__file__).resolve().parent
-REGISTRY = HERE / "modules.json"
+# 自己的清单（modules.json，不进开源版）优先；没有就用仓库里的通用示例。
+REGISTRY = HERE / "modules.json" if (HERE / "modules.json").is_file() else HERE / "modules.example.json"
+STORE_DEFAULT = str(HERE.parent.parent / "store")
+# oss:private-begin
+STORE_DEFAULT = str(HOME / "Project/Store/infohub")
+# oss:private-end
 OUT = Path(
     os.environ.get(
         "SYSTEM_STATUS_OUT",
-        str(HOME / "Project/Store/infohub/createhub/_status/system.json"),
+        str(Path(os.environ.get("INFOHUB_STORE", STORE_DEFAULT)) / "createhub/_status/system.json"),
     )
 )
 # 稿件台在 InfoHub 数据库里（M6，2026-10-09）：经接口读，用 runner 的机器口令。

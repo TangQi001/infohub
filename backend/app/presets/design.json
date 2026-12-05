@@ -1,0 +1,29 @@
+{
+  "order": 4,
+  "icon": "🎨",
+  "title": "设计灵感",
+  "folder": "设计",
+  "description": "前端与界面设计的老牌媒体和教程站。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://www.smashingmagazine.com/feed/",
+      "title": "Smashing Magazine"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://alistapart.com/main/feed/",
+      "title": "A List Apart"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://css-tricks.com/feed/",
+      "title": "CSS-Tricks"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://tympanus.net/codrops/feed/",
+      "title": "Codrops"
+    }
+  ]
+}

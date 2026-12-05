@@ -1,0 +1,44 @@
+{
+  "order": 2,
+  "icon": "🤖",
+  "title": "AI 与机器学习",
+  "folder": "AI",
+  "description": "AI 实验室官方博客和几位一线研究者、开发者的博客。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://openai.com/news/rss.xml",
+      "title": "OpenAI News"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://huggingface.co/blog/feed.xml",
+      "title": "Hugging Face Blog"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://deepmind.google/blog/rss.xml",
+      "title": "Google DeepMind"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://blog.google/technology/ai/rss/",
+      "title": "Google AI Blog"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://simonwillison.net/atom/everything/",
+      "title": "Simon Willison's Weblog"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://lilianweng.github.io/index.xml",
+      "title": "Lil'Log (Lilian Weng)"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://baoyu.io/feed.xml",
+      "title": "宝玉的分享"
+    }
+  ]
+}

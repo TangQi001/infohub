@@ -21,8 +21,8 @@ from ...collectors.base import Collector, EntryDraft, TransientFetchError, fetch
 from ...db import session_scope
 from ...models import Feed, FeedKind, SocialAccount, User
 from ...services import runtime_settings
+from ...services.accounts import is_collect_account
 from . import sessions
-from .platforms import SEARCH_KEY
 from .search import ADAPTERS, ALIASES, SearchSession, to_drafts
 
 log = logging.getLogger("infohub.collect")
@@ -65,11 +65,11 @@ def target(feed: Feed) -> tuple[str, str]:
 
 
 def search_state(db, platform: str) -> dict | None:
-    """搜索用哪个号：标识 radar 的号优先，再是管理员的默认号；都没有登录态就不登录去搜。"""
+    """搜索用哪个号：管理员的采集号（purpose=collect）优先，再是管理员的默认号；都没有登录态就不登录去搜。"""
     admins = {u.id for u in db.execute(select(User).where(User.role == "admin")).scalars()}
     rows = [a for a in db.execute(select(SocialAccount).where(SocialAccount.platform == platform)).scalars()
             if a.session_enc and (a.owner_id is None or a.owner_id in admins) and a.logged_in is not False]
-    rows.sort(key=lambda a: (a.key != SEARCH_KEY, not a.is_default, a.id))
+    rows.sort(key=lambda a: (not is_collect_account(a), not a.is_default, a.id))
     for a in rows:
         try:
             return sessions.load_state(a)

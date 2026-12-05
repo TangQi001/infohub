@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { useAuth, AccountButton } from './Auth'
 import Icon from './Icon'
 import AccountsPage from './Accounts'
+import ConnectionsPage from './connections/ConnectionsPage'
 import Personal, { type PersonalSection } from './Personal'
 import MemberPipelines from './MemberPipelines'
 import DeskPage from './Desk'
@@ -20,7 +21,7 @@ type Tab = 'uploads' | 'desk' | 'accounts' | 'published' | 'pipelines' | 'person
 export default function MemberApp({ onBack }: { onBack?: () => void } = {}) {
   const { me, refresh, openPlan } = useAuth()
   const [tab, setTab] = useState<Tab>('uploads')
-  const [settingsTab, setSettingsTab] = useState<'accounts' | PersonalSection>('profile')
+  const [settingsTab, setSettingsTab] = useState<'connections' | 'accounts' | PersonalSection>('profile')
   const left = me.video_quota !== undefined ? Math.max(0, me.video_quota - (me.videos_today ?? 0)) : null
   return (
     <div className="flex h-full flex-col text-[15px]">
@@ -75,12 +76,13 @@ export default function MemberApp({ onBack }: { onBack?: () => void } = {}) {
                 <h2 className="text-sm font-semibold">设置</h2>
                 <nav className="mt-3 flex flex-wrap gap-3 text-sm">
                   {([['profile', '个人与用量'], ['video', '视频生成'], ['source', '信息源提取'], ['creative', '内容创作'],
-                    ['publish', '发布节奏'], ['accounts', '平台账号']] as const).map(([id, label]) =>
+                    ['publish', '发布节奏'], ['connections', '账号连接'], ['accounts', '账号资料']] as const).map(([id, label]) =>
                     <button key={id} className={settingsTab === id ? 'font-medium text-accent' : 'text-ink-soft'}
                       onClick={() => setSettingsTab(id)}>{label}</button>)}
                 </nav>
               </header>
-              {settingsTab === 'accounts' ? <AccountsPage member /> : <Personal key={settingsTab} section={settingsTab} />}
+              {settingsTab === 'connections' ? <ConnectionsPage onOpenDetails={() => setSettingsTab('accounts')} />
+                : settingsTab === 'accounts' ? <AccountsPage member /> : <Personal key={settingsTab} section={settingsTab} />}
             </section>
           ) : tab === 'pipelines' ? <MemberPipelines /> : <PublishLogPage />}</div>
         )}

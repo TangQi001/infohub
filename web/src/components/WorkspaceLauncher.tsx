@@ -3,11 +3,13 @@ import Icon, { type IconName } from './Icon'
 import type { Selection } from './Sidebar'
 import type { FeedKind } from '../lib/api'
 import type { Mode, Theme } from '../lib/prefs'
-export const WORKSPACES: {id:Mode;name:string;icon:IconName;description:string}[]=[
+import { hasPublishHub } from '../lib/extensions'
+// PublishHub 是可选模块（开源版没有），没装就不列。
+export const WORKSPACES: {id:Mode;name:string;icon:IconName;description:string}[]=([
  {id:'infohub',name:'InfoHub',icon:'book',description:'阅读与信息'},
  {id:'createhub',name:'CreateHub',icon:'video',description:'内容制作'},
  {id:'publishhub',name:'PublishHub',icon:'send',description:'发布与运营'},
-]
+] as {id:Mode;name:string;icon:IconName;description:string}[]).filter(w=>w.id!=='publishhub'||hasPublishHub)
 export default function WorkspaceLauncher({mode,theme,onMode,onSelect,onTheme,onSidebar,lastKind,hidden,painEnabled,admin=true,creator=true}:{mode:Mode;theme:Theme;onMode:(mode:Mode)=>void;onSelect:(selection:Selection)=>void;onTheme:()=>void;onSidebar:()=>void;lastKind:FeedKind|null;hidden:string[];painEnabled:boolean;admin?:boolean;creator?:boolean}) {
  const [open,setOpen]=useState(false)
  const ref=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null)

@@ -7,9 +7,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 def root():
-    return Path(os.environ.get("INFOHUB_SCRIPT_HUB", str(Path.home() / ".local/share/script-hub")))
+    """运行记录写到哪；没配 INFOHUB_SCRIPT_HUB 就不记（返回 None）。"""
+    value = os.environ.get("INFOHUB_SCRIPT_HUB", "").strip()
+    # oss:private-begin
+    value = value or str(Path.home() / ".local/share/script-hub")
+    # oss:private-end
+    return Path(value) if value else None
 
 def runtime_env(script_id):
+    if root() is None:
+        return {}
     path = root() / "config" / (script_id + ".env")
     out = {}
     try:
@@ -25,6 +32,8 @@ def runtime_env(script_id):
 
 def record(script_id, name, purpose, *, ok, failed, duration, note="", log_path=""):
     base = root()
+    if base is None:
+        return
     registry = base / "registry"; runs = base / "runs"
     registry.mkdir(parents=True, exist_ok=True); runs.mkdir(parents=True, exist_ok=True)
     spec = {"id": script_id, "name": name, "purpose": purpose, "owner": "infohub",

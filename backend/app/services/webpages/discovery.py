@@ -1,6 +1,8 @@
 """Accept a feed URL or discover RSS/Atom links from a normal website URL."""
 from __future__ import annotations
 
+import calendar
+from datetime import datetime, timezone
 from urllib.parse import urljoin
 
 import feedparser
@@ -11,13 +13,35 @@ from .adapters import adapter_for
 from .network import fetch_document, validate_url
 
 
+def _samples(parsed, limit: int = 5) -> list[dict]:
+    """The newest few items, for the subscribe dialog's preview. Same parsing as the collector."""
+    out = []
+    for item in parsed.entries[:limit]:
+        published = None
+        for key in ("published_parsed", "updated_parsed", "created_parsed"):
+            if item.get(key):
+                try:
+                    # feedparser 给的是 UTC 的 struct_time。
+                    published = datetime.fromtimestamp(calendar.timegm(item[key]), tz=timezone.utc).isoformat()
+                    break
+                except (TypeError, ValueError, OverflowError):
+                    continue
+        out.append({"title": str(item.get("title") or "(无标题)")[:300], "url": item.get("link"), "published_at": published})
+    return out
+
+
 def _feed(document):
     parsed = feedparser.parse(document.body)
     if not parsed.version:
         return None
+    image = parsed.feed.get("image") or {}
+    icon = parsed.feed.get("icon") or (image.get("href") if isinstance(image, dict) else None)
     return {"kind": "rss", "external_id": document.url,
             "title": str(parsed.feed.get("title") or document.url)[:300],
-            "site_url": str(parsed.feed.get("link") or document.url)[:1000]}
+            "site_url": str(parsed.feed.get("link") or document.url)[:1000],
+            # Extra keys for /api/feeds/preview; /api/feeds/discover's response model drops them.
+            "icon": str(icon)[:1000] if icon else None,
+            "items": _samples(parsed)}
 
 
 def discover(url: str) -> dict:

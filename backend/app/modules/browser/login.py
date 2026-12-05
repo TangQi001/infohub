@@ -6,11 +6,15 @@
 为什么无头：有界面的 Chrome 里抖音会唤起「打开 xdg-open？」这个浏览器级弹窗，挡着的时候页面收不到点击，
 截图里又看不见它（2026-10-05 实测）。无头模式不弹。
 
-状态文件和原来宿主机助手写的一样（网页的 api/accounts.py 照旧读）：
-    <logins>/<平台>_<key>.json       {state, message, started_at, updated_at}
-    <logins>/<平台>_<key>.jpg        当前画面
-    <logins>/<平台>_<key>.page.json  当前地址、标题
-登录好了：storage_state 加密存进这个号的 session_enc，再查一次登录，结果写回 logged_in。
+状态文件（网页的 api/accounts.py 读；<名字> = <平台>_<key>_<账号 id>，见 services/accounts.login_basename）：
+    <logins>/<名字>.json       {state, message, started_at, updated_at, position?}
+    <logins>/<名字>.jpg        当前画面
+    <logins>/<名字>.qr.jpg     只有二维码那一块（扫码优先，2026-12-05；看不见二维码时删掉）
+    <logins>/<名字>.page.json  当前地址、标题
+登录好了：storage_state 加密存进这个号的 session_enc，再查一次登录，结果写回 status / logged_in。
+登录结束（成功、失败、超时、取消）就删掉画面和二维码截图：里面可能有手机号、头像（隐私）。
+
+同时开的远程登录有上限（设置 login_concurrency，默认 3）：多出来的在 LoginGate 里排队，状态写 queued + 第几位。
 """
 from __future__ import annotations
 
@@ -18,12 +22,13 @@ import asyncio
 import json
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 
 from ...config import settings
 from ...db import session_scope
 from ...models import SocialAccount
+from ...services import accounts as acc_svc
 from . import platforms, runtime, sessions
 
 log = logging.getLogger(__name__)
@@ -45,6 +50,45 @@ def _write(path: Path, data: dict) -> None:
     tmp.replace(path)
 
 
+IMAGE_EXTS = ("jpg", "png", "qr.jpg", "page.json")
+
+
+def clear_images(name: str) -> None:
+    """删掉这次登录的画面、二维码、页面地址（隐私）。状态 json 留着，网页要看结果。"""
+    for ext in IMAGE_EXTS:
+        (LOGINS / f"{name}.{ext}").unlink(missing_ok=True)
+    for tmp in (f".{name}.jpg", f".{name}.qr.jpg"):
+        (LOGINS / tmp).unlink(missing_ok=True)
+
+
+class LoginGate:
+    """远程登录排队（2026-12-05）：同时最多 cap 个在跑，其余按先来后到等。纯逻辑，worker 每 2 秒问一次。"""
+
+    def __init__(self) -> None:
+        self.active: set[int] = set()
+        self.waiting: list[int] = []
+
+    def join(self, aid: int) -> None:
+        if aid not in self.active and aid not in self.waiting:
+            self.waiting.append(aid)
+
+    def try_enter(self, aid: int, cap: int) -> int:
+        """轮到了就进去，返回 0；没轮到返回排第几（从 1 数）。"""
+        if aid in self.active:
+            return 0
+        self.join(aid)
+        if len(self.active) < max(1, cap) and self.waiting[0] == aid:
+            self.waiting.pop(0)
+            self.active.add(aid)
+            return 0
+        return self.waiting.index(aid) + 1
+
+    def leave(self, aid: int) -> None:
+        self.active.discard(aid)
+        if aid in self.waiting:
+            self.waiting.remove(aid)
+
+
 def set_state(name: str, **fields: object) -> None:
     LOGINS.mkdir(parents=True, exist_ok=True)
     path = LOGINS / f"{name}.json"
@@ -57,9 +101,9 @@ def set_state(name: str, **fields: object) -> None:
 
 
 class LoginSession:
-    def __init__(self, account_id: int, platform: str, key: str):
-        self.account_id, self.platform, self.key = account_id, platform, key
-        self.name = f"{platform}_{key}"
+    def __init__(self, account_id: int, platform: str, key: str, purpose: str | None = None):
+        self.account_id, self.platform, self.key, self.purpose = account_id, platform, key, purpose
+        self.name = acc_svc.login_basename(account_id, platform, key)
         self.commands: asyncio.Queue[dict] = asyncio.Queue()
         self.cancelled = False
         self.last_click: dict[str, float] = {}
@@ -113,11 +157,41 @@ class LoginSession:
             except Exception:  # noqa: BLE001 -- 页面在变，下一轮再对
                 continue
 
+    async def _visible(self, page, selectors: tuple[str, ...]):
+        for sel in selectors:
+            loc = page.locator(sel).first
+            try:
+                if await loc.count() and await loc.is_visible():
+                    return loc
+            except Exception:  # noqa: BLE001 -- 页面在变
+                continue
+        return None
+
+    async def _shoot_qr(self, page, plat: platforms.Platform) -> bool:
+        """单独截二维码那一块。要验证（验证码框、弹窗）或者看不见二维码时删掉，网页就回到完整画面。"""
+        qr_file = LOGINS / f"{self.name}.qr.jpg"
+        loc = None
+        if plat.qr and not await self._visible(page, AIM_VERIFY):
+            loc = await self._visible(page, plat.qr)
+        if loc is None:
+            qr_file.unlink(missing_ok=True)
+            return False
+        try:
+            box = await loc.bounding_box()
+            if not box or box["width"] < 60 or box["height"] < 60:
+                qr_file.unlink(missing_ok=True)
+                return False
+            tmp = LOGINS / f".{self.name}.qr.jpg"
+            await loc.screenshot(path=str(tmp), type="jpeg", quality=85, timeout=3000)
+            tmp.replace(qr_file)
+            return True
+        except Exception:  # noqa: BLE001 -- 截不到就下一秒再说
+            return qr_file.is_file()
+
     # ---------------------------------------------------------------- 主流程
     async def run(self) -> None:
-        plat = platforms.for_account(self.platform, self.key)
-        for ext in ("jpg", "png", "page.json"):
-            (LOGINS / f"{self.name}.{ext}").unlink(missing_ok=True)
+        plat = platforms.for_account(self.platform, self.key, self.purpose)
+        clear_images(self.name)
         if plat is None:
             set_state(self.name, state="failed", message=f"不支持的平台：{self.platform}")
             return
@@ -170,6 +244,7 @@ class LoginSession:
                             await page.screenshot(path=str(tmp), type="jpeg", quality=70)
                             tmp.replace(frame)
                             _write(page_json, {"url": page.url, "title": await page.title(), "at": time.time()})
+                            await self._shoot_qr(page, plat)
                             if not shown:
                                 shown = True
                                 set_state(self.name, state="waiting",
@@ -180,25 +255,42 @@ class LoginSession:
         except Exception as exc:  # noqa: BLE001 -- 必须写进状态文件，不然网页一直转圈
             log.exception("login %s crashed", self.name)
             set_state(self.name, state="failed", message=f"出错：{type(exc).__name__}: {str(exc)[:200]}")
+        finally:
+            clear_images(self.name)  # 隐私：画面里可能有手机号、头像
 
     async def _finish(self, state: dict) -> None:
         set_state(self.name, state="checking", message="页面显示已经登录，正在检查…")
-        plat = platforms.for_account(self.platform, self.key)
-        good, detail = await plat.check(state)
+        clear_images(self.name)
+        plat = platforms.for_account(self.platform, self.key, self.purpose)
+        try:
+            good, detail = await plat.check(state)
+        except Exception as exc:  # noqa: BLE001 -- 检查出错也要把登录态存下来
+            good, detail = None, f"检查出错：{type(exc).__name__}: {str(exc)[:200]}"
         with session_scope() as db:
             acc = db.get(SocialAccount, self.account_id)
             if acc is None:
                 set_state(self.name, state="failed", message="账号在登录期间被删了")
                 return
             sessions.save_state(acc, state)
-            if good and self.platform == "x" and (token := platforms.x_auth_token(state)):
-                # X 采集号：token 直接进设置，推特账号、X 搜索下一轮就用上（不用再手动粘贴）。
-                from ...services import runtime_settings
-                runtime_settings.save(db, {"x_search_auth_token": token})
-            acc.logged_in = good
-            acc.detail = detail[:2000]
-            acc.checked_at = datetime.now(timezone.utc)
+            publish_global_token(db, acc, state, good)
+            acc_svc.record_check(acc, good, detail)
         if good:
             set_state(self.name, state="done", message="登录成功")
+        elif good is None:
+            set_state(self.name, state="done", message=f"登录态已保存，但这次没查出有没有效：{detail[:200]}")
         else:
             set_state(self.name, state="failed", message=f"页面像是登录了，但检查没通过：{detail[:200]}")
+
+
+def publish_global_token(db, acc: SocialAccount, state: dict | None, good: bool | None) -> bool:
+    """X 采集号登录 / 检查通过：auth_token 写进全站设置，推特账号、X 搜索下一轮就用上。
+
+    只有管理员的 X 采集号能写（2026-12-05 安全修复：以前成员登录 X 也会覆盖全站令牌）。返回写没写。"""
+    if not good or not acc_svc.writes_global_credentials(db, acc):
+        return False
+    token = platforms.x_auth_token(state)
+    if not token:
+        return False
+    from ...services import runtime_settings
+    runtime_settings.save(db, {"x_search_auth_token": token})
+    return True

@@ -9,8 +9,13 @@ flock 9
 
 sdk_proxy=()
 if [[ ${INFOHUB_BUILD_PROXY:-} == 1 ]]; then
-    sdk_proxy=(--proxy=http --proxy_host=host.docker.internal --proxy_port=7890)
-    export JAVA_TOOL_OPTIONS='-Dhttp.proxyHost=host.docker.internal -Dhttp.proxyPort=7890 -Dhttps.proxyHost=host.docker.internal -Dhttps.proxyPort=7890'
+    # 从 HTTPS_PROXY（build.sh 传进来，形如 http://主机:端口）拆出主机和端口给 sdkmanager / Gradle。
+    proxy_hostport=${HTTPS_PROXY#*://}
+    proxy_hostport=${proxy_hostport%%/*}
+    proxy_host=${proxy_hostport%:*}
+    proxy_port=${proxy_hostport##*:}
+    sdk_proxy=(--proxy=http "--proxy_host=$proxy_host" "--proxy_port=$proxy_port")
+    export JAVA_TOOL_OPTIONS="-Dhttp.proxyHost=$proxy_host -Dhttp.proxyPort=$proxy_port -Dhttps.proxyHost=$proxy_host -Dhttps.proxyPort=$proxy_port"
 fi
 
 sdk_tools="$ANDROID_HOME/cmdline-tools/15859902"

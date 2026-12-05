@@ -10,11 +10,11 @@ import logging
 import re
 from pathlib import Path
 
-from sqlalchemy import select
 from sqlalchemy.orm import Session as DB
 
 from ....config import settings
 from ....models import ArticlePost, SocialAccount
+from ....services import accounts as acc_svc
 from ....services import articles as svc
 from ...browser import sessions
 from . import PLATFORMS
@@ -89,9 +89,9 @@ async def publish_post(db: DB, aid: int) -> str:
         plat, key = str(t.get("platform") or ""), str(t.get("account") or "main")
         row = {"platform": plat, "account": key}
         mod = PLATFORMS.get(plat)
-        acc = db.execute(
-            select(SocialAccount).where(SocialAccount.platform == plat, SocialAccount.key == key)
-        ).scalar_one_or_none()
+        # 标识只在同一个人里唯一（2026-12-05）：图文发布用管理员的发布号。
+        acc = next((a for a in acc_svc.owner_accounts(db, None)
+                    if a.platform == plat and a.key == key and not acc_svc.is_collect_account(a)), None)
         if mod is None or acc is None:
             results.append({**row, "ok": False, "detail": "不支持的平台" if mod is None else "没有这个账号"})
             continue

@@ -22,6 +22,7 @@ export default function ShortcutHelp({ onClose, issueHotkey }: { onClose: () => 
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
       onClick={onClose}
       role="presentation"
+      data-shortcut-help
     >
       <div
         className="w-full max-w-sm rounded-xl border border-line bg-surface p-5 shadow-2xl"

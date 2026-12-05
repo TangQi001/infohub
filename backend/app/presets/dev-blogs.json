@@ -1,0 +1,49 @@
+{
+  "order": 3,
+  "icon": "🛠️",
+  "title": "开发者博客",
+  "folder": "开发者",
+  "description": "工程团队博客和知名程序员的个人博客。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://github.blog/feed/",
+      "title": "GitHub Blog"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://blog.cloudflare.com/rss/",
+      "title": "The Cloudflare Blog"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://stackoverflow.blog/feed/",
+      "title": "Stack Overflow Blog"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://martinfowler.com/feed.atom",
+      "title": "Martin Fowler"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://netflixtechblog.com/feed",
+      "title": "Netflix TechBlog"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://jvns.ca/atom.xml",
+      "title": "Julia Evans"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://overreacted.io/rss.xml",
+      "title": "overreacted (Dan Abramov)"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://lobste.rs/rss",
+      "title": "Lobsters"
+    }
+  ]
+}

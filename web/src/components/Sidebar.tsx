@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { api, CHANNEL_KINDS, KIND_LABEL, type ChannelKindGroup, type ClientConfig, type SourceModule, type Feed, type FeedKind, type Folder, type Preset } from '../lib/api'
+import { api, type ClientConfig, type SourceModule, type Feed, type FeedKind, type Folder } from '../lib/api'
 import FeedIcon from './FeedIcon'
 import Modal from './Modal'
-import Icon, { HubMark, SymbolIcon } from './Icon'
+import { openAddSubscription } from './AddSubscription'
+import Icon, { HubMark, SymbolIcon, type IconName } from './Icon'
 import { AccountButton, useAuth } from './Auth'
 import { isAdmin } from '../lib/authApi'
 import { useContextMenu } from './ContextMenu'
 import { feedMenuItems, groupMenuItems } from '../lib/menus'
 import type { Mode, Theme } from '../lib/prefs'
-import { PUBLISH_PAGES, type PublishPage } from '../lib/publishhubApi'
+import { hasPublishHub, PUBLISH_PAGES } from '../lib/extensions'
 import { WORKSPACES } from './WorkspaceLauncher'
 import { DATA_PAGES, lastDataPage, type WorkbenchPage } from './Workbench'
 import type { VideoTab } from './CreateHub'
@@ -31,7 +32,7 @@ export type Selection =
   | { type: 'stages' }
   | { type: 'pipeline' }
   /** PublishHub（2026-10-31）：独立发布中台，内嵌在主内容区。 */
-  | { type: 'publishhub'; page?: PublishPage }
+  | { type: 'publishhub'; page?: string }
   | { type: 'system' }
   | { type: 'kind'; kind: FeedKind }
   | { type: 'folder'; folder: string }
@@ -108,7 +109,6 @@ export default function Sidebar({
   // 多用户（2026-12-05）：日报、痛点、需求雷达、自动化、系统总览只给管理员。
   const admin = isAdmin(useAuth().me)
   const shown = (id: string) => !hidden.includes(id) && (admin || !['report', 'pain'].includes(id))
-  const [adding, setAdding] = useState(false)
   const [addingGroup, setAddingGroup] = useState(false)
   const [editing, setEditing] = useState<Drag | null>(null)
   const [busy, setBusy] = useState(false)
@@ -150,6 +150,7 @@ export default function Sidebar({
     return loose.length ? [...named, { folder: null, feeds: loose }] : named
   }, [order])
 
+  const totalUnread = useMemo(() => feeds.reduce((n, f) => n + (f.unread || 0), 0), [feeds])
   const favorites = useMemo(
     () => visible.filter((f) => f.is_favorite).sort((a, b) => a.title.localeCompare(b.title)),
     [visible],
@@ -295,13 +296,12 @@ export default function Sidebar({
         <div className="flex items-center gap-1">
         {mode === 'infohub' && (
           <button
-            onClick={() => setAdding(true)}
+            onClick={() => openAddSubscription()}
             aria-haspopup="dialog"
-            aria-expanded={adding}
-            className="rounded-md px-2 py-1 text-lg leading-none text-ink-soft hover:bg-surface-alt hover:text-ink"
-            title="添加订阅源"
+            className="sidebar-add-button"
+            title="添加订阅：粘贴网址、浏览目录或导入 OPML"
           >
-            <Icon name="plus" size={17} />
+            <Icon name="plus" size={15} /><span>添加订阅</span>
           </button>
         )}
         {onCollapse && <button className="panel-collapse-button" onClick={onCollapse} aria-label="收起导航" title="收起导航"><Icon name="back" size={15} /></button>}
@@ -310,7 +310,7 @@ export default function Sidebar({
 
       {mode === 'publishhub' ? (
         <nav className="sidebar-nav flex-1 overflow-y-auto text-sm" aria-label="PublishHub 导航">
-          {PUBLISH_PAGES.map(p => <button key={p.id} className={rowClass(selection.type === 'publishhub' && (selection.page || 'overview') === p.id)} onClick={() => onSelect({type:'publishhub', page:p.id})}><Icon name={p.icon} size={18}/><span>{p.label}</span></button>)}
+          {PUBLISH_PAGES.map(p => <button key={p.id} className={rowClass(selection.type === 'publishhub' && (selection.page || 'overview') === p.id)} onClick={() => onSelect({type:'publishhub', page:p.id})}><Icon name={p.icon as IconName} size={18}/><span>{p.label}</span></button>)}
         </nav>
       ) : mode === 'createhub' ? (
         // CreateHub 按「素材 → 处理 → 制作 → 发布」四个阶段排（2026-10-10，docs/modules.md）。页面都是原来的，只是换了归类。
@@ -350,18 +350,17 @@ export default function Sidebar({
           <CreateRow sel={selection} target={{ type: 'workbench', page: 'factory' }} icon="🗂️" label="审核与成片" hint="预览成片、核对文案、通过、退回和重做" onSelect={onSelect} />
           {/* PublishHub 作为发布模块的主入口（2026-10-31）。
               它内部自带发布台 / 数据看板 / 作品数据 / 账号矩阵 / 添加平台，
-              所以只留一个入口——把子页平铺会让侧栏变成两套导航并存。 */}
-          <CreateRow
+              所以只留一个入口——把子页平铺会让侧栏变成两套导航并存。可选模块，没装就不显示。 */}
+          {hasPublishHub && <CreateRow
             sel={selection}
             target={{ type: 'publishhub' }}
             icon="📤" label="发布与数据"
             hint="多平台发布 + 各平台数据看板：一条内容一次发到抖音、小红书、B站、微博等 10 个平台，并在同一处看播放、点赞、粉丝变化"
             onSelect={onSelect}
-          />
-          {/* InfoHub 自带的旧发布链路，和 PublishHub 并行存在，保留入口不删，
-              否则原有队列就没法进。语义上它们是「以前那套」。 */}
-          <CreateRow sel={selection} target={{ type: 'workbench', page: 'articles' }} icon="📝" label="图文发布（旧）" hint="InfoHub 原生的文章发布，发到知乎、CSDN" onSelect={onSelect} />
-          <CreateRow sel={selection} target={{ type: 'workbench', page: 'publish-log' }} icon="🚀" label="发布记录（旧）" hint="InfoHub 原生发布队列的结果与失败原因" onSelect={onSelect} />
+          />}
+          {/* InfoHub 自带的发布链路。装了 PublishHub 时和它并行存在，语义上是「以前那套」。 */}
+          <CreateRow sel={selection} target={{ type: 'workbench', page: 'articles' }} icon="📝" label={hasPublishHub ? '图文发布（旧）' : '图文发布'} hint="InfoHub 原生的文章发布，发到知乎、CSDN" onSelect={onSelect} />
+          <CreateRow sel={selection} target={{ type: 'workbench', page: 'publish-log' }} icon="🚀" label={hasPublishHub ? '发布记录（旧）' : '发布记录'} hint="InfoHub 原生发布队列的结果与失败原因" onSelect={onSelect} />
           <StageTitle text="设置与总览" />
           <CreateRow
             sel={selection}
@@ -373,21 +372,13 @@ export default function Sidebar({
         </nav>
       ) : (
         <>
-      {adding && (
-        <AddFeed
-          onCancel={() => setAdding(false)}
-          telegramEnabled={telegramEnabled}
-          xSearchEnabled={config?.x_search_enabled ?? false}
-          searchPlatforms={config?.search_platforms ?? {}}
-          folders={order.folders}
-          onDone={() => {
-            setAdding(false)
-            onChanged()
-          }}
-        />
-      )}
 
       <nav className="sidebar-nav flex-1 overflow-y-auto px-3 pb-4 text-sm" onDragEnd={endDrag}>
+        {/* 阅读器的三个固定入口（2026-12-05）：以前只在右上角启动器里，新用户找不到。 */}
+        <CreateRow sel={selection} target={{ type: 'home' }} icon="🏠" label="首页" hint="今天的概况：未读、新内容、推荐" onSelect={onSelect} />
+        <CreateRow sel={selection} target={{ type: 'all' }} icon="📬" label="全部" hint="所有订阅源的内容，按时间排" onSelect={onSelect}
+          badge={totalUnread > 0 ? String(totalUnread) : undefined} />
+        <CreateRow sel={selection} target={{ type: 'starred' }} icon="⭐" label="收藏" hint="收藏过的文章" onSelect={onSelect} />
         {admin && <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="Codex 生成的需求与机会" onSelect={onSelect} />}
         {admin && <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关本机任务" onSelect={onSelect} />}
         {shown('favorites') && favorites.length > 0 && (
@@ -472,8 +463,8 @@ export default function Sidebar({
           <button
             onClick={() => onSelect({ type: 'create-settings', module: 'sources' })}
             className="quiet-icon-button"
-            aria-label="管理渠道和分组"
-            title="管理渠道和分组"
+            aria-label="管理订阅源和分组"
+            title="管理订阅源和分组"
           >
             <Icon name="sliders" size={15} />
           </button>
@@ -672,9 +663,12 @@ export default function Sidebar({
         })}
 
         {visible.length === 0 && (
-          <p className="px-2 py-8 text-center text-xs text-ink-soft">
-            还没有订阅源，点右上角 + 添加。
-          </p>
+          <div className="px-2 py-8 text-center text-xs text-ink-soft">
+            <p>还没有订阅源</p>
+            <button className="channel-primary mt-3" onClick={() => openAddSubscription()}>
+              <Icon name="plus" size={14} />添加订阅
+            </button>
+          </div>
         )}
       </nav>
       </>
@@ -1075,282 +1069,6 @@ function FeedMenu({
     </div>
   )
 }
-
-export function AddFeed({
-  onDone, onCancel, telegramEnabled, xSearchEnabled, searchPlatforms, folders, initialFolder = '', module, sourceModule, designFirst = false,
-}: {
-  onDone: () => void
-  onCancel: () => void
-  telegramEnabled: boolean
-  xSearchEnabled: boolean
-  /** 哪些平台有能拿来搜的号（小红书 / 抖音 / 快手要登录，B 站不用）。 */
-  searchPlatforms: Record<string, boolean>
-  initialFolder?: string
-  /** 内置渠道页（RSS / 社交媒体 / 审美）：来源类型只给这一类的。 */
-  module?: ChannelKindGroup
-  /** 自建模块（2026-12-03）：只加网站类（网页 / RSS / 审美站点），加完属于这个模块。 */
-  sourceModule?: SourceModule
-  /** 自建模块里默认选「审美站点」（这个模块已经全是审美站点，比如内置的「审美网站」）。 */
-  designFirst?: boolean
-  folders: Folder[]
-}) {
-  const [kind, setKind] = useState<FeedKind>(designFirst ? 'design' : module ? CHANNEL_KINDS[module][0] : 'rss')
-  const [autoDetect, setAutoDetect] = useState(!designFirst && (!module || module === 'rss'))
-  const [title, setTitle] = useState('')
-  const [discovery, setDiscovery] = useState<Awaited<ReturnType<typeof api.discoverFeed>> | null>(null)
-  const [candidate, setCandidate] = useState('')
-  const [discovering, setDiscovering] = useState(false)
-  const [value, setValue] = useState('')
-  const [folder, setFolder] = useState(initialFolder)
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const [presets, setPresets] = useState<Preset[]>([])
-  const [sites, setSites] = useState<Awaited<ReturnType<typeof api.designChannelOptions>> | null>(null)
-  const [isActive, setIsActive] = useState(true)
-  const [painScan, setPainScan] = useState<boolean | undefined>()
-  const [aiPage, setAIPage] = useState<boolean | undefined>()
-
-  const pickSite = module === 'design' || (!autoDetect && kind === 'design')
-  useEffect(() => {
-    if (!module && !sourceModule) api.presets().then(setPresets).catch(() => setPresets([]))
-  }, [module, sourceModule])
-  useEffect(() => {
-    if (pickSite && !sites) api.designChannelOptions().then(setSites).catch((err: Error) => setError(err.message))
-  }, [pickSite, sites])
-
-  const addPreset = async (p: Preset) => {
-    setBusy(true)
-    setError(null)
-    try {
-      // 已有的源不会重复加，也不会被改动；加完表单收起，侧栏里出现预设的文件夹
-      await api.applyPreset(p.name)
-      onDone()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const placeholder: Record<FeedKind, string> = {
-    website: 'https://example.com/blog',
-    rss: 'https://example.com/feed.xml',
-    telegram: '-1001234567890 或 @频道名',
-    github_trending: 'python:daily（留空 = 全部语言）',
-    hackernews: 'front_page 或 story:100（按分数过滤）',
-    twitter: '@账号 或 https://x.com/账号',
-    reddit: 'SaaS 或 Entrepreneur:top:week 或 search:关键词',
-    mediacrawler: '（已停用：MediaCrawler 换成了「国内平台搜索」）',
-    social_search: 'bilibili:AI 剪辑（平台:搜索词，平台填 douyin / bilibili / kuaishou / xiaohongshu）',
-    douyin_hot: 'hot（留空即可）',
-    xhs_hot_60s: 'hot（留空即可）',
-    push: '随便起个 ID，例如 my-collector',
-    x_search: '"is there a tool" -filter:links lang:en（X 搜索语法）',
-    xhs_search: '有没有工具能（搜索词）',
-    v2ex: 'qna:ask 或 outsourcing 或 jobs:gig（节点名[:过滤]）',
-    epwk: 'all 或 qtkf（任务大厅分类路径）',
-    design: 'behance / dribbble / awwwards（三选一）',
-  }
-
-  const hint: Partial<Record<FeedKind, string>> = {
-    website: '定期读取此网页。列表页会收集能识别的文章链接；单篇网页内容变化时保存新版本。',
-    hackernews:
-      'search:"短语" 搜全部帖子，ask:"短语" 只搜 Ask HN；短语要加英文引号，不加会按单词匹配、结果很杂。这两种默认开痛点扫描。',
-    push: '不由服务器抓取：外部程序带 X-Push-Token 往 /api/feeds/{id}/entries 推条目（口令在 .env 的 INFOHUB_PUSH_TOKEN）。',
-    x_search: xSearchEnabled
-      ? '一个源 = 一个搜索词，默认一天搜一轮。引号里的短语会再核对一遍必须出现在正文里。'
-      : '先在「设置 → 信息渠道 → 社交媒体」里登录 X 账号，关键词频道才能更新。',
-    xhs_search: searchPlatforms.xiaohongshu
-      ? '一个源 = 一个搜索词，按最新排取一页；标题像在求助的会开详情取正文。用小红书的搜索号（标识 radar）去搜。'
-      : '还没有登录好的小红书号：在「设置 → 信息渠道 → 社交媒体 → 搜索号」登录小红书（专门拿来搜，不拿来发）。',
-    social_search:
-      '一个源 = 一个平台的一个搜索词，默认一天搜一轮。B 站不登录也能搜；抖音、快手、小红书要在「设置 → 信息渠道 → 社交媒体 → 搜索号」登录网页版。' +
-      (['douyin', 'kuaishou', 'xiaohongshu'].filter((p) => !searchPlatforms[p]).length
-        ? `现在还没号的：${['douyin', 'kuaishou', 'xiaohongshu'].filter((p) => !searchPlatforms[p]).map((p) => ({ douyin: '抖音', kuaishou: '快手', xiaohongshu: '小红书' })[p]).join('、')}。`
-        : ''),
-    v2ex: '过滤可选 ask（只留求工具 / 有偿类）、gig（只留外包兼职）或不填（全收）。',
-    epwk: '外包悬赏任务，只能匿名看第一页，一天一轮；只留软件 / AI / 工具类。',
-    design: '从支持的站点收集公开作品，封面会提前归档。',
-    reddit:
-      'Reddit 对这台机器限流很紧，一轮里每个版块之间会等一分多钟，版块越多一轮越久。',
-    douyin_hot: '抖音网页热搜榜，每小时更新，临时连接失败会自动重试。',
-    xhs_hot_60s:
-      '⚠ 第三方来源：经公开接口 60s.viki.moe 获取小红书热榜，随时可能失效；失败会计入错误数。不想依赖它就停用这个源。',
-  }
-
-  const identify = async () => {
-    setDiscovering(true)
-    setError(null)
-    try {
-      const found = await api.discoverFeed(value.trim())
-      const result = module === 'rss' ? { ...found, candidates: found.candidates.filter((c) => c.kind === 'rss') } : found
-      if (!result.candidates.length) {
-        setError('这个网址未找到 RSS 或 Atom。可以换一个网址，或切到「RSS 地址」手动填写。')
-        return null
-      }
-      setDiscovery(result)
-      setCandidate(result.candidates[0]?.external_id || '')
-      return result
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      return null
-    } finally {
-      setDiscovering(false)
-    }
-  }
-
-  const submit = async (ev: React.FormEvent) => {
-    ev.preventDefault()
-    setBusy(true)
-    setError(null)
-    try {
-      const detected = autoDetect ? discovery || await identify() : null
-      if (autoDetect && !detected) return
-      const source = detected?.candidates.find((c) => c.external_id === candidate) || detected?.candidates[0]
-      await api.addFeed({
-        kind: source?.kind || kind,
-        external_id: source?.external_id || value.trim() || (kind === 'douyin_hot' || kind === 'xhs_hot_60s' ? 'hot' : kind === 'github_trending' ? ':daily' : ''),
-        title: title.trim() || source?.title || (kind === 'douyin_hot' ? '抖音热榜' : kind === 'xhs_hot_60s' ? '小红书热榜（第三方 60s 接口）' : undefined),
-        folder: folder.trim() || undefined,
-        is_active: isActive,
-        pain_scan: painScan,
-        ai_page_enabled: aiPage,
-        module_id: sourceModule?.id,
-      })
-      onDone()
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  return (
-    <Modal labelId="add-feed-title" onClose={onCancel} canClose={!busy && !discovering}>
-    <form onSubmit={submit} className="space-y-5 p-6 text-sm">
-      <header className="flex items-start gap-3">
-        <span className="rounded-xl bg-surface-alt p-3 text-accent"><Icon name="rss" size={21} /></span>
-        <div className="min-w-0 flex-1"><h2 id="add-feed-title" className="text-lg font-semibold">{sourceModule ? `添加网站到「${sourceModule.name}」` : module === 'rss' ? '添加 RSS 订阅' : module === 'social' ? '添加社交媒体渠道' : module === 'design' ? '添加审美网站' : '添加渠道'}</h2></div>
-        <button type="button" onClick={onCancel} disabled={busy || discovering} className="tool-button" aria-label="关闭添加订阅源"><Icon name="close" size={18} /></button>
-      </header>
-      {module !== 'design' && <label className="feed-dialog-field"><span>{module === 'rss' ? '添加方式' : '来源类型'}</span>
-      <select
-        value={autoDetect ? 'auto' : kind}
-        onChange={(e) => { setAutoDetect(e.target.value === 'auto'); setKind(e.target.value === 'auto' ? 'rss' : e.target.value as FeedKind); setDiscovery(null); setError(null); if (module === 'social' || e.target.value === 'design' || kind === 'design') setValue(''); setPainScan(undefined) }}
-        disabled={busy || discovering}
-      >
-        {module === 'rss' ? <><option value="auto">从网站查找 RSS</option><option value="rss">直接填写 RSS 地址</option></> : sourceModule ? <>
-          <option value="auto">网站网址（自动识别 RSS）</option>
-          <option value="rss">RSS / Atom 地址</option>
-          <option value="website">网页订阅（没有 RSS）</option>
-          <option value="design">审美站点（Behance / Dribbble / Awwwards）</option>
-        </> : module === 'social' ? <>
-          <option value="twitter">X：关注账号</option>
-          <option value="x_search">X：跟踪关键词</option>
-          <option value="social_search">抖音 / 小红书 / 快手 / B站：搜索关键词</option>
-          <option value="xhs_search">小红书搜索（求助帖）</option>
-          <option value="douyin_hot">抖音热榜</option>
-          <option value="xhs_hot_60s">小红书热榜（第三方 60s 接口，可能失效）</option>
-          <option value="reddit">Reddit</option>
-          <option value="telegram" disabled={!telegramEnabled}>Telegram{telegramEnabled ? '' : '（未在 .env 中启用）'}</option>
-        </> : <>
-        <option value="auto">网站网址（自动识别）</option>
-        <option value="rss">RSS / Atom</option>
-        <option value="website">网页订阅（无 RSS）</option>
-        <option value="github_trending">GitHub Trending</option>
-        <option value="hackernews">Hacker News</option>
-        <option value="reddit">Reddit</option>
-        <option value="douyin_hot">抖音热榜</option>
-        <option value="xhs_hot_60s">小红书热榜（第三方 60s 接口，可能失效）</option>
-        <option value="twitter">X (Twitter)</option>
-        <option value="design">审美专栏（Behance / Dribbble / Awwwards）</option>
-        <option value="telegram" disabled={!telegramEnabled}>
-          Telegram{telegramEnabled ? '' : '（未在 .env 中启用）'}
-        </option>
-        <optgroup label="按关键词搜求助帖">
-          <option value="x_search">X 搜索</option>
-          <option value="xhs_search">小红书搜索</option>
-          <option value="social_search">国内平台搜索（抖音 / B站 / 快手 / 小红书）</option>
-          <option value="v2ex">V2EX 节点</option>
-          <option value="epwk">一品威客任务大厅</option>
-          <option value="push">外部推送</option>
-        </optgroup>
-        </>}
-      </select>
-      </label>}
-      {pickSite ? <label className="feed-dialog-field"><span>网站</span>
-        <select value={value} onChange={(e) => setValue(e.target.value)} disabled={busy || !sites} autoFocus>
-          <option value="">{sites ? '选择网站' : '正在读取站点'}</option>
-          {sites?.map((site) => <option key={site.id} value={site.id}>{site.title}</option>)}
-        </select>
-      </label> : <label className="feed-dialog-field"><span>{autoDetect || kind === 'rss' || kind === 'website' ? '网站或订阅地址' : kind === 'twitter' ? '账号' : kind === 'x_search' ? '搜索词' : '来源标识'}</span>
-      <input
-        value={value}
-        onChange={(e) => { setValue(e.target.value); setDiscovery(null); setError(null) }}
-        placeholder={autoDetect ? 'https://huggingface.co/blog 或任意网站网址' : placeholder[kind]}
-        disabled={busy || discovering}
-        autoFocus
-      />
-      </label>}
-      {autoDetect && <div className="space-y-2"><p className="text-xs leading-relaxed text-ink-soft">粘贴普通网页或 RSS 地址，自动查找订阅；文章打开后会补全正文。</p><button type="button" onClick={() => void identify()} disabled={busy || discovering || !value.trim()} className="rounded-lg border border-line px-3 py-2 text-xs hover:bg-surface-alt disabled:opacity-40">{discovering ? '正在识别…' : '识别订阅地址'}</button></div>}
-      {autoDetect && discovery && <div className="space-y-2 rounded-lg border border-line bg-surface-alt p-3"><p className="text-xs leading-relaxed text-ink-soft">{discovery.message}</p><label className="feed-dialog-field"><span>识别结果</span><select value={candidate} onChange={(e) => setCandidate(e.target.value)}>{discovery.candidates.map((c) => <option key={c.external_id} value={c.external_id}>{c.title} · {KIND_LABEL[c.kind]}</option>)}</select></label><p className="break-all text-[11px] text-ink-soft">{candidate}</p></div>}
-      {!autoDetect && hint[kind] && <p className="text-xs leading-relaxed text-ink-soft">{hint[kind]}</p>}
-      <label className="feed-dialog-field"><span>显示名称 <span className="text-ink-soft/70">（可选）</span></span><input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="留空使用网站名称" maxLength={300} disabled={busy || discovering} /></label>
-      <label className="feed-dialog-field"><span>添加到分组</span>
-      <select
-        value={folder}
-        onChange={(e) => setFolder(e.target.value)}
-        disabled={busy || discovering}
-      >
-        <option value="">未分组</option>
-        {folders.map((f) => (
-          <option key={f.id} value={f.name}>
-            {f.name}
-          </option>
-        ))}
-      </select>
-      </label>
-      {(module || sourceModule) && <details className="space-y-2">
-        <summary className="cursor-pointer text-xs text-ink-soft">采集与处理选项</summary>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={isActive} onChange={(e) => setIsActive(e.target.checked)} />启用采集</label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={painScan ?? kind === 'x_search'} onChange={(e) => setPainScan(e.target.checked)} />痛点扫描</label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={aiPage ?? kind === 'github_trending'} onChange={(e) => setAIPage(e.target.checked)} />自动生成 AI 阅读页</label>
-      </details>}
-      {error && <p role="alert" className="rounded-lg bg-accent/5 p-3 text-xs text-accent">{error}</p>}
-      <div className="flex justify-end gap-2 border-t border-line pt-4">
-      <button type="button" onClick={onCancel} disabled={busy || discovering} className="rounded-lg border border-line px-4 py-2 text-sm disabled:opacity-40">取消</button>
-      <button
-        type="submit"
-        disabled={busy || discovering || ((autoDetect || !['github_trending', 'douyin_hot', 'xhs_hot_60s'].includes(kind)) && !value.trim())}
-        className="rounded-lg bg-accent px-4 py-2 font-medium text-white disabled:opacity-40"
-      >
-        {discovering ? '正在识别…' : busy ? '添加中…' : '添加渠道'}
-      </button>
-      </div>
-      {presets.length > 0 && (
-        <details className="space-y-1.5 border-t border-line pt-3">
-          <summary className="cursor-pointer text-xs text-ink-soft">从预设批量添加</summary>
-          {presets.map((p) => (
-            <button
-              key={p.name}
-              type="button"
-              disabled={busy}
-              onClick={() => addPreset(p)}
-              title={p.description}
-              className="w-full rounded-md border border-line px-2 py-1.5 text-left hover:bg-surface-alt disabled:opacity-40"
-            >
-              <span className="font-medium">{p.title}</span>
-              <span className="ml-1 text-[11px] text-ink-soft">（{p.count} 个源）</span>
-              <span className="mt-0.5 block text-[11px] leading-snug text-ink-soft">{p.description}</span>
-            </button>
-          ))}
-        </details>
-      )}
-    </form>
-    </Modal>
-  )
-}
-
 
 function StageTitle({ text }: { text: string }) {
   return <p className="mt-4 mb-1 px-2 text-[11px] font-semibold tracking-wide text-ink-soft">{text}</p>
