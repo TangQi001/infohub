@@ -12,6 +12,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+try:
+    from owner import own_all
+except ImportError:
+    from tests.owner import own_all
 from app.api.routes import router
 from app.db import get_db
 from app.models import Entry, Feed, FeedKind
@@ -36,7 +40,7 @@ class AIPageTests(unittest.TestCase):
                            page_content_text='Full README: capabilities, setup and limitations.',
                            page_content_html='<a href="/owner/repo/docs">Docs</a>', page_status='ready',
                            published_at=datetime.now(timezone.utc))
-        self.db.add(self.entry); self.db.commit()
+        self.db.add(self.entry); own_all(self.engine, self.db); self.db.commit()
         self.conf = {'ai_page_enabled': True, 'ai_page_model': 'workbuddy/deepseek-v4.1-flash', 'ai_page_prompt': '用途优先'}
         self.settings = patch('app.services.ai_pages.runtime_settings.load', return_value=self.conf)
         self.settings.start()

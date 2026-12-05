@@ -506,6 +506,7 @@ export const GROUP_LABEL: Record<string, string> = {
   articles: '图文发布',
   design: '审美专栏',
   github: '快捷创建 Issue',
+  agent: 'AI 助手',
 }
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -603,8 +604,82 @@ export interface IntegrationToken {
 export interface IntegrationCatalog {
   auth: string
   openapi: string
+  mcp?: string
   scopes: { id: string; label: string; description: string }[]
-  endpoints: { method: string; path: string; scopes: string[] }[]
+  endpoints: { method: string; path: string; scopes: string[]; summary?: string; tag?: string }[]
+}
+
+export interface HubTool {
+  name: string
+  title: string
+  description: string
+  inputSchema: { properties: Record<string, { type?: string; description?: string; enum?: string[] }>; required: string[] }
+  scopes: string[]
+  destructive: boolean
+  readOnly: boolean
+}
+
+/** 订阅源目录里的一条（backend/app/services/feed_catalog.py）。 */
+export interface CatalogEntry {
+  id: string
+  type: 'feed' | 'rsshub'
+  title: string
+  description?: string
+  site?: string
+  url?: string
+  route?: string
+  example?: string
+  example_url?: string
+  params?: Record<string, string>
+  required?: string[]
+  tags: string[]
+  lang?: string
+  source: string
+  needs_config?: boolean
+  anti_crawler?: boolean
+  featured?: boolean
+  feed_url: string | null
+  subscribed: boolean
+}
+
+export type AgentEvent =
+  | { type: 'start'; model: string }
+  | { type: 'note'; content: string }
+  | { type: 'tool_call'; id: string; name: string; title: string; args: Record<string, unknown> }
+  | { type: 'tool_result'; id: string; name: string; ok: boolean; preview: string }
+  | { type: 'text'; content: string }
+  | { type: 'error'; message: string }
+  | { type: 'done'; mutated: boolean }
+
+/** 和 AI 助手对话：服务端回 NDJSON，一行一个事件，边收边回调。 */
+export async function agentChat(
+  body: { messages: { role: 'user' | 'assistant'; content: string }[]; page?: string },
+  onEvent: (ev: AgentEvent) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const res = await fetch(`${BASE}/agent/chat`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+  })
+  if (!res.ok || !res.body) {
+    let detail = res.statusText
+    try { detail = (await res.json()).detail ?? detail } catch { /* not JSON */ }
+    throw new Error(detail)
+  }
+  const reader = res.body.getReader()
+  const decoder = new TextDecoder()
+  let buf = ''
+  for (;;) {
+    const { value, done } = await reader.read()
+    if (done) break
+    buf += decoder.decode(value, { stream: true })
+    let nl: number
+    while ((nl = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, nl).trim()
+      buf = buf.slice(nl + 1)
+      if (line) onEvent(JSON.parse(line) as AgentEvent)
+    }
+  }
+  if (buf.trim()) onEvent(JSON.parse(buf) as AgentEvent)
 }
 
 export const api = {
@@ -614,6 +689,16 @@ export const api = {
       method: 'PUT', body: JSON.stringify({ enabled }),
     }),
   integrationCatalog: () => request<IntegrationCatalog>('/integrations/api/catalog'),
+  mcpTools: () => request<{ endpoint: string; tools: HubTool[] }>('/integrations/api/mcp-tools'),
+  agentStatus: () => request<{ model: string; available: boolean; tools: HubTool[] }>('/agent/status'),
+  catalogSearch: (p: { q?: string; tag?: string; lang?: string; type?: string; limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    Object.entries(p).forEach(([k, v]) => { if (v !== undefined && v !== '') qs.set(k, String(v)) })
+    return request<{ total: number; items: CatalogEntry[]; rsshub_base_url: string }>(`/catalog/feeds?${qs}`)
+  },
+  catalogTags: () => request<{ tags: { tag: string; count: number }[]; total: number; sources: Record<string, number> }>('/catalog/feeds/tags'),
+  catalogSubscribe: (id: string, body: { folder?: string; title?: string; params?: Record<string, string> }) =>
+    request<{ feed: Feed; feed_url: string }>(`/catalog/feeds/${encodeURIComponent(id)}/subscribe`, { method: 'POST', body: JSON.stringify(body) }),
   integrationTokens: () => request<{ tokens: IntegrationToken[] }>('/integrations/api/tokens'),
   createIntegrationToken: (body: { name: string; scopes: string[]; days: number }) =>
     request<IntegrationToken & { token: string }>('/integrations/api/tokens', { method: 'POST', body: JSON.stringify(body) }),

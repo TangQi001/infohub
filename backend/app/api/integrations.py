@@ -1,4 +1,4 @@
-"""Administrator-managed bearer tokens and scoped discovery."""
+"""Per-user bearer tokens (Agent / MCP) and scoped discovery. Non-admins mint tokens only from the App."""
 from __future__ import annotations
 
 import re
@@ -18,14 +18,26 @@ from .auth import principal_of
 router = APIRouter(prefix="/integrations/api", tags=["integration"])
 
 
-def _owner(request: Request) -> int:
+# 带这些标记的 User-Agent 算 App 客户端（Android 壳在 UA 末尾加 InfoHubAndroid/<版本>）。
+APP_UA_MARKERS = ("InfoHubAndroid/", "InfoHubDesktop/")
+
+
+def is_app_client(request: Request) -> bool:
+    ua = request.headers.get("user-agent") or ""
+    return any(m in ua for m in APP_UA_MARKERS)
+
+
+def _owner(request: Request, *, creating: bool = False) -> int:
+    """令牌的主人：登录着的用户本人（令牌不能管令牌）。
+
+    普通用户的 Agent 令牌只在 App 里发（产品边界：网站不放出 MCP）。UA 能伪造，所以这不是安全边界——
+    安全靠令牌只能做主人本来能做的事（api/auth.require_access）。
+    """
     principal = principal_of(request)
-    if (
-        not principal.is_admin
-        or principal.user_id is None
-        or getattr(request.state, "integration_scopes", None) is not None
-    ):
-        raise HTTPException(403, "请使用管理员账号登录后管理 API 令牌")
+    if principal.user_id is None or getattr(request.state, "integration_scopes", None) is not None:
+        raise HTTPException(403, "请登录后管理 Agent 令牌")
+    if creating and not principal.is_admin and not is_app_client(request):
+        raise HTTPException(403, "Agent 令牌请在 InfoHub App 里生成")
     return principal.user_id
 
 
@@ -54,7 +66,7 @@ class TokenIn(BaseModel):
 
 @router.post("/tokens", status_code=201)
 def create_token(body: TokenIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
-    owner_id = _owner(request)
+    owner_id = _owner(request, creating=True)
     if not body.name.strip() or body.scopes - api_tokens.SCOPES.keys():
         raise HTTPException(422, "名称或权限无效")
     secret = api_tokens.PREFIX + secrets.token_urlsafe(32)
@@ -93,8 +105,18 @@ def catalog(request: Request) -> dict:
             {"id": key, "label": label, "description": desc} for key, (label, desc) in api_tokens.SCOPES.items()
             if key in scopes
         ],
-        "endpoints": api_tokens.catalog(scopes),
+        "mcp": "/api/mcp",
+        "endpoints": api_tokens.catalog(scopes, request.app, getattr(request.state, "principal", None)),
     }
+
+
+@router.get("/mcp-tools")
+def mcp_tools(request: Request) -> dict:
+    """MCP 和 AI 助手共用的工具清单（按当前令牌的权限过滤）。"""
+    from ..services import hub_tools
+    scopes = _scopes(request)
+    level = hub_tools.level_of(getattr(request.state, "principal", None))
+    return {"endpoint": "/api/mcp", "tools": [t.describe() for t in hub_tools.visible(scopes, level)]}
 
 
 PROXY_BODIES = {
@@ -128,7 +150,7 @@ PROXY_BODIES = {
 def openapi(request: Request) -> dict:
     source = request.app.openapi()
     paths: dict = {}
-    for row in api_tokens.catalog(_scopes(request)):
+    for row in api_tokens.catalog(_scopes(request), request.app, getattr(request.state, "principal", None)):
         method, path = row["method"].lower(), row["path"]
         operation = source["paths"].get(path, {}).get(method)
         if operation is None:

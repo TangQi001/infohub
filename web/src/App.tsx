@@ -34,6 +34,9 @@ import SettingsCenter from './components/SettingsCenter'
 import StageOverview from './components/StageOverview'
 import PublishHub from './components/PublishHub'
 import WorkspaceLauncher from './components/WorkspaceLauncher'
+import MemberApp from './components/MemberApp'
+import { useAuth } from './components/Auth'
+import { isAdmin, isCreator } from './lib/authApi'
 import { publishPage } from './lib/publishhubApi'
 import FeedIcon from './components/FeedIcon'
 import Icon from './components/Icon'
@@ -55,6 +58,11 @@ export default function App() {
   const [modules, setModules] = useState<SourceModule[]>([])
   const [config, setConfig] = useState<ClientConfig | null>(null)
   const { prefs, update: updatePref } = usePrefs()
+  // 多用户（2026-12-05）：管理员看全部；创作者会员进 CreateHub 时用精简的创作界面（MemberApp）；
+  // 免费用户只有阅读器，点创作 / 发布弹会员页。权限真正在后端卡，这里只管入口。
+  const { me, openPlan } = useAuth()
+  const admin = isAdmin(me)
+  const creator = isCreator(me)
   // InfoHub 打开先落在首页；上次停在 CreateHub 的就回到 CreateHub 总览（素材 → 处理 → 制作 → 发布）。
   const [selection, setSelection] = useState<Selection>(() => {
     const params = new URLSearchParams(window.location.search)
@@ -371,13 +379,22 @@ export default function App() {
     setPinned(null)
   }, [prefs.mode, updatePref])
 
-  const switchWorkspace = useCallback((mode: Mode) => {
+  const switchWorkspace = useCallback((wanted: Mode) => {
+    let mode = wanted
+    if (!admin && mode !== 'infohub') {
+      if (!creator) {
+        openPlan('CreateHub 和发布是创作者会员功能')
+        return
+      }
+      // PublishHub 发布中台现在只给管理员；创作者的发布在 CreateHub 的「审核与成片 / 发布记录」里。
+      mode = 'createhub'
+    }
     updatePref('mode', mode)
     setSelection(mode === 'publishhub' ? {type:'publishhub', page:'overview'} : mode === 'createhub' ? {type:'stages'} : {type:'all'})
     setSidebarOpen(false)
     setActiveId(null)
     setPinned(null)
-  }, [updatePref])
+  }, [updatePref, admin, creator, openPlan])
 
   const showToast = useCallback((msg: string) => {
     setToast(msg)
@@ -671,6 +688,26 @@ export default function App() {
       : s.type === 'create-settings' && s.module === 'publish' && s.tab === 'log'
         ? { type: 'workbench', page: 'publish-log' }
         : s
+    if (!admin) {
+      const reader = ['home', 'all', 'feed', 'folder', 'module', 'kind', 'starred', 'create-settings'].includes(next.type)
+      // 日报、需求雷达、自动化、系统、痛点雷达现在只给管理员（入口已经藏了，这里兜底）。
+      if (['report', 'demand-radar', 'automations', 'system', 'pain'].includes(next.type)) return
+      if (!reader) {
+        if (!creator) {
+          openPlan('CreateHub 和发布是创作者会员功能')
+          return
+        }
+        updatePref('mode', 'createhub')
+        setSidebarOpen(false)
+        return
+      }
+      if (next.type !== 'create-settings') updatePref('mode', 'infohub')
+      setSelection(next)
+      setSidebarOpen(false)
+      setActiveId(null)
+      setPinned(null)
+      return
+    }
     if (next.type === 'publishhub') updatePref('mode', 'publishhub')
     else if (['home','all','feed','folder','module','kind','starred','report','pain','demand-radar','automations'].includes(next.type)) updatePref('mode', 'infohub')
     // 设置中心按当前工作区显示那一块的设置（2026-12-03），打开它不切工作区。
@@ -679,7 +716,15 @@ export default function App() {
     setSidebarOpen(false)
     setActiveId(null)
     setPinned(null)
-  }, [prefs.mode, updatePref])
+  }, [prefs.mode, updatePref, admin, creator, openPlan])
+
+  // 会员过期 / 免费用户带着上次的 CreateHub 状态进来：退回阅读器。
+  useEffect(() => {
+    if (!admin && !creator && prefs.mode !== 'infohub') {
+      updatePref('mode', 'infohub')
+      setSelection({ type: 'all' })
+    }
+  }, [admin, creator, prefs.mode, updatePref])
 
   const openSettings = useCallback((module?: string, tab?: string) => select({ type: 'create-settings', module, tab }), [select])
 
@@ -756,6 +801,10 @@ export default function App() {
     [createTasks],
   )
 
+  if (!admin && creator && prefs.mode !== 'infohub') {
+    return <MemberApp onBack={() => switchWorkspace('infohub')} />
+  }
+
   return (
     <div className="app-shell flex h-full min-w-0 text-[14px]">
 
@@ -792,7 +841,7 @@ export default function App() {
       />
       </ResizablePanel>
       </div>
-      <WorkspaceLauncher mode={prefs.mode} theme={prefs.theme} onMode={switchWorkspace} onSelect={select}
+      <WorkspaceLauncher mode={prefs.mode} theme={prefs.theme} onMode={switchWorkspace} onSelect={select} admin={admin} creator={creator}
         onTheme={() => updatePref('theme', prefs.theme === 'dark' ? 'light' : 'dark')}
         onSidebar={() => { if (window.matchMedia('(min-width:1024px)').matches) panels.toggle('navigation'); else setSidebarOpen(v => !v) }}
         lastKind={(prefs.lastKind as FeedKind | null) ?? null} hidden={prefs.sidebarHidden} painEnabled={config?.pain_enabled ?? false} />
@@ -808,7 +857,7 @@ export default function App() {
           onOpenCreate={openCreate}
         />
       ) : isAutomations ? (
-        <Automations onTokens={() => openSettings('profile', 'tokens')} />
+        <Automations onTokens={() => openSettings('developer', 'tokens')} />
       ) : isDemandRadar ? (
         <DemandRadar />
       ) : isStages ? (

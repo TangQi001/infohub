@@ -1,0 +1,470 @@
+"""InfoHub 的工具注册表：MCP 服务（api/mcp.py）和网页右侧的 AI 助手（api/agent.py）共用这一份（2026-12-03）。
+
+每个工具最后都是调一次 InfoHub 自己的 HTTP 接口（回环到本进程的 uvicorn），带着调用者自己的凭据：
+网页里是登录 cookie，MCP 客户端是它的 API 令牌。所以权限一处说了算——令牌没勾「管理渠道」，
+MCP 里的 add_feed 照样 403，不用在这里再写一遍权限表。
+
+工具分两层：
+* 常用动作写成专门的工具（找订阅源、订阅、建分组、批量移动、读文章……），参数和返回都精简过，模型好用；
+* 剩下的接口靠 list_api_endpoints + call_api 两个通用工具全部够得着——「InfoHub 的所有接口都能给 Agent 用」。
+"""
+from __future__ import annotations
+
+import json
+import os
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+import httpx
+
+from . import api_tokens
+
+SELF_URL = os.environ.get("INFOHUB_SELF_URL", "http://127.0.0.1:8000").rstrip("/")
+MAX_RESULT_CHARS = 14_000
+# 通用 call_api 也不能碰的：发令牌、登录与用户、MCP 和助手自身（防递归）。
+CALL_DENY_PREFIXES = (*api_tokens.FULL_DENY_PREFIXES, api_tokens.MCP_PATH)
+MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+class Caller:
+    """用调用者自己的凭据回调本进程的接口。"""
+
+    def __init__(self, *, authorization: str | None = None, cookie: str | None = None, timeout: float = 120.0):
+        self.headers: dict[str, str] = {"X-InfoHub-Agent": "1"}
+        if authorization:
+            self.headers["Authorization"] = authorization
+        if cookie:
+            self.headers["Cookie"] = cookie
+        self.timeout = timeout
+        # 这一轮里改过数据没有：网页据此决定要不要刷新侧栏。
+        self.mutated = False
+
+    def request(self, method: str, path: str, *, params: dict | None = None, body: Any = None) -> Any:
+        method = method.upper()
+        params = {k: v for k, v in (params or {}).items() if v is not None and v != ""}
+        try:
+            with httpx.Client(base_url=SELF_URL, timeout=self.timeout, headers=self.headers) as client:
+                resp = client.request(method, path, params=params, json=body if method in MUTATING else None)
+        except httpx.HTTPError as exc:
+            return {"error": f"接口调用失败：{type(exc).__name__}: {exc}"}
+        if method in MUTATING and resp.status_code < 400:
+            self.mutated = True
+        if resp.status_code == 204:
+            return {"ok": True}
+        ctype = resp.headers.get("content-type", "")
+        if "application/json" in ctype:
+            try:
+                data = resp.json()
+            except ValueError:
+                data = resp.text
+        elif ctype.startswith("text/"):
+            data = resp.text[:MAX_RESULT_CHARS]
+        else:
+            data = {"content_type": ctype, "bytes": len(resp.content), "note": "二进制内容，未返回"}
+        if resp.status_code >= 400:
+            detail = data.get("detail") if isinstance(data, dict) else data
+            return {"error": detail if isinstance(detail, str) else json.dumps(detail, ensure_ascii=False)[:2000],
+                    "status": resp.status_code}
+        return data
+
+
+@dataclass(frozen=True)
+class HubTool:
+    name: str
+    title: str
+    description: str
+    params: dict
+    # 有其中任一权限的令牌才在 MCP 里看得到这个工具（实际放不放行还是由接口自己的权限检查决定）。
+    scopes: tuple[str, ...]
+    run: Callable[[Caller, dict], Any]
+    destructive: bool = False
+    read_only: bool = False
+    extra: dict = field(default_factory=dict)
+    # 多用户（2026-12-05）：谁能看到这个工具。user = 任何登录用户（阅读器），creator = 创作者会员，admin = 管理员。
+    level: str = "user"
+
+    def schema(self) -> dict:
+        return {"type": "object", "properties": self.params.get("properties", {}),
+                "required": self.params.get("required", []), "additionalProperties": False}
+
+    def describe(self) -> dict:
+        return {"name": self.name, "title": self.title, "description": self.description, "inputSchema": self.schema(),
+                "scopes": list(self.scopes), "level": self.level, "destructive": self.destructive, "readOnly": self.read_only}
+
+
+def _obj(properties: dict, required: list[str] | None = None) -> dict:
+    return {"properties": properties, "required": required or []}
+
+
+S = {"type": "string"}
+I = {"type": "integer"}
+B = {"type": "boolean"}
+
+
+def _clip(text: str | None, n: int) -> str | None:
+    if not text:
+        return text
+    return text if len(text) <= n else text[:n] + "…"
+
+
+def _slim_feed(f: dict) -> dict:
+    return {k: f.get(k) for k in ("id", "kind", "title", "external_id", "folder", "is_active", "unread", "last_error",
+                                  "module_id") if k in f}
+
+
+def _slim_entry(e: dict, text: int = 0) -> dict:
+    out = {k: e.get(k) for k in ("id", "feed_id", "feed_title", "title", "title_translated", "url", "published_at",
+                                 "is_read", "is_starred", "pain_score") if k in e}
+    if e.get("summary"):
+        out["summary"] = _clip(e["summary"], 600)
+    if text:
+        out["content_text"] = _clip(e.get("page_content_text") or e.get("content_text") or "", text)
+    return out
+
+
+# ---------------------------------------------------------------- 工具实现
+def _search_catalog(c: Caller, a: dict) -> Any:
+    data = c.request("GET", "/api/catalog/feeds", params={
+        "q": a.get("query", ""), "tag": a.get("tag"), "lang": a.get("lang"), "type": a.get("type"),
+        "limit": min(int(a.get("limit") or 12), 40),
+    })
+    if "error" in data:
+        return data
+    items = [{
+        "id": e["id"], "title": e["title"], "type": e["type"], "feed_url": e.get("feed_url"),
+        "site": e.get("site"), "tags": e.get("tags", [])[:5], "lang": e.get("lang"),
+        "description": _clip(e.get("description"), 160), "subscribed": e.get("subscribed"),
+        **({"route": e["route"], "required_params": e.get("required"), "params": e.get("params")} if e["type"] == "rsshub" else {}),
+    } for e in data["items"]]
+    return {"total": data["total"], "items": items}
+
+
+def _subscribe_catalog(c: Caller, a: dict) -> Any:
+    return c.request("POST", f"/api/catalog/feeds/{a['entry_id']}/subscribe", body={
+        "folder": a.get("folder"), "title": a.get("title"), "params": a.get("params") or {},
+    })
+
+
+def _add_feed(c: Caller, a: dict) -> Any:
+    out = c.request("POST", "/api/feeds", body={
+        "kind": a.get("kind") or "rss", "external_id": a["url"], "title": a.get("title"), "folder": a.get("folder"),
+    })
+    return _slim_feed(out) if isinstance(out, dict) and "id" in out else out
+
+
+def _discover(c: Caller, a: dict) -> Any:
+    return c.request("POST", "/api/feeds/discover", body={"url": a["url"]})
+
+
+def _list_folders(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/folders")
+    if isinstance(out, list):
+        return [{k: f.get(k) for k in ("id", "name", "icon", "feed_count")} for f in out]
+    return out
+
+
+def _create_folder(c: Caller, a: dict) -> Any:
+    return c.request("POST", "/api/folders", body={"name": a["name"], "icon": a.get("icon") or ""})
+
+
+def _update_folder(c: Caller, a: dict) -> Any:
+    body = {k: a[k] for k in ("name", "icon") if a.get(k) is not None}
+    return c.request("PATCH", f"/api/folders/{int(a['folder_id'])}", body=body)
+
+
+def _list_feeds(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/feeds")
+    if not isinstance(out, list):
+        return out
+    rows = [f for f in out if f.get("external_id") != "__seeded__"]
+    if a.get("kind"):
+        rows = [f for f in rows if f.get("kind") == a["kind"]]
+    if "folder" in a and a["folder"] is not None:
+        want = a["folder"] or None
+        rows = [f for f in rows if (f.get("folder") or None) == want]
+    if a.get("only_errors"):
+        rows = [f for f in rows if f.get("last_error")]
+    q = (a.get("query") or "").strip().lower()
+    if q:
+        rows = [f for f in rows if q in (f.get("title") or "").lower() or q in (f.get("external_id") or "").lower()]
+    limit = min(int(a.get("limit") or 200), 500)
+    return {"total": len(rows), "feeds": [_slim_feed(f) for f in rows[:limit]]}
+
+
+def _update_feed(c: Caller, a: dict) -> Any:
+    body = {k: a[k] for k in ("title", "folder", "is_active", "ai_page_enabled", "pain_scan", "icon") if k in a}
+    out = c.request("PATCH", f"/api/feeds/{int(a['feed_id'])}", body=body)
+    return _slim_feed(out) if isinstance(out, dict) and "id" in out else out
+
+
+def _move_feeds(c: Caller, a: dict) -> Any:
+    done, failed = [], []
+    for fid in a.get("feed_ids") or []:
+        out = c.request("PATCH", f"/api/feeds/{int(fid)}", body={"folder": a.get("folder") or ""})
+        (failed if isinstance(out, dict) and "error" in out else done).append(
+            {"id": fid, **({"error": out["error"]} if isinstance(out, dict) and "error" in out else {})})
+    return {"moved": len(done), "folder": a.get("folder") or "（未分组）", "failed": failed}
+
+
+def _delete_feed(c: Caller, a: dict) -> Any:
+    return c.request("DELETE", f"/api/feeds/{int(a['feed_id'])}")
+
+
+def _list_entries(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/entries", params={
+        "feed_id": a.get("feed_id"), "folder": a.get("folder"), "search": a.get("search"),
+        "unread_only": "true" if a.get("unread_only") else None, "starred_only": "true" if a.get("starred_only") else None,
+        "limit": min(int(a.get("limit") or 20), 60),
+    })
+    return [_slim_entry(e) for e in out] if isinstance(out, list) else out
+
+
+def _get_entry(c: Caller, a: dict) -> Any:
+    out = c.request("GET", f"/api/entries/{int(a['entry_id'])}")
+    return _slim_entry(out, text=int(a.get("max_chars") or 6000)) if isinstance(out, dict) and "id" in out else out
+
+
+def _entry_action(action: str) -> Callable[[Caller, dict], Any]:
+    def run(c: Caller, a: dict) -> Any:
+        out = c.request("POST", f"/api/entries/{int(a['entry_id'])}/{action}")
+        if isinstance(out, dict) and "id" in out:
+            return _slim_entry(out, text=2000)
+        return out
+    return run
+
+
+def _mark_entries(c: Caller, a: dict) -> Any:
+    ids = [int(x) for x in a.get("entry_ids") or []]
+    out = []
+    for eid in ids:
+        body = {k: a[k] for k in ("is_read", "is_starred") if k in a}
+        r = c.request("PATCH", f"/api/entries/{eid}", body=body)
+        out.append({"id": eid, "ok": not (isinstance(r, dict) and "error" in r)})
+    return {"updated": sum(1 for r in out if r["ok"]), "results": out}
+
+
+def _list_reports(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/reports")
+    if isinstance(out, list):
+        return [{k: r.get(k) for k in ("date", "status", "headline", "entry_count", "generated_at", "error")} for r in out[: int(a.get("limit") or 14)]]
+    return out
+
+
+def _get_report(c: Caller, a: dict) -> Any:
+    return c.request("GET", f"/api/reports/{a['day']}")
+
+
+def _list_endpoints(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/integrations/api/catalog")
+    if not isinstance(out, dict) or "endpoints" not in out:
+        return out
+    q = (a.get("keyword") or "").strip().lower()
+    rows = [e for e in out["endpoints"] if not q or q in (e["path"] + " " + e.get("summary", "") + " " + e.get("tag", "")).lower()]
+    rows = [e for e in rows if not e["path"].startswith(CALL_DENY_PREFIXES)]
+    return {"total": len(rows), "endpoints": [
+        {"method": e["method"], "path": e["path"], "summary": e.get("summary", ""), "tag": e.get("tag", "")} for e in rows[:80]
+    ], "hint": "参数和请求体的详细结构见 GET /api/integrations/api/openapi.json；也可以直接 call_api 试，错误信息会说明缺什么。"}
+
+
+def _call_api(c: Caller, a: dict) -> Any:
+    method = str(a.get("method") or "GET").upper()
+    path = "/" + str(a.get("path") or "").lstrip("/")
+    if not path.startswith("/api/"):
+        path = "/api" + path
+    if method not in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
+        return {"error": "method 只能是 GET / POST / PUT / PATCH / DELETE"}
+    if path.startswith(CALL_DENY_PREFIXES) or ".." in path:
+        return {"error": "这个接口不对 Agent 开放（令牌管理、登录与用户、MCP 和助手自身）"}
+    out = c.request(method, path, params=a.get("query") or None, body=a.get("body"))
+    text = json.dumps(out, ensure_ascii=False, default=str)
+    if len(text) > MAX_RESULT_CHARS:
+        return {"truncated": True, "chars": len(text), "preview": text[:MAX_RESULT_CHARS]}
+    return out
+
+
+def _slim_task(t: dict) -> dict:
+    return {k: t.get(k) for k in ("id", "kind", "title", "status", "error", "created_at", "finished_at",
+                                  "desk_status", "targets", "published") if k in t}
+
+
+def _list_create_tasks(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/createhub/tasks", params={"limit": min(int(a.get("limit") or 20), 100)})
+    return [_slim_task(t) for t in out] if isinstance(out, list) else out
+
+
+def _get_create_task(c: Caller, a: dict) -> Any:
+    return c.request("GET", f"/api/createhub/tasks/{int(a['task_id'])}")
+
+
+def _list_desk(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/desk", params={"view": a.get("view") or "review", "limit": min(int(a.get("limit") or 30), 100)})
+    if isinstance(out, dict) and "items" in out:
+        return {"views": out.get("views"), "items": [_slim_task(t) for t in out["items"]]}
+    return out
+
+
+def _approve_desk(c: Caller, a: dict) -> Any:
+    body = {"publish": bool(a.get("publish", True))}
+    if a.get("targets"):
+        body["targets"] = a["targets"]
+    out = c.request("POST", f"/api/desk/{int(a['task_id'])}/approve", body=body)
+    return _slim_task(out) if isinstance(out, dict) and "id" in out else out
+
+
+def _list_accounts(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/accounts")
+    if isinstance(out, dict) and isinstance(out.get("accounts"), list):
+        return [{k: x.get(k) for k in ("id", "platform", "key", "name", "logged_in", "is_default") if k in x}
+                for x in out["accounts"]]
+    return out
+
+
+def _list_publish_log(c: Caller, a: dict) -> Any:
+    return c.request("GET", "/api/publish/log", params={"limit": min(int(a.get("limit") or 30), 100)})
+
+
+# ---------------------------------------------------------------- 注册表
+RW_CHANNELS = ("channels", "record", "full")
+READ = ("read", "full")
+
+TOOLS: tuple[HubTool, ...] = (
+    HubTool(
+        "search_feed_catalog", "搜索订阅源目录",
+        "在 InfoHub 内置的订阅源目录里找 RSS 源（八千多条：RSSHub 路由、中文独立博客、科技/AI 精选、工程博客等）。"
+        "关键词空格分隔、每个词都要命中；中文英文都试试（例如「AI」「machine learning」「机器之心」）。"
+        "返回的 id 交给 subscribe_from_catalog 订阅；type=rsshub 且 required_params 非空的，订阅时要给 params。",
+        _obj({"query": {**S, "description": "关键词"}, "tag": {**S, "description": "按标签筛：精选、AI、科技、编程、中文、个人博客、论文……"},
+              "lang": {**S, "enum": ["zh", "en"]}, "type": {**S, "enum": ["feed", "rsshub"]},
+              "limit": {**I, "description": "返回条数，默认 12，最多 40"}}),
+        ("read", "channels", "full"), _search_catalog, read_only=True,
+    ),
+    HubTool(
+        "subscribe_from_catalog", "从目录订阅",
+        "把目录里的一条订阅进 InfoHub，放进指定分组（分组不存在会自动新建）。已经订阅过会返回 409。",
+        _obj({"entry_id": {**S, "description": "search_feed_catalog 返回的 id"},
+              "folder": {**S, "description": "分组名"}, "title": {**S, "description": "自定义名称，可省略"},
+              "params": {"type": "object", "additionalProperties": {"type": "string"},
+                         "description": "RSSHub 路由参数，例如 {\"user\": \"DIYgod\"}"}}, ["entry_id"]),
+        RW_CHANNELS, _subscribe_catalog,
+    ),
+    HubTool(
+        "discover_feed", "从网址发现 RSS",
+        "给一个网站地址，找出它的 RSS/Atom 地址。目录里搜不到的网站用这个。",
+        _obj({"url": {**S, "description": "网站地址"}}, ["url"]), ("channels", "full"), _discover, read_only=True,
+    ),
+    HubTool(
+        "add_feed", "添加订阅",
+        "直接按地址添加一个渠道。kind 默认 rss；也可以是 twitter（X 用户名）、website（网页订阅）等。",
+        _obj({"url": {**S, "description": "RSS 地址；kind=twitter 时是 X 用户名"},
+              "kind": {**S, "enum": ["rss", "website", "twitter", "x_search", "hackernews", "github_trending", "reddit", "telegram", "v2ex"]},
+              "folder": S, "title": S}, ["url"]),
+        RW_CHANNELS, _add_feed,
+    ),
+    HubTool("list_folders", "列出分组", "列出所有分组（id、名称、图标、渠道数）。", _obj({}),
+            ("read", "channels", "record", "full"), _list_folders, read_only=True),
+    HubTool("create_folder", "新建分组", "新建一个分组。icon 是一个 emoji，可省略。",
+            _obj({"name": S, "icon": S}, ["name"]), ("record", "full"), _create_folder),
+    HubTool("update_folder", "修改分组", "改分组的名字或图标（改名会带着里面的渠道一起改）。",
+            _obj({"folder_id": I, "name": S, "icon": S}, ["folder_id"]), ("record", "full"), _update_folder),
+    HubTool(
+        "list_feeds", "列出订阅",
+        "列出已添加的渠道。folder 传空字符串表示「未分组」；only_errors=true 只看抓取报错的。",
+        _obj({"kind": S, "folder": {**S, "description": "分组名；空字符串=未分组"}, "query": S,
+              "only_errors": B, "limit": I}),
+        ("read", "channels", "full"), _list_feeds, read_only=True,
+    ),
+    HubTool(
+        "update_feed", "修改订阅", "改一个渠道的名称、分组、启停、AI 页面或痛点扫描开关。folder 传空字符串=移出分组。",
+        _obj({"feed_id": I, "title": S, "folder": S, "is_active": B, "ai_page_enabled": B, "pain_scan": B, "icon": S}, ["feed_id"]),
+        RW_CHANNELS, _update_feed,
+    ),
+    HubTool(
+        "move_feeds", "批量移动分组", "把多个渠道一次移到同一个分组（不存在会新建；空字符串=未分组）。AI 自动分组用它。",
+        _obj({"feed_ids": {"type": "array", "items": I}, "folder": S}, ["feed_ids", "folder"]),
+        RW_CHANNELS, _move_feeds,
+    ),
+    HubTool("delete_feed", "删除订阅", "删除一个渠道和它抓到的内容。不可撤销：必须先得到用户明确同意。",
+            _obj({"feed_id": I}, ["feed_id"]), ("full",), _delete_feed, destructive=True),
+    HubTool(
+        "list_entries", "列出文章", "按渠道、分组、关键词列出最近的文章（最新在前）。",
+        _obj({"feed_id": I, "folder": S, "search": S, "unread_only": B, "starred_only": B, "limit": I}),
+        READ, _list_entries, read_only=True,
+    ),
+    HubTool("get_entry", "读一篇文章", "取一篇文章的正文（纯文本，默认最多 6000 字）。",
+            _obj({"entry_id": I, "max_chars": I}, ["entry_id"]), READ, _get_entry, read_only=True),
+    HubTool("summarize_entry", "AI 摘要", "用设置里的摘要模型给文章生成摘要并保存。",
+            _obj({"entry_id": I}, ["entry_id"]), ("full",), _entry_action("summarize")),
+    HubTool("translate_entry", "翻译文章", "把文章翻译成中文并保存。",
+            _obj({"entry_id": I}, ["entry_id"]), ("full",), _entry_action("translate")),
+    HubTool("fetch_entry_content", "抓取全文", "重新抓取文章原网页的正文（RSS 只给了摘要时用）。",
+            _obj({"entry_id": I}, ["entry_id"]), ("full",), _entry_action("fetch-content")),
+    HubTool("mark_entries", "标记文章", "批量把文章标成已读/未读、加星/取消加星。",
+            _obj({"entry_ids": {"type": "array", "items": I}, "is_read": B, "is_starred": B}, ["entry_ids"]),
+            ("full",), _mark_entries),
+    HubTool("list_reports", "列出日报", "最近的日报（日期、状态、标题）。", _obj({"limit": I}), READ, _list_reports,
+            read_only=True, level="admin"),
+    HubTool("get_report", "读日报", "取某一天的日报全文。day 形如 2026-12-03。",
+            _obj({"day": S}, ["day"]), READ, _get_report, read_only=True, level="admin"),
+    # -- 创作者：成片任务、稿件台、发布 -----------------------------------------
+    HubTool("list_create_tasks", "列出成片任务", "最近的视频任务（状态、标题、失败原因）。只看得到自己的。",
+            _obj({"limit": I}), ("generate", "full"), _list_create_tasks, read_only=True, level="creator"),
+    HubTool("get_create_task", "看成片任务", "一条视频任务的详情。",
+            _obj({"task_id": I}, ["task_id"]), ("generate", "full"), _get_create_task, read_only=True, level="creator"),
+    HubTool("list_desk", "列出稿件台", "稿件台里的成片：view = making（出片中）/ review（待确认）/ approved（已通过）/ published / rejected。",
+            _obj({"view": S, "limit": I}), ("generate", "publish_read", "full"), _list_desk, read_only=True, level="creator"),
+    HubTool("approve_and_publish", "通过并发布",
+            "把稿件台里一条成片标为通过，并排进发布队列。targets 是 {平台: 账号key}，不给就用稿件上已有的目标。"
+            "发布不可撤销：必须先得到用户明确同意。",
+            _obj({"task_id": I, "targets": {"type": "object", "additionalProperties": S}, "publish": B}, ["task_id"]),
+            ("publish", "full"), _approve_desk, destructive=True, level="creator"),
+    HubTool("list_publish_accounts", "列出发布账号", "自己绑定的各平台发布账号（平台、账号 key、是否登录着）。",
+            _obj({}), ("publish_read", "full"), _list_accounts, read_only=True, level="creator"),
+    HubTool("list_publish_log", "发布记录", "最近的发布记录（发到哪、成没成功、链接）。",
+            _obj({"limit": I}), ("publish_read", "full"), _list_publish_log, read_only=True, level="creator"),
+    HubTool(
+        "list_api_endpoints", "列出全部接口",
+        "列出 InfoHub 当前凭据能调用的全部 HTTP 接口（方法、路径、说明），可按关键词筛。专门工具没覆盖的功能先用它找接口，再用 call_api 调。",
+        _obj({"keyword": {**S, "description": "按路径/说明/分类筛，例如 feeds、report、publish"}}),
+        tuple(api_tokens.SCOPES), _list_endpoints, read_only=True,
+    ),
+    HubTool(
+        "call_api", "调用任意接口",
+        "直接调用 InfoHub 的任意 HTTP 接口（路径以 /api/ 开头，路径参数直接写进路径）。GET 的参数放 query，其余放 body。"
+        "删除和发布这类不可撤销的操作必须先得到用户明确同意。",
+        _obj({"method": {**S, "enum": ["GET", "POST", "PUT", "PATCH", "DELETE"]}, "path": S,
+              "query": {"type": "object"}, "body": {"description": "JSON 请求体"}}, ["method", "path"]),
+        tuple(api_tokens.SCOPES), _call_api, destructive=True,
+    ),
+)
+BY_NAME = {t.name: t for t in TOOLS}
+
+
+LEVELS = ("user", "creator", "admin")
+
+
+def level_of(principal) -> str:
+    """Principal → 能看到哪一层的工具。没有 principal 按最低一层算（不再默认全部）。"""
+    if principal is None:
+        return "user"
+    if getattr(principal, "is_admin", False):
+        return "admin"
+    return "creator" if getattr(principal, "creator", False) else "user"
+
+
+def visible(scopes: frozenset[str] | None, level: str = "user") -> list[HubTool]:
+    """这个凭据在工具列表里能看到哪些：令牌的权限（网页会话 scopes=None 不限）× 用户的能力层级。"""
+    rank = LEVELS.index(level) if level in LEVELS else 0
+    return [
+        t for t in TOOLS
+        if LEVELS.index(t.level) <= rank and (scopes is None or set(t.scopes) & scopes)
+    ]
+
+
+def run(caller: Caller, name: str, args: dict | None) -> Any:
+    tool = BY_NAME.get(name)
+    if tool is None:
+        return {"error": f"没有这个工具：{name}"}
+    try:
+        return tool.run(caller, dict(args or {}))
+    except (KeyError, TypeError, ValueError) as exc:
+        return {"error": f"参数不对：{type(exc).__name__}: {exc}"}

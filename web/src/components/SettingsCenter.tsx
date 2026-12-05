@@ -13,12 +13,19 @@ import EngineSettings from './EngineSettings'
 import AccountsPage from './Accounts'
 import ModulesPage from './Modules'
 import IntegrationSettings from './IntegrationSettings'
+import { ApiDocs, McpSettings } from './DeveloperSettings'
+import FeedCatalog from './FeedCatalog'
+import AgentPanel from './AgentPanel'
 import HotkeyRecorder from './HotkeyRecorder'
 import { formatHotkey } from '../lib/hotkey'
 import { HOME_CARDS } from './Home'
 import { AddFeed, GroupEditor, ModuleEditor, NewGroup, NewModule, SIDEBAR_MODULES } from './Sidebar'
 import SocialAccounts from './SocialAccounts'
 import AIPageSources from './AIPageSources'
+import { useAuth } from './Auth'
+import { planLabel } from './PlanPage'
+import { isAdmin } from '../lib/authApi'
+import { isAndroidApp } from '../lib/nativeApp'
 
 /**
  * 设置中心：左边一列模块，每个模块顶上一排标签页切换。
@@ -34,7 +41,7 @@ import AIPageSources from './AIPageSources'
 
 type Render =
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
-  | 'modules' | 'personal' | 'integrations' | 'social' | 'modfeeds' | 'modsettings'
+  | 'modules' | 'personal' | 'integrations' | 'social' | 'modfeeds' | 'modsettings' | 'mcp' | 'apidocs' | 'plan'
 
 interface TabDef {
   id: string
@@ -194,10 +201,24 @@ const MODULES: ModuleDef[] = [
     ],
   },
   {
+    id: 'plan', icon: '👑', label: '会员', desc: '套餐、到期时间、今天的用量；输兑换码开通或续费创作者。',
+    tabs: [{ id: 'plan', label: '我的会员', render: 'plan' }],
+  },
+  {
     id: 'profile', icon: '👤', label: '个人设置', desc: '',
     tabs: [
       { id: 'personal', label: '个人与用量', render: 'personal', personal: 'profile' },
+    ],
+  },
+  {
+    // 2026-12-03：InfoHub 的全部功能都是接口；外部 Agent 走 MCP 或直接调 HTTP，网页里有右侧的 AI 助手。
+    id: 'developer', icon: '🔌', label: '接口与 MCP',
+    desc: 'InfoHub 的每个功能都是接口：发令牌给外部 Agent，或用 MCP 直接接入；网页右侧的 AI 助手也在这里配模型。',
+    tabs: [
       { id: 'tokens', label: 'API 令牌', render: 'integrations' },
+      { id: 'mcp', label: 'MCP 接入', render: 'mcp' },
+      { id: 'apidocs', label: '接口目录', render: 'apidocs' },
+      { id: 'agent', label: 'AI 助手', group: 'agent', hint: 'AI 助手（网页右侧）用 InfoHub 的工具直接操作：找源、订阅、分组、读文章、调接口。模型必须支持工具调用。' },
     ],
   },
   {
@@ -245,8 +266,22 @@ const WORKSPACE_SECTIONS: Record<Mode, SectionDef[]> = {
     { label: '发布', modules: ['publish'] },
   ],
 }
-const SHARED_SECTION: SectionDef = { label: '账户与系统', modules: ['profile', 'providers', 'github', 'platform', 'ui', 'other'] }
+const SHARED_SECTION: SectionDef = { label: '账户与系统', modules: ['plan', 'profile', 'developer', 'providers', 'github', 'platform', 'ui', 'other'] }
 const WORKSPACE_LABEL: Record<Mode, string> = { infohub: 'InfoHub', createhub: 'CreateHub', publishhub: 'PublishHub' }
+
+/**
+ * 非管理员（2026-12-05）能看到的设置页：自己的订阅 / 分组 / 自建模块、界面、个人、会员；
+ * 「接口与 MCP」只在 App 里出现（Agent 令牌只在 App 里发）。服务端的全站设置一概不给。
+ */
+function memberTabAllowed(moduleId: string, tabId: string): boolean {
+  if (moduleId.startsWith('mod:')) return tabId === 'feeds' || tabId === 'manage'
+  const allowed: Record<string, string[]> = {
+    sources: ['feeds', 'groups'], rss: ['feeds'], social: ['feeds'], profile: ['personal'], plan: ['plan'],
+    ui: ['home', 'sidebar', 'look'],
+    developer: isAndroidApp() ? ['tokens', 'mcp', 'apidocs'] : [],
+  }
+  return (allowed[moduleId] ?? []).includes(tabId)
+}
 
 /** 这个设置模块属于哪个工作区；共用的（账户与系统）返回 null。 */
 function workspaceOf(moduleId: string): Mode | null {
@@ -260,6 +295,7 @@ function workspaceOf(moduleId: string): Mode | null {
 /** 老链接 / 老按钮里的模块 id：twitter、design 拆进了社交媒体和自建模块。 */
 function legacyModule(id: string | undefined, modules: SourceModule[], feeds: Feed[]): string | undefined {
   if (id === 'twitter') return 'social'
+  if (id === 'tokens' || id === 'integrations') return 'developer'
   if (id === 'design') {
     const designModule = feeds.find((f) => f.kind === 'design' && f.module_id)?.module_id
     return designModule && modules.some((m) => m.id === designModule) ? `mod:${designModule}` : 'collect'
@@ -294,6 +330,10 @@ export default function SettingsCenter({
   initialModule: requestedModule, initialTab, openRequest, feeds, folders, modules: sourceModules, workspace, config, prefs, onPrefChange,
   onFeedsChanged, onSaved, onCreateChanged,
 }: Props) {
+  const { me, openPlan } = useAuth()
+  const admin = isAdmin(me)
+  // 非管理员只有 InfoHub 这一块的设置（加上共用的）。
+  if (!admin) workspace = 'infohub'
   const initialModule = legacyModule(requestedModule, sourceModules, feeds)
   const firstOf = (ws: Mode) => WORKSPACE_SECTIONS[ws][0].modules[0]
   const [fields, setFields] = useState<SettingField[] | null>(null)
@@ -333,6 +373,11 @@ export default function SettingsCenter({
   }
 
   useEffect(() => {
+    if (!admin) {
+      // 全站设置只有管理员能看能改；普通用户这里没有服务端字段。
+      setFields([])
+      return
+    }
     api
       .settings()
       .then((f) => {
@@ -369,6 +414,11 @@ export default function SettingsCenter({
       ],
     }))
     const base = MODULES.map((m) => (m.id === 'collect' && designHome ? { ...m, tabs: m.tabs.filter((t) => t.id !== 'design') } : m))
+    if (!admin) {
+      return [...base, ...own]
+        .map((m) => ({ ...m, tabs: m.tabs.filter((t) => memberTabAllowed(m.id, t.id)) }))
+        .filter((m) => m.tabs.length > 0)
+    }
     const leftover = (fields ?? []).filter((f) => !claimed.has(f.key) && !groups.has(f.group))
     if (!leftover.length) return [...base, ...own]
     const extraGroups = [...new Set(leftover.map((f) => f.group))]
@@ -383,7 +433,7 @@ export default function SettingsCenter({
         tabs: extraGroups.map((g) => ({ id: g, label: GROUP_LABEL[g] ?? g, group: g })),
       },
     ]
-  }, [fields, sourceModules, feeds])
+  }, [fields, sourceModules, feeds, admin])
 
   const claimedKeys = useMemo(() => {
     const s = new Set<string>()
@@ -443,6 +493,22 @@ export default function SettingsCenter({
     }
   }
 
+  // 右侧 AI 助手（2026-12-03）：渠道相关的页面都有；开关记在这个浏览器里，宽屏默认打开。
+  // AI 助手用的是站点的模型额度：只给管理员。
+  const agentHere = admin && (['rss', 'sources', 'social'].includes(module.id) || module.id.startsWith('mod:'))
+  const [agentOpen, setAgentOpen] = useState(() => {
+    try {
+      const saved = window.localStorage.getItem('infohub.agentPanel')
+      return saved ? saved === '1' : window.innerWidth >= 1280
+    } catch {
+      return window.innerWidth >= 1280
+    }
+  })
+  const toggleAgent = (open: boolean) => {
+    setAgentOpen(open)
+    try { window.localStorage.setItem('infohub.agentPanel', open ? '1' : '0') } catch { /* 隐私模式 */ }
+  }
+
   const serverModule = (m: ModuleDef) => m.tabs.some((t) => !t.render || t.render === 'fields')
   const render = tab.render ?? 'fields'
 
@@ -451,14 +517,14 @@ export default function SettingsCenter({
       {/* ---- 侧栏：模块 ---- */}
       <aside className="settings-navigation flex w-52 shrink-0 flex-col overflow-y-auto border-r border-line bg-surface-alt/30 py-3">
         <p className="px-4 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">设置中心</p>
-        <div className="settings-workspaces" role="tablist" aria-label="哪个工作区的设置">
+        {admin && <div className="settings-workspaces" role="tablist" aria-label="哪个工作区的设置">
           {(Object.keys(WORKSPACE_LABEL) as Mode[]).map((w) => (
             <button key={w} role="tab" aria-selected={w === ws} onClick={() => switchWs(w)} className={w === ws ? 'is-active' : ''}
               title={`${WORKSPACE_LABEL[w]} 的设置`}>
               {WORKSPACE_LABEL[w].replace('Hub', '')}
             </button>
           ))}
-        </div>
+        </div>}
         {[...WORKSPACE_SECTIONS[ws], SHARED_SECTION].map(({ label, modules: ids, channels }) => <Fragment key={label}>
           <div className="settings-section-label flex items-center">
             <span className="flex-1">{label}</span>
@@ -510,6 +576,11 @@ export default function SettingsCenter({
               </h2>
               {module.desc && <p className="mt-0.5 truncate text-xs text-ink-soft">{module.desc}</p>}
             </div>
+            {agentHere && !agentOpen && (
+              <button onClick={() => toggleAgent(true)} className="agent-open-btn" title="打开 AI 助手：自动找源、订阅、分组">
+                <Icon name="sparkles" size={14} />AI 助手
+              </button>
+            )}
             {saved && <span className="text-xs text-ok">已保存</span>}
             {dirtyKeys.length > 0 && !saved && (
               <span className="text-xs text-ink-soft">{dirtyKeys.length} 项未保存</span>
@@ -540,7 +611,8 @@ export default function SettingsCenter({
           </nav>
         </header>
 
-        <div className="flex-1 overflow-y-auto">
+        <div className="flex min-h-0 flex-1">
+        <div className="min-w-0 flex-1 overflow-y-auto">
           {error && <p className="px-6 py-3 text-sm text-accent">{error}</p>}
 
           {render === 'fields' && (
@@ -608,7 +680,9 @@ export default function SettingsCenter({
             onChanged={onFeedsChanged} />}
           {render === 'modsettings' && module.source && <ModuleEditor module={module.source} onChanged={onFeedsChanged}
             onDeleted={() => { onFeedsChanged(); setModuleId('sources') }} />}
-          {render === 'integrations' && <IntegrationSettings />}
+          {render === 'integrations' && <div className="mx-auto w-full max-w-3xl px-4 pb-10 pt-2"><IntegrationSettings /></div>}
+          {render === 'mcp' && <div className="mx-auto w-full max-w-3xl px-4 pb-10 pt-2"><McpSettings onGoTokens={() => setTab('tokens')} /></div>}
+          {render === 'apidocs' && <div className="mx-auto w-full max-w-3xl px-4 pb-10 pt-2"><ApiDocs /></div>}
 
           {render === 'modules' && (
             <ModulesPage
@@ -621,6 +695,19 @@ export default function SettingsCenter({
 
           {render === 'aiproviders' && <AIProviders />}
           {render === 'personal' && <Personal key={tab.personal} section={tab.personal ?? 'profile'} />}
+          {render === 'plan' && (
+            <div className="mx-auto w-full max-w-3xl space-y-3 px-4 pb-10 pt-2 text-sm">
+              <p>当前套餐：<b>{planLabel(me)}</b>
+                {me.creator && me.role !== 'admin' && me.plan_expires_at && <span className="text-ink-soft">，到期 {me.plan_expires_at.slice(0, 10)}</span>}
+              </p>
+              {me.role !== 'admin' && me.limits && (
+                <p className="text-xs text-ink-soft">订阅上限 {me.limits.max_feeds ?? '不限'} 个源 · 每天手动 AI {me.limits.ai_daily ?? '不限'} 次</p>
+              )}
+              <button className="rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90" onClick={() => openPlan()}>
+                {me.role === 'admin' ? '查看会员页' : me.creator ? '续费 / 输入兑换码' : '升级创作者 / 输入兑换码'}
+              </button>
+            </div>
+          )}
 
           {render === 'beatreel' && (
             <div className="mx-auto w-full max-w-2xl px-5 py-4 pb-10">
@@ -724,6 +811,10 @@ export default function SettingsCenter({
             </div>
           )}
         </div>
+        {agentHere && agentOpen && (
+          <AgentPanel page={module.id.startsWith('mod:') ? 'sources' : module.id} onMutated={onFeedsChanged} onClose={() => toggleAgent(false)} />
+        )}
+        </div>
       </div>
     </section>
   )
@@ -788,6 +879,8 @@ function FeedTable({ feeds, folders, config, group, onGroup, onChanged, module, 
   const [selected, setSelected] = useState<Set<number>>(new Set())
   const [busy, setBusy] = useState(false)
   const [adding, setAdding] = useState(false)
+  // RSS 页：「已订阅」和「发现订阅源」两种模式（2026-12-03）。
+  const [discover, setDiscover] = useState(false)
   const ctx = useContextMenu()
 
   const visible = useMemo(() => feeds.filter((f) => f.external_id !== '__seeded__' &&
@@ -852,6 +945,19 @@ function FeedTable({ feeds, folders, config, group, onGroup, onChanged, module, 
 
   return (
     <div className="channel-manager">
+      {module === 'rss' && (
+        <div className="feed-mode-switch" role="tablist" aria-label="已订阅或发现新的订阅源">
+          <button role="tab" aria-selected={!discover} className={!discover ? 'is-active' : ''} onClick={() => setDiscover(false)}>
+            <Icon name="rss" size={14} />已订阅<span>{visible.length}</span>
+          </button>
+          <button role="tab" aria-selected={discover} className={discover ? 'is-active' : ''} onClick={() => setDiscover(true)}>
+            <Icon name="compass" size={14} />发现订阅源<span>8000+</span>
+          </button>
+        </div>
+      )}
+      {discover ? (
+        <FeedCatalog initialQuery={query} folders={folders} defaultFolder={group === '*' ? '' : group} onChanged={onChanged} />
+      ) : <>
       <div className="channel-manager-toolbar">
         <label className="channel-search"><Icon name="search" size={15} />
           <input
@@ -859,7 +965,7 @@ function FeedTable({ feeds, folders, config, group, onGroup, onChanged, module, 
             aria-label="搜索渠道"
             value={query}
             onChange={(e) => { setQuery(e.target.value); setSelected(new Set()) }}
-            placeholder={module === 'rss' ? '搜索已添加的 RSS' : sourceModule ? '搜索这个模块的网站' : '搜索渠道'}
+            placeholder={module === 'rss' ? '搜索已添加的 RSS（想找新的源，点上面「发现订阅源」）' : sourceModule ? '搜索这个模块的网站' : '搜索渠道'}
           />
         </label>
         {module !== 'rss' && module !== 'design' && !allDesign && <select aria-label="渠道类型" value={kind} onChange={(e) => { setKind(e.target.value as '' | FeedKind); setSelected(new Set()) }} className={SELECT}>
@@ -893,6 +999,12 @@ function FeedTable({ feeds, folders, config, group, onGroup, onChanged, module, 
         onCancel={() => setAdding(false)}
         onDone={() => { setAdding(false); onChanged() }}
       />}
+      {module === 'rss' && query.trim() && (
+        <button className="feed-discover-hint" onClick={() => setDiscover(true)}>
+          <Icon name="compass" size={14} />
+          {rows.length ? '没找到想要的？' : '已订阅里没有。'}在 8000+ 个订阅源里搜「{query.trim()}」<Icon name="arrow" size={13} />
+        </button>
+      )}
       <div className="channel-manager-count">
         <span>{rows.length} {sourceModule ? '个网站' : '个渠道'}</span>
         {selected.size > 0 && (
@@ -1046,6 +1158,7 @@ function FeedTable({ feeds, folders, config, group, onGroup, onChanged, module, 
         </p>}
       </div>
       {ctx.menu}
+      </>}
     </div>
   )
 }

@@ -12,10 +12,10 @@ import json
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import Feed, FeedKind, Folder
+from ..models import Feed, FeedKind
 
 PRESET_DIR = Path(__file__).resolve().parent.parent / "presets"
 
@@ -41,36 +41,43 @@ def load(name: str) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def apply(db: Session, name: str) -> dict[str, int]:
-    """Add the preset's feeds that are missing. Returns counts."""
+def apply(db: Session, name: str, uid: int | None = None, *, privileged: bool = True) -> dict[str, int]:
+    """Add the preset's feeds that are missing from uid's subscriptions. Returns counts.
+
+    多用户后源全站共享：已有的源直接订上，没有才新建。uid 不给 = 主管理员（命令行脚本）。
+    privileged=False（免费用户）时不打开痛点扫描；超出套餐来源类型 / 数量的跳过。
+    """
+    from . import billing, tenancy
+
     preset = load(name)
     folder = (preset.get("folder") or "").strip() or None
     pain_scan = bool(preset.get("pain_scan"))
+    if uid is None:
+        uid = tenancy.primary_admin_id(db)
+    if uid is None:
+        raise RuntimeError("no admin user to own the preset feeds")
+    if folder:
+        tenancy.ensure_folder(db, uid, folder)
 
-    if folder and db.execute(select(Folder).where(Folder.name == folder)).scalar_one_or_none() is None:
-        last = db.scalar(select(func.max(Folder.sort_order)))
-        db.add(Folder(name=folder, sort_order=(last or 0) + 1))
-
-    order = db.scalar(select(func.max(Feed.sort_order)).where(Feed.folder == folder)) or 0
     added = skipped = 0
     for spec in preset.get("feeds") or []:
         kind = FeedKind(spec["kind"])
         external_id = str(spec["external_id"]).strip()
-        exists = db.execute(
-            select(Feed.id).where(Feed.kind == kind, Feed.external_id == external_id)
-        ).first()
-        if exists:
+        feed = db.scalar(select(Feed).where(Feed.kind == kind, Feed.external_id == external_id).limit(1))
+        if feed is not None and tenancy.get_sub(db, uid, feed.id) is not None:
             skipped += 1
             continue
-        order += 1
-        db.add(Feed(
-            kind=kind,
-            external_id=external_id,
-            title=spec.get("title") or external_id,
-            folder=folder,
-            sort_order=order,
-            pain_scan=bool(spec.get("pain_scan", pain_scan)),
-        ))
+        try:
+            billing.check_can_add_feed(db, uid, kind)
+        except Exception:  # noqa: BLE001 — 套餐外的直接跳过，不让整包失败
+            skipped += 1
+            continue
+        if feed is None:
+            feed = Feed(kind=kind, external_id=external_id, title=spec.get("title") or external_id)
+            db.add(feed)
+            db.flush()
+        tenancy.subscribe(db, uid, feed, folder=folder,
+                          pain_scan=privileged and bool(spec.get("pain_scan", pain_scan)))
         added += 1
     db.flush()
     return {"added": added, "skipped": skipped}

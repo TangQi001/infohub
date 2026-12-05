@@ -12,7 +12,6 @@ export default function IntegrationSettings() {
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const apiBase = window.location.origin + '/api'
 
   useEffect(() => {
     let open = true
@@ -76,8 +75,11 @@ export default function IntegrationSettings() {
           </div>
           <fieldset className="grid gap-2 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-medium">权限</legend>
-            {catalog?.scopes.some(scope => scope.id === 'channels') && <button type="button"
-              className="justify-self-start text-sm text-accent sm:col-span-2" onClick={() => setScopes(['channels'])}>只授权管理渠道</button>}
+            <div className="flex flex-wrap gap-3 text-sm text-accent sm:col-span-2">
+              {catalog?.scopes.some(scope => scope.id === 'full') && <button type="button" onClick={() => setScopes(['full'])}>给 Agent / MCP 用（完全访问）</button>}
+              {catalog?.scopes.some(scope => scope.id === 'channels') && <button type="button" onClick={() => setScopes(['channels'])}>只授权管理渠道</button>}
+              <button type="button" onClick={() => setScopes(['read'])}>只读</button>
+            </div>
             {catalog?.scopes.map(scope => (
               <label key={scope.id} className="flex items-start gap-2 rounded-lg border border-line p-3">
                 <input type="checkbox" className="mt-1 accent-accent" checked={scopes.includes(scope.id)}
@@ -86,6 +88,9 @@ export default function IntegrationSettings() {
               </label>
             ))}
           </fieldset>
+          {scopes.includes('full') && <p className="rounded-lg bg-accent/10 px-3 py-2 text-xs text-ink">
+            「完全访问」能调用管理员能用的全部接口（包括删除渠道、提交发布），只是不能再发令牌、不能管用户。只交给你信得过的 Agent，到期或不用了就撤销。
+          </p>}
           <button type="submit" disabled={!catalog || busy || !name.trim() || !scopes.length}
             className="rounded-lg bg-accent px-4 py-2 font-medium text-white disabled:opacity-50">生成令牌</button>
         </form>
@@ -119,25 +124,6 @@ export default function IntegrationSettings() {
         ))}
       </Section>
 
-      <Section title="接口目录">
-        <p className="break-all text-sm text-ink-soft">API 地址 <code>{apiBase}</code></p>
-        <p className="text-sm text-ink-soft">请求头 <code>{catalog?.auth ?? 'Authorization: Bearer <token>'}</code></p>
-        <p className="text-sm text-ink-soft">添加渠道用 <code>POST /api/feeds</code>，查找 RSS 用 <code>POST /api/feeds/discover</code>，支持的审美网站见 <code>GET /api/channels/design-sites</code>。</p>
-        {catalog && <div className="flex flex-wrap gap-4 text-sm text-accent">
-          <a href="/api/integrations/api/catalog" target="_blank" rel="noreferrer" className="hover:underline">JSON 接口目录</a>
-          <a href={catalog.openapi} target="_blank" rel="noreferrer" className="hover:underline">OpenAPI 说明</a>
-        </div>}
-        <details>
-          <summary className="cursor-pointer text-sm">查看全部接口</summary>
-          <ul className="mt-2 space-y-1">
-            {catalog?.endpoints.map(endpoint => (
-              <li key={endpoint.method + endpoint.path} className="flex flex-wrap items-baseline gap-x-2 text-sm">
-                <span className="font-semibold text-accent">{endpoint.method}</span><code className="break-all">{endpoint.path}</code>
-              </li>
-            ))}
-          </ul>
-        </details>
-      </Section>
     </div>
   )
 }

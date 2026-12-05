@@ -76,7 +76,7 @@ def translate_pending(db: Session, conf: dict, limit: int, max_chars: int) -> di
     rows = db.execute(
         select(Entry, Feed.kind)
         .join(Feed, Feed.id == Entry.feed_id)
-        .where(Entry.translated_at.is_(None))
+        .where(Entry.translated_at.is_(None), Entry.feed_id.in_(_paid_feeds()))
         .order_by(Entry.published_at.desc())
         .limit(limit)
     ).all()
@@ -137,4 +137,11 @@ def translate_pending(db: Session, conf: dict, limit: int, max_chars: int) -> di
 
 
 def pending_count(db: Session) -> int:
-    return db.scalar(select(func.count(Entry.id)).where(Entry.translated_at.is_(None))) or 0
+    return db.scalar(select(func.count(Entry.id)).where(Entry.translated_at.is_(None), Entry.feed_id.in_(_paid_feeds()))) or 0
+
+
+def _paid_feeds():
+    """后台自动翻译只做管理员 / 创作者订了的源：免费用户的源不在后台烧翻译额度（手动点翻译照样能用）。"""
+    from ..models import FeedSubscription
+    from .tenancy import privileged_users
+    return select(FeedSubscription.feed_id).where(FeedSubscription.user_id.in_(privileged_users()))

@@ -80,12 +80,16 @@ class Folder(Base):
     __tablename__ = "folders"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(120), unique=True)
+    # 多用户（2026-12-05）：分组是每个人自己的；名字在同一个人里唯一。
+    owner_id: Mapped[int | None] = mapped_column(Integer, index=True, default=None)
+    name: Mapped[str] = mapped_column(String(120))
     icon: Mapped[str] = mapped_column(String(16), default="")
     # Explicit ordering. The sidebar used to sort group names alphabetically,
     # which is an order nobody chose and nobody can change.
     sort_order: Mapped[int] = mapped_column(Integer, default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("owner_id", "name", name="uq_folder_owner_name"),)
 
 
 class ChannelModule(Base):
@@ -98,10 +102,112 @@ class ChannelModule(Base):
     __tablename__ = "channel_modules"
 
     id: Mapped[int] = mapped_column(primary_key=True)
-    name: Mapped[str] = mapped_column(String(60), unique=True)
+    owner_id: Mapped[int | None] = mapped_column(Integer, index=True, default=None)
+    name: Mapped[str] = mapped_column(String(60))
     icon: Mapped[str] = mapped_column(String(16), default="🧩")
     sort_order: Mapped[int] = mapped_column(Integer, default=0, index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("owner_id", "name", name="uq_channel_module_owner_name"),)
+
+
+class FeedSubscription(Base):
+    """谁订了哪个源（多用户，2026-12-05）。
+
+    Feed 是全站共享的「源」：同一个 RSS 只抓一次，翻译、AI 页面、痛点分数存在 Entry 上大家共用。
+    每个人自己的那部分——显示名、分组、排序、常用、图标、模块、暂停、两个耗 AI 的开关——都在这里。
+    Feed 上同名的老列（folder、sort_order……）只剩迁移前的历史值，阅读接口不再读它们。
+    """
+
+    __tablename__ = "feed_subscriptions"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    feed_id: Mapped[int] = mapped_column(ForeignKey("feeds.id", ondelete="CASCADE"), index=True)
+    # None = 用源本身的标题。
+    title: Mapped[str | None] = mapped_column(String(300), default=None)
+    folder: Mapped[str | None] = mapped_column(String(120), default=None)
+    sort_order: Mapped[int] = mapped_column(Integer, default=0)
+    is_favorite: Mapped[bool] = mapped_column(Boolean, default=False)
+    icon: Mapped[str | None] = mapped_column(String(1000), default=None)
+    module_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True)
+    pain_scan: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_page_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    ai_page_prompt: Mapped[str | None] = mapped_column(Text, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+    __table_args__ = (UniqueConstraint("user_id", "feed_id", name="uq_subscription_user_feed"),)
+
+
+class EntryState(Base):
+    """一个人对一篇文章的已读 / 收藏（多用户，2026-12-05）。没有这一行 = 未读、未收藏。"""
+
+    __tablename__ = "entry_states"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"), primary_key=True, index=True)
+    is_read: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_starred: Mapped[bool] = mapped_column(Boolean, default=False)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (Index("ix_entry_states_user_starred", "user_id", "is_starred"),)
+
+
+class Membership(Base):
+    """付费会员（2026-12-05）：现在只有一档「创作者」，到期时间之前算有效。没有这一行 = 免费用户。"""
+
+    __tablename__ = "memberships"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    plan: Mapped[str] = mapped_column(String(20), default="creator")
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class RedeemCode(Base):
+    """兑换码：管理员批量生成，在任意渠道卖，用户在网站里兑换。只存哈希，明文只在生成时返回一次。"""
+
+    __tablename__ = "redeem_codes"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True)
+    # 明文的最后 4 位，管理员列表里辨认用。
+    hint: Mapped[str] = mapped_column(String(8), default="")
+    plan: Mapped[str] = mapped_column(String(20), default="creator")
+    days: Mapped[int] = mapped_column(Integer)
+    batch: Mapped[str] = mapped_column(String(60), default="", index=True)
+    note: Mapped[str] = mapped_column(String(200), default="")
+    used_by: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class BillingEvent(Base):
+    """会员变动流水：兑换、管理员赠送 / 扣减、以后的在线支付。ref 唯一，同一笔不会记两次（支付回调会重发）。"""
+
+    __tablename__ = "billing_events"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    plan: Mapped[str] = mapped_column(String(20), default="creator")
+    days: Mapped[int] = mapped_column(Integer, default=0)
+    ref: Mapped[str] = mapped_column(String(120), unique=True)
+    note: Mapped[str] = mapped_column(String(300), default="")
+    expires_after: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+
+
+class UsageCounter(Base):
+    """按人按天的次数计数（2026-12-05）：阅读器里手动点的摘要 / 翻译 / AI 页面，按套餐限次。"""
+
+    __tablename__ = "usage_counters"
+
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20), primary_key=True)
+    count: Mapped[int] = mapped_column(Integer, default=0)
 
 
 class FeedKind(str, enum.Enum):
@@ -744,6 +850,8 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(primary_key=True)
     username: Mapped[str] = mapped_column(String(40), unique=True)
+    # 自助注册时可填（2026-12-05），以后找回密码用；唯一但可空。
+    email: Mapped[str | None] = mapped_column(String(200), unique=True, default=None)
     password_hash: Mapped[str] = mapped_column(String(300))
     # admin | member
     role: Mapped[str] = mapped_column(String(20), default="member")

@@ -1,11 +1,11 @@
 import {
-  Activity, Archive, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight,
+  Activity, Archive, Bot, Copy, KeyRound, Plug, Square, Loader2, CircleX, CircleCheck, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowUpRight,
   BookOpen, Check, CheckCheck, ChevronDown, ChevronRight, ChevronsDownUp, ChevronsUpDown, CircleHelp,
   Clock3, Command, Compass, Database, ExternalLink, Eye, FileText, Folder,
   CodeXml, Globe2, GripVertical, House, Inbox, Languages, LayoutDashboard,
   Library, ListFilter, Menu, MessageCircle, Monitor, Moon, MoreHorizontal, Network,
   PanelsTopLeft, Pause, Pencil, Play, Plus, Radar, RefreshCw, Rss, Search, Send, Settings2,
-  ShieldCheck, SlidersHorizontal, Sparkles, Star, Sun, Trash2, Video, X,
+  ShieldCheck, SlidersHorizontal, Sparkles, Star, Sun, Trash2, Video, X, Lock, Crown, Ticket,
   type LucideProps,
 } from 'lucide-react'
 
@@ -24,6 +24,8 @@ const icons = {
   radar: Radar, refresh: RefreshCw, rss: Rss, search: Search, send: Send,
   settings: Settings2, shield: ShieldCheck, sliders: SlidersHorizontal,
   sparkles: Sparkles, star: Star, sun: Sun, video: Video, close: X,
+  lock: Lock, crown: Crown, ticket: Ticket,
+  bot: Bot, copy: Copy, key: KeyRound, plug: Plug, stop: Square, spinner: Loader2, fail: CircleX, ok: CircleCheck,
 }
 export type IconName = keyof typeof icons
 export default function Icon({ name, size = 18, strokeWidth = 1.7, ...props }: LucideProps & { name: IconName }) {
@@ -44,7 +46,7 @@ const symbolMap: Record<string, IconName> = {
   '🗂️':'archive','📝':'file','🚀':'send','⚙️':'settings','🗺️':'globe',
   '📥':'download','🌐':'languages','📬':'inbox','🔥':'activity','⏱':'clock',
   '🤖':'sparkles','🧪':'activity','💡':'sun','📈':'activity','💰':'database','🌍':'globe',
-  '💬':'message',
+  '💬':'message','🔌':'plug',
 }
 export function SymbolIcon({ symbol, size = 17 }: { symbol: string; size?: number }) {
   return <Icon name={symbolMap[symbol] || 'folder'} size={size} />

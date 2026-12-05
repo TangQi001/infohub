@@ -24,6 +24,9 @@ class ChannelModuleTests(unittest.TestCase):
         self.db.add(admin)
         self.db.add(Feed(kind=FeedKind.design, external_id="behance", title="Behance"))
         self.db.commit()
+        from app.services import tenancy
+        tenancy.migrate(self.db)  # 单人时代的源挂到管理员名下
+        self.db.commit()
         admin_id = admin.id
         lookup = patch.object(auth, "user_for_session", side_effect=lambda db, c: db.get(User, admin_id) if c == "s" else None)
         lookup.start()

@@ -2,16 +2,18 @@
 from __future__ import annotations
 
 import re
+import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
 from ..models import CreateTask, User
-from ..services import api_tokens, auth
+from ..services import api_tokens, auth, billing, runtime_settings, tenancy
 
 router = APIRouter(prefix="/auth")
 
@@ -30,16 +32,21 @@ def _resolve(request: Request, db: Session) -> auth.Principal | None:
             return None
         user, scopes = found
         request.state.integration_scopes = scopes
-        principal = auth.Principal(user_id=user.id, username=user.username, role=user.role)
+        principal = _principal(db, user)
     elif auth.runner_token_ok(authorization):
         principal = auth.RUNNER
     else:
         user = auth.user_for_session(db, request.cookies.get(auth.COOKIE))
         if user is None:
             return None
-        principal = auth.Principal(user_id=user.id, username=user.username, role=user.role)
+        principal = _principal(db, user)
     request.state.principal = principal
     return principal
+
+
+def _principal(db: Session, user: User) -> auth.Principal:
+    return auth.Principal(user_id=user.id, username=user.username, role=user.role,
+                          creator=billing.is_creator(db, user))
 
 
 def current_principal(request: Request, db: Session = Depends(get_db)) -> auth.Principal:
@@ -56,7 +63,8 @@ def current_principal(request: Request, db: Session = Depends(get_db)) -> auth.P
 
 
 def require_access(request: Request, db: Session = Depends(get_db)) -> None:
-    """挂在所有业务路由上：管理员和 runner 放行，成员只放行 MEMBER_ROUTES，其余 401/403。"""
+    """挂在所有业务路由上：管理员和 runner 全放行；普通用户按 USER_ROUTES / CREATOR_ROUTES 分层，
+    创作者接口没开通会员 402，管理员接口 403。API 令牌要「令牌权限允许」且「令牌主人本来能做」才放行。"""
     route = request.scope.get("route")
     # HEAD 走的是 GET 的路由（视频播放器会先 HEAD 一下）。
     method = "GET" if request.method == "HEAD" else request.method
@@ -70,10 +78,21 @@ def require_access(request: Request, db: Session = Depends(get_db)) -> None:
     if scopes is not None:
         if not api_tokens.allows(scopes, *key, proxy_path=request.path_params.get("path")):
             raise HTTPException(403, "API 令牌未获此接口权限")
+        _check_level(principal, key)
         request.state.integration_access_checked = True
         return
-    if principal.is_admin or key in auth.MEMBER_ROUTES:
+    if key[1] == api_tokens.MCP_PATH and not principal.is_admin:
+        # MCP 只对 App 里发的 Agent 令牌开放；网页登录态不放出 MCP。
+        raise HTTPException(403, "MCP 只接受 Agent 令牌：请在 InfoHub App 里生成令牌")
+    _check_level(principal, key)
+
+
+def _check_level(principal: auth.Principal, key: tuple[str, str]) -> None:
+    level = auth.route_level(key)
+    if principal.can(level):
         return
+    if level == "creator" and principal.user_id is not None:
+        raise HTTPException(402, billing.CREATOR_REQUIRED)
     raise HTTPException(403, "没有权限")
 
 
@@ -112,11 +131,18 @@ def _set_cookie(response: Response, token: str) -> None:
 
 
 def _me_out(db: Session, user: User) -> dict:
+    ent = billing.entitlements(db, user)
     out = {
         "id": user.id,
         "username": user.username,
         "display_name": user.display_name or user.username,
         "role": user.role,
+        "email": user.email,
+        "is_admin": user.role == "admin",
+        "creator": ent["creator"],
+        "plan": ent["plan"],
+        "plan_expires_at": ent["expires_at"],
+        "limits": ent["limits"],
     }
     if user.role != "admin":
         out["video_quota"] = auth.video_quota(user)
@@ -135,6 +161,79 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
         auth.login_failed(*keys)
         raise HTTPException(401, "用户名或密码不对")
     auth.login_succeeded(*keys)
+    token = auth.create_session(db, user)
+    db.commit()
+    _set_cookie(response, token)
+    return _me_out(db, user)
+
+
+class RegisterIn(BaseModel):
+    username: str = Field(min_length=2, max_length=40)
+    password: str = Field(min_length=1, max_length=200)
+    email: str | None = Field(default=None, max_length=200)
+    # 邀请制时填：管理员设的邀请码，或者一个有效的兑换码（兑换码同时开通会员）。
+    code: str | None = Field(default=None, max_length=80)
+
+
+EMAIL_RE = re.compile(r"[^@\s]{1,100}@[^@\s]{1,100}\.[^@\s]{1,40}")
+
+
+@router.get("/signup-info")
+def signup_info(db: Session = Depends(get_db)) -> dict:
+    """登录页要知道：能不能注册、要不要邀请码。不用登录。"""
+    conf = runtime_settings.load(db)
+    return {"mode": str(conf.get("signup_mode") or "open")}
+
+
+@router.post("/register", status_code=201)
+def register(body: RegisterIn, request: Request, response: Response, db: Session = Depends(get_db)) -> dict:
+    conf = runtime_settings.load(db)
+    mode = str(conf.get("signup_mode") or "open")
+    if mode == "closed":
+        raise HTTPException(403, "现在不开放注册")
+    ip_key = f"reg:{_client_ip(request)}"
+    if auth.login_blocked(ip_key):
+        raise HTTPException(429, "注册太频繁，过一会儿再试")
+    # 每次尝试都记一笔：同一 IP 15 分钟最多 10 次（成功也算，防批量注册）。
+    auth.login_failed(ip_key)
+    name = body.username.strip()
+    if not USERNAME_RE.fullmatch(name):
+        raise HTTPException(400, "用户名只能用字母、数字和 _ . -，2 到 40 位")
+    email = (body.email or "").strip() or None
+    if email and not EMAIL_RE.fullmatch(email):
+        raise HTTPException(400, "邮箱格式不对")
+    try:
+        auth.check_password_strength(body.password)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    code = (body.code or "").strip()
+    redeem = None
+    if mode == "invite":
+        invite = str(conf.get("signup_invite_code") or "").strip()
+        if invite and code and secrets.compare_digest(code, invite):
+            pass
+        else:
+            redeem = billing.find_code(db, code) if code else None
+            if redeem is None or redeem.used_by is not None:
+                raise HTTPException(403, "现在是邀请制：请填写邀请码或有效的兑换码")
+    elif code:
+        # 开放注册时顺手填的兑换码也认，填错了不挡注册。
+        found = billing.find_code(db, code)
+        redeem = found if found is not None and found.used_by is None else None
+    if db.scalar(select(User.id).where(func.lower(User.username) == name.lower())) is not None:
+        raise HTTPException(409, "这个用户名已经有了")
+    if email and db.scalar(select(User.id).where(func.lower(User.email) == email.lower())) is not None:
+        raise HTTPException(409, "这个邮箱已经注册过了")
+    user = User(username=name, email=email, password_hash=auth.hash_password(body.password), role="member",
+                display_name=name)
+    db.add(user)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(409, "这个用户名或邮箱已经有了") from exc
+    if redeem is not None:
+        billing.redeem(db, user.id, code)
     token = auth.create_session(db, user)
     db.commit()
     _set_cookie(response, token)
@@ -224,6 +323,10 @@ def _user_out(db: Session, user: User) -> dict:
         ).scalar_one(),
         "created_at": user.created_at,
         "last_login_at": user.last_login_at,
+        "email": user.email,
+        "plan": billing.plan_of(db, user),
+        "plan_expires_at": (lambda e: e.isoformat() if e else None)(billing.active_until(db, user.id)),
+        "feeds": tenancy.count_subs(db, user.id),
     }
 
 
@@ -314,7 +417,7 @@ def delete_user(
     principal: auth.Principal = Depends(require_admin),
     db: Session = Depends(get_db),
 ) -> Response:
-    """删人，不删他的东西：任务和素材包还在（owner_id 指向一个不存在的人，只有管理员看得到）。"""
+    """删人：任务和素材包还在（owner_id 指向一个不存在的人，只有管理员看得到）；订阅和分组删掉。"""
     user = db.get(User, user_id)
     if user is None:
         raise HTTPException(404, "没有这个用户")
@@ -322,6 +425,8 @@ def delete_user(
         raise HTTPException(409, "不能删除自己")
     if user.role == "admin" and user.is_active and _active_admins(db) <= 1:
         raise HTTPException(409, "至少要留一个能用的管理员")
+    # 阅读侧的东西随人删：订阅逐个退（没人订的源跟着删）、分组、模块；已读收藏和会员由外键级联。
+    tenancy.delete_user_data(db, user.id)
     db.delete(user)
     db.commit()
     return Response(status_code=204)

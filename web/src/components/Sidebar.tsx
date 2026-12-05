@@ -3,7 +3,8 @@ import { api, CHANNEL_KINDS, KIND_LABEL, type ChannelKindGroup, type ClientConfi
 import FeedIcon from './FeedIcon'
 import Modal from './Modal'
 import Icon, { HubMark, SymbolIcon } from './Icon'
-import { AccountButton } from './Auth'
+import { AccountButton, useAuth } from './Auth'
+import { isAdmin } from '../lib/authApi'
 import { useContextMenu } from './ContextMenu'
 import { feedMenuItems, groupMenuItems } from '../lib/menus'
 import type { Mode, Theme } from '../lib/prefs'
@@ -104,7 +105,9 @@ export default function Sidebar({
   onCollapse,
 }: Props) {
   const ctx = useContextMenu()
-  const shown = (id: string) => !hidden.includes(id)
+  // 多用户（2026-12-05）：日报、痛点、需求雷达、自动化、系统总览只给管理员。
+  const admin = isAdmin(useAuth().me)
+  const shown = (id: string) => !hidden.includes(id) && (admin || !['report', 'pain'].includes(id))
   const [adding, setAdding] = useState(false)
   const [addingGroup, setAddingGroup] = useState(false)
   const [editing, setEditing] = useState<Drag | null>(null)
@@ -385,8 +388,8 @@ export default function Sidebar({
       )}
 
       <nav className="sidebar-nav flex-1 overflow-y-auto px-3 pb-4 text-sm" onDragEnd={endDrag}>
-        <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="Codex 生成的需求与机会" onSelect={onSelect} />
-        <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关本机任务" onSelect={onSelect} />
+        {admin && <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="Codex 生成的需求与机会" onSelect={onSelect} />}
+        {admin && <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关本机任务" onSelect={onSelect} />}
         {shown('favorites') && favorites.length > 0 && (
           <>
             <p className="mt-4 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
@@ -686,13 +689,15 @@ export default function Sidebar({
           <Icon name={theme === 'dark' ? 'moon' : theme === 'light' ? 'sun' : 'monitor'} size={17} />
         </button>
         {busy && <span className="text-[11px] text-ink-soft">保存中…</span>}
-        <button
-          onClick={() => onSelect({ type: 'system' })}
-          className="ml-auto rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink"
-          title="系统总览：服务器上各个服务的状态和连接关系"
-        >
-          <Icon name="activity" size={17} />
-        </button>
+        {admin ? (
+          <button
+            onClick={() => onSelect({ type: 'system' })}
+            className="ml-auto rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink"
+            title="系统总览：服务器上各个服务的状态和连接关系"
+          >
+            <Icon name="activity" size={17} />
+          </button>
+        ) : <span className="ml-auto" />}
         <button
           onClick={onOpenSettings}
           className="rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink"

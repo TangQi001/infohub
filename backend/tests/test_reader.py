@@ -16,7 +16,11 @@ from sqlalchemy.pool import StaticPool
 from app.api.routes import router
 from app.db import get_db
 from app.models import Entry, Feed, FeedKind
-from app.services import auto_translate
+from app.services import auto_translate, tenancy
+try:
+    from owner import own_all
+except ImportError:  # python -m unittest tests.test_reader
+    from tests.owner import own_all
 from app.services import translate as translation
 
 
@@ -27,8 +31,8 @@ class ReaderTests(unittest.TestCase):
             if not url.endswith('/infohub_reader_test'):
                 raise RuntimeError('Only the disposable reader database is allowed')
             self.engine = create_engine(url)
-            Entry.__table__.drop(self.engine, checkfirst=True)
-            Feed.__table__.drop(self.engine, checkfirst=True)
+            from app.models import Base
+            Base.metadata.drop_all(self.engine)
         else:
             self.engine = create_engine('sqlite://', connect_args={'check_same_thread': False}, poolclass=StaticPool)
         Feed.__table__.create(self.engine)
@@ -49,6 +53,7 @@ class ReaderTests(unittest.TestCase):
             self.db.add(feed)
             self.db.flush()
             self.feeds.append(feed)
+        self.uid = own_all(self.engine, self.db)
 
     def tearDown(self):
         self.client.close()
@@ -57,13 +62,22 @@ class ReaderTests(unittest.TestCase):
         self.conf.stop()
 
     def add(self, feed=0, **kwargs):
+        # 已读/收藏按人记（entry_states）：拆出来写到管理员名下。
+        state = {k: kwargs.pop(k) for k in ('is_read', 'is_starred') if k in kwargs}
         entry = Entry(feed_id=self.feeds[feed].id, external_id=str(self.db.scalar(select(Entry.id).order_by(Entry.id.desc()).limit(1)) or 0),
                       title='Original headline', content_text='An English article.', published_at=self.now)
         for key, value in kwargs.items():
             setattr(entry, key, value)
         self.db.add(entry)
         self.db.flush()
+        if any(state.values()):
+            tenancy.upsert_states(self.db, self.uid, [entry.id], **state)
         return entry
+
+    def is_read(self, entry_id):
+        self.db.expire_all()
+        state = tenancy.state_of(self.db, self.uid, entry_id)
+        return bool(state and state.is_read)
 
     def get(self, path, **params):
         response = self.client.get('/api/' + path, params=params)
@@ -95,8 +109,7 @@ class ReaderTests(unittest.TestCase):
         filters = dict(folder='A', kind='rss', starred_only=True, pain_only=True, pain_min=70, search='机器人')
         self.assertEqual(self.get('entries/stats', **filters), {'total': 60, 'unread': 60})
         self.assertEqual(self.mark(**filters), 60)
-        self.db.expire_all()
-        self.assertFalse(self.db.get(Entry, outside.id).is_read)
+        self.assertFalse(self.is_read(outside.id))
         self.assertEqual(self.get('entries/stats')['unread'], 4)
 
     def test_feed_scope_and_selected_ids(self):
@@ -105,8 +118,7 @@ class ReaderTests(unittest.TestCase):
         response = self.client.post('/api/entries/mark-read', json={'ids': [first.id]})
         self.assertEqual(response.json(), {'updated': 1})
         self.assertEqual(self.mark(feed_id=self.feeds[0].id), 0)
-        self.db.expire_all()
-        self.assertFalse(self.db.get(Entry, other.id).is_read)
+        self.assertFalse(self.is_read(other.id))
 
     def test_search_translated_body_and_literal_wildcards(self):
         wanted = self.add(translation='包含中文译文和100%_覆盖率')

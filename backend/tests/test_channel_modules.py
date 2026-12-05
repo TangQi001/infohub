@@ -78,7 +78,12 @@ class ChannelModulesTests(unittest.TestCase):
         self.assertEqual(design.status_code, 201, design.text)
         self.assertEqual(design.json()["external_id"], "behance")
         self.assertEqual(self.client.post("/api/feeds", headers=headers, json={"kind": "design", "external_id": "https://example.org"}).status_code, 422)
-        self.db.add(Feed(kind=FeedKind.twitter, external_id="@ExistingUser", title="Existing"))
+        existing = Feed(kind=FeedKind.twitter, external_id="@ExistingUser", title="Existing")
+        self.db.add(existing)
+        self.db.flush()
+        # 多用户：源全站共享，「已经添加」指的是我自己已经订了。
+        from app.services import tenancy
+        tenancy.subscribe(self.db, tenancy.primary_admin_id(self.db), existing)
         self.db.commit()
         duplicate = self.client.post("/api/feeds", headers=headers, json={"kind": "twitter", "external_id": "https://x.com/existinguser"})
         self.assertEqual(duplicate.status_code, 409)

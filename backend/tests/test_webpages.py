@@ -12,6 +12,10 @@ from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
+try:
+    from owner import own_all
+except ImportError:
+    from tests.owner import own_all
 from app.api.routes import router
 from app.collectors.website import WebsiteCollector
 from app.db import get_db
@@ -209,6 +213,7 @@ class QueueAndApiTests(unittest.TestCase):
         self.entry = Entry(feed_id=self.feed.id, external_id="a", title="Story", url=URL,
                            content_text="Feed teaser", content_html="<p>Feed teaser</p>", published_at=datetime.now(timezone.utc), is_read=True, is_starred=True)
         self.db.add(self.entry)
+        own_all(self.engine, self.db)
         self.db.commit()
         app = FastAPI()
         app.include_router(router, prefix="/api")

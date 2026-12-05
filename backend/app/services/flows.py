@@ -43,7 +43,7 @@ from ..models import (
 from . import createhub, llm, pipelines, reports, runtime_settings
 from .accounts import ARTICLE_PLATFORMS, KEY_RE, PLATFORMS
 from . import article_flow, user_preferences, assets, auth
-from ..models import User
+from ..models import EntryState, User
 from ..config import settings
 from pathlib import Path
 from .file_roots import FILE_ROOTS
@@ -598,9 +598,13 @@ def _src_starred(ctx: _Ctx, cfg: dict, msgs: list[str]) -> list[dict]:
     done = select(CreateTask.entry_id).where(
         CreateTask.kind == CreateTaskKind.material, CreateTask.entry_id.is_not(None)
     )
+    # 多用户：收藏是按人记的，取管线主人的收藏（没有主人 = 主管理员）。
+    from . import tenancy
+    owner = ctx.pipe.owner_id or tenancy.primary_admin_id(ctx.db)
+    mine = select(EntryState.entry_id).where(EntryState.user_id == owner, EntryState.is_starred.is_(True))
     rows = ctx.db.execute(
         select(Entry)
-        .where(Entry.is_starred.is_(True), Entry.published_at >= cutoff, Entry.id.not_in(done))
+        .where(Entry.id.in_(mine), Entry.published_at >= cutoff, Entry.id.not_in(done))
         .order_by(Entry.published_at.desc())
         .limit(50)
     ).scalars()

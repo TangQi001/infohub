@@ -6,6 +6,7 @@ import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from email.utils import format_datetime
 from urllib.parse import quote, urlsplit
 from xml.sax.saxutils import escape
@@ -27,13 +28,16 @@ from ..models import (
     CreateTaskStatus,
     DailyReport,
     Entry,
+    EntryState,
     Feed,
     FeedKind,
+    FeedSubscription,
     Folder,
     ReportStatus,
     User,
 )
 from ..services import auth as authsvc
+from ..services import billing, tenancy
 from ..services import ai_pages, user_preferences, createhub, design_images, desk, flows, heartbeat, llm, pipelines, presets, report_pdf, reports, runtime_settings
 from .auth import principal_of
 from ..services.ai import SummaryUnavailable, summarise
@@ -110,13 +114,22 @@ class FeedOut(BaseModel):
     last_error: str | None
 
 
-def _feed_out(feed: Feed, unread: int = 0) -> FeedOut:
+def _feed_out(feed: Feed, sub: FeedSubscription | None = None, unread: int = 0) -> FeedOut:
+    """源 + 我的订阅合并成一行。id 仍是 feed_id，所以前端的 Feed 类型不用变。"""
+    s = sub
     return FeedOut(
-        id=feed.id, kind=feed.kind, external_id=feed.external_id, title=feed.title,
-        site_url=feed.site_url, folder=feed.folder, is_active=feed.is_active,
-        sort_order=feed.sort_order, pain_scan=feed.pain_scan,
-        ai_page_enabled=bool(feed.ai_page_enabled), ai_page_prompt=feed.ai_page_prompt,
-        is_favorite=bool(feed.is_favorite), icon=feed.icon_url or None, module_id=feed.module_id, unread=unread,
+        id=feed.id, kind=feed.kind, external_id=feed.external_id,
+        title=(s.title if s is not None and s.title else feed.title),
+        site_url=feed.site_url, folder=s.folder if s is not None else feed.folder,
+        # 源被 worker 的退避停掉时也显示成关着；用户再打开会清掉报错计数。
+        is_active=bool(feed.is_active and (s.is_active if s is not None else True)),
+        sort_order=s.sort_order if s is not None else feed.sort_order,
+        pain_scan=bool(s.pain_scan if s is not None else feed.pain_scan),
+        ai_page_enabled=bool(s.ai_page_enabled if s is not None else feed.ai_page_enabled),
+        ai_page_prompt=s.ai_page_prompt if s is not None else feed.ai_page_prompt,
+        is_favorite=bool(s.is_favorite if s is not None else feed.is_favorite),
+        icon=(s.icon if s is not None else feed.icon_url) or None,
+        module_id=s.module_id if s is not None else feed.module_id, unread=unread,
         last_fetched_at=feed.last_fetched_at, last_error=feed.last_error,
     )
 
@@ -162,7 +175,7 @@ class EntryOut(BaseModel):
     create_task: dict | None = None
 
 
-def _entry_out(entry: Entry, feed: Feed) -> EntryOut:
+def _entry_out(entry: Entry, feed: Feed, state: EntryState | None = None, sub: FeedSubscription | None = None) -> EntryOut:
     html, text = effective_content(entry)
     body = article_text(text, html)
     if feed.kind == FeedKind.design:
@@ -176,7 +189,8 @@ def _entry_out(entry: Entry, feed: Feed) -> EntryOut:
         source = ai_pages.source_for(entry, feed, {})
         ai_page.html = sanitize(ai_page.html, source) if ai_page.html else fallback(ai_page, source)
     return EntryOut(
-        id=entry.id, feed_id=entry.feed_id, feed_title=feed.title, feed_kind=feed.kind,
+        id=entry.id, feed_id=entry.feed_id, feed_title=(sub.title if sub is not None and sub.title else feed.title),
+        feed_kind=feed.kind,
         title=entry.title, title_translated=entry.title_translated,
         url=entry.url, author=entry.author, content_html=html,
         content_text=body or None,
@@ -189,14 +203,16 @@ def _entry_out(entry: Entry, feed: Feed) -> EntryOut:
         ),
         translation_target_lang=entry.translation_target_lang,
         summary=entry.summary, translation=entry.translation,
-        ai_page=ai_page, ai_page_enabled=bool(feed.ai_page_enabled),
+        ai_page=ai_page, ai_page_enabled=bool(sub.ai_page_enabled if sub is not None else feed.ai_page_enabled),
         ai_page_status=entry.ai_page_status, ai_page_error=entry.ai_page_error,
         ai_page_model=entry.ai_page_model, ai_page_generated_at=entry.ai_page_generated_at,
         ai_page_prompt=entry.ai_page_prompt, ai_page_feed_prompt=feed.ai_page_prompt,
         source_text_chars=len(body),
         source_image_count=len(re.findall(r'<img\b', html or '', flags=re.I)),
         source_excerpt=article_text(entry.content_text, entry.content_html) if feed.kind == FeedKind.github_trending else None,
-        published_at=entry.published_at, is_read=entry.is_read, is_starred=entry.is_starred,
+        published_at=entry.published_at,
+        is_read=bool(state.is_read) if state is not None else False,
+        is_starred=bool(state.is_starred) if state is not None else False,
         pain_score=entry.pain_score, pain=_loads(entry.pain_json),
     )
 
@@ -204,7 +220,8 @@ def _entry_out(entry: Entry, feed: Feed) -> EntryOut:
 # The old preset is retired. Keep its rows for recovery while excluding the
 # preset's posts from normal reader views and stopping automated collection.
 LEGACY_RADAR_FOLDER = "需求雷达"
-READER_FEEDS = Feed.folder.is_distinct_from(LEGACY_RADAR_FOLDER)
+# 多用户后分组在订阅上：用之前先 join FeedSubscription（tenancy.sub_join）。
+READER_FEEDS = FeedSubscription.folder.is_distinct_from(LEGACY_RADAR_FOLDER)
 
 
 def retire_legacy_radar(db: Session) -> None:
@@ -213,40 +230,80 @@ def retire_legacy_radar(db: Session) -> None:
         .where(Feed.folder == LEGACY_RADAR_FOLDER, or_(Feed.is_active.is_(True), Feed.pain_scan.is_(True)))
         .values(is_active=False, pain_scan=False)
     )
+    db.execute(
+        update(FeedSubscription)
+        .where(FeedSubscription.folder == LEGACY_RADAR_FOLDER,
+               or_(FeedSubscription.is_active.is_(True), FeedSubscription.pain_scan.is_(True)))
+        .values(is_active=False, pain_scan=False)
+    )
+
+
+def _uid(request: Request, db: Session) -> int:
+    return tenancy.uid_of(request, db)
+
+
+def _is_admin(request: Request) -> bool:
+    """管理员或 runner。没有 principal（单元测试直接挂路由）也按管理员算。"""
+    p = getattr(request.state, "principal", None)
+    return p is None or bool(getattr(p, "is_admin", False))
+
+
+def _require_privileged(db: Session, uid: int) -> None:
+    """后台持续烧 AI 的开关（痛点扫描、源级 AI 页面）只给管理员和创作者。"""
+    if not billing.is_creator(db, uid):
+        raise HTTPException(402, f"{billing.CREATOR_REQUIRED}才能打开后台 AI 处理")
+
+
+def _my_feed(db: Session, uid: int, feed_id: int) -> tuple[Feed, FeedSubscription]:
+    row = db.execute(
+        select(Feed, FeedSubscription).join(FeedSubscription, tenancy.sub_join(uid)).where(Feed.id == feed_id)
+    ).first()
+    if row is None:
+        raise HTTPException(404, "没有这个订阅")
+    return row[0], row[1]
+
+
+def _unread_counts(db: Session, uid: int, feed_id: int | None = None) -> dict[int, int]:
+    stmt = (
+        select(Entry.feed_id, func.count(Entry.id))
+        .outerjoin(EntryState, tenancy.state_join(uid))
+        .where(Entry.feed_id.in_(tenancy.my_feed_ids(uid)), tenancy.unread())
+        .group_by(Entry.feed_id)
+    )
+    if feed_id is not None:
+        stmt = stmt.where(Entry.feed_id == feed_id)
+    return dict(db.execute(stmt).all())
 
 
 # ----------------------------------------------------------------------- feeds
 @router.get("/feeds", response_model=list[FeedOut])
-def list_feeds(db: Session = Depends(get_db), folder: str | None = None, kind: FeedKind | None = None) -> list[FeedOut]:
-    return _feeds_in(db, folder, kind)
+def list_feeds(request: Request, db: Session = Depends(get_db), folder: str | None = None, kind: FeedKind | None = None) -> list[FeedOut]:
+    return _feeds_in(db, _uid(request, db), folder, kind)
 
 
-def _feeds_in(db: Session, folder: str | None, kind: FeedKind | None = None) -> list[FeedOut]:
-    conditions = [READER_FEEDS]
+def _feeds_in(db: Session, uid: int, folder: str | None, kind: FeedKind | None = None) -> list[FeedOut]:
+    conditions = [READER_FEEDS, Feed.external_id != SEEDED]
     if folder is not None:
-        conditions.append(Feed.folder == folder)
+        conditions.append(FeedSubscription.folder == folder)
     if kind is not None:
         conditions.append(Feed.kind == kind)
-    unread_counts = dict(
-        db.execute(
-            select(Entry.feed_id, func.count(Entry.id))
-            .where(Entry.is_read.is_(False))
-            .group_by(Entry.feed_id)
-        ).all()
-    )
+    unread_counts = _unread_counts(db, uid)
     # sort_order first so the sidebar reflects what the user dragged; title
     # breaks ties, which is what every feed added before ordering existed has.
-    feeds = db.execute(select(Feed).where(*conditions).order_by(Feed.folder, Feed.sort_order, Feed.title)).scalars()
-    return [_feed_out(f, unread_counts.get(f.id, 0)) for f in feeds]
+    rows = db.execute(
+        select(Feed, FeedSubscription).join(FeedSubscription, tenancy.sub_join(uid)).where(*conditions)
+        .order_by(FeedSubscription.folder, FeedSubscription.sort_order, Feed.title)
+    ).all()
+    return [_feed_out(f, s, unread_counts.get(f.id, 0)) for f, s in rows]
 
 
 @router.get("/feeds/{feed_id}", response_model=FeedOut)
-def get_feed(feed_id: int, db: Session = Depends(get_db)) -> FeedOut:
-    feed = db.scalar(select(Feed).where(Feed.id == feed_id, READER_FEEDS))
-    if feed is None:
+def get_feed(feed_id: int, request: Request, db: Session = Depends(get_db)) -> FeedOut:
+    uid = _uid(request, db)
+    feed, sub = _my_feed(db, uid, feed_id)
+    if sub.folder == LEGACY_RADAR_FOLDER:
         raise HTTPException(404, "没有这个订阅")
-    unread = db.scalar(select(func.count(Entry.id)).where(Entry.feed_id == feed_id, Entry.is_read.is_(False)))
-    return _feed_out(feed, unread or 0)
+    return _feed_out(feed, sub, _unread_counts(db, uid, feed_id).get(feed_id, 0))
 
 
 # Community sources exist to be mined, so they arrive with scanning already on;
@@ -328,7 +385,9 @@ def _initial_feed_fetch(feed_id: int) -> None:
 
 
 @router.post("/feeds", response_model=FeedOut, status_code=201)
-def add_feed(payload: FeedIn, background_tasks: BackgroundTasks, db: Session = Depends(get_db)) -> FeedOut:
+def add_feed(payload: FeedIn, background_tasks: BackgroundTasks, request: Request, db: Session = Depends(get_db)) -> FeedOut:
+    """订一个源。别人已经订过的同一个源直接共用（只抓一次），没有才新建。"""
+    uid = _uid(request, db)
     external_id = payload.external_id.strip()
     if not external_id:
         raise HTTPException(422, "请输入渠道地址或标识")
@@ -360,45 +419,61 @@ def add_feed(payload: FeedIn, background_tasks: BackgroundTasks, db: Session = D
         design_spec = SITES.get(external_id)
         if design_spec is None:
             raise HTTPException(422, f"审美站点只支持：{', '.join(SITES)}")
-    existing = select(Feed.id).where(Feed.kind == payload.kind, identifier == external_id).limit(1)
-    if db.scalar(existing) is not None:
-        raise HTTPException(409, "这个渠道已经添加")
-
-    if folder:
-        _ensure_folder(db, folder)
-    if payload.module_id is not None and db.get(ChannelModule, payload.module_id) is None:
+    billing.check_can_add_feed(db, uid, payload.kind)
+    existing = select(Feed).where(Feed.kind == payload.kind, identifier == external_id).limit(1)
+    if payload.module_id is not None and db.scalar(
+        select(ChannelModule.id).where(ChannelModule.id == payload.module_id, ChannelModule.owner_id == uid)
+    ) is None:
         raise HTTPException(404, "没有这个模块")
+    privileged = billing.is_creator(db, uid)
+    if (payload.pain_scan or payload.ai_page_enabled) and not privileged:
+        _require_privileged(db, uid)
 
     title = (payload.title or "").strip()
-    feed = Feed(
-        kind=payload.kind,
-        external_id=external_id,
-        title=title or external_id[:300],
-        folder=folder,
-        sort_order=_next_feed_order(db, folder),
-        is_active=payload.is_active,
-        pain_scan=_pain_by_default(payload.kind, external_id) if payload.pain_scan is None else payload.pain_scan,
-        module_id=payload.module_id,
-    )
-    feed.ai_page_enabled = ai_pages.github_source(feed) if payload.ai_page_enabled is None else payload.ai_page_enabled
-    if payload.kind is FeedKind.twitter:
-        feed.site_url = f"https://x.com/{external_id}"
-    if design_spec is not None:
-        feed.site_url = design_spec["site_url"]
-        if not title:
+    # 自己起的名字记在订阅上，不改共享源的标题（别人看到的仍是源自己的名字）；主管理员的会镜像到源上。
+    feed = db.scalar(existing)
+    created = feed is None
+    if feed is not None and tenancy.get_sub(db, uid, feed.id) is not None:
+        raise HTTPException(409, "这个渠道已经添加")
+    if feed is None:
+        feed = Feed(
+            kind=payload.kind,
+            external_id=external_id,
+            title=external_id[:300],
+            # 分组、模块记在订阅上；Feed 上的镜像列只跟主管理员（tenancy.mirror_to_feed）。
+            is_active=payload.is_active,
+        )
+        if payload.kind is FeedKind.twitter:
+            feed.site_url = f"https://x.com/{external_id}"
+        if design_spec is not None:
+            feed.site_url = design_spec["site_url"]
             feed.title = design_spec["title"]
-    db.add(feed)
+        try:
+            with db.begin_nested():
+                db.add(feed)
+                db.flush()
+        except IntegrityError:
+            # 另一个人刚好同时加了同一个源：用他的。
+            feed = db.scalar(existing)
+            created = False
+            if feed is None:
+                raise
+    pain = _pain_by_default(payload.kind, external_id) if payload.pain_scan is None else payload.pain_scan
+    ai_page = ai_pages.github_source(feed) if payload.ai_page_enabled is None else payload.ai_page_enabled
+    sub = tenancy.subscribe(
+        db, uid, feed, title=title or None, folder=folder,
+        is_active=payload.is_active, pain_scan=bool(pain and privileged),
+        ai_page_enabled=bool(ai_page and privileged), module_id=payload.module_id,
+    )
     try:
         db.commit()
     except IntegrityError as exc:
         db.rollback()
-        if db.scalar(existing) is not None:
-            raise HTTPException(409, "这个渠道已经添加") from exc
-        raise
+        raise HTTPException(409, "这个渠道已经添加") from exc
     db.refresh(feed)
-    if feed.is_active and feed.kind in {FeedKind.rss, FeedKind.website}:
+    if feed.is_active and feed.kind in {FeedKind.rss, FeedKind.website} and (created or feed.last_fetched_at is None):
         background_tasks.add_task(_initial_feed_fetch, feed.id)
-    return _feed_out(feed)
+    return _feed_out(feed, sub, _unread_counts(db, uid, feed.id).get(feed.id, 0))
 
 
 @router.get("/design/assets/{key}.webp")
@@ -429,52 +504,64 @@ class FeedPatch(BaseModel):
 
 
 @router.patch("/feeds/{feed_id}", response_model=FeedOut)
-def update_feed(feed_id: int, payload: FeedPatch, db: Session = Depends(get_db)) -> FeedOut:
-    feed = db.get(Feed, feed_id)
-    if not feed:
-        raise HTTPException(404, "no such feed")
+def update_feed(feed_id: int, payload: FeedPatch, request: Request, db: Session = Depends(get_db)) -> FeedOut:
+    uid = _uid(request, db)
+    feed, sub = _my_feed(db, uid, feed_id)
 
     if payload.title is not None:
-        feed.title = payload.title.strip() or feed.title
+        # 改的是「我这里显示的名字」；清空 = 用源自己的标题。
+        sub.title = payload.title.strip() or None
     if payload.icon is not None:
         icon = payload.icon.strip()
         # 只收两种：短的 emoji / 文字（≤ 8 个字符），或者 http(s) 图片地址。别的（javascript: 之类）一律不要。
         if icon and not (len(icon) <= 8 or re.match(r"https?://", icon)):
             raise HTTPException(400, "图标只能是一个 emoji，或者一张图片的 http(s) 地址")
-        feed.icon_url = icon or None
+        sub.icon = icon or None
+    flags_changed = False
     if payload.is_active is not None:
-        feed.is_active = payload.is_active
+        sub.is_active = payload.is_active
         if payload.is_active:
             # Re-enabling a feed the back-off switched off has to clear the
             # counter too, or the next single failure parks it again.
             feed.error_count = 0
             feed.last_error = None
+            feed.is_active = True
+        flags_changed = True
     if payload.pain_scan is not None:
-        feed.pain_scan = payload.pain_scan
+        if payload.pain_scan:
+            _require_privileged(db, uid)
+        sub.pain_scan = payload.pain_scan
+        flags_changed = True
     if payload.ai_page_enabled is not None:
-        feed.ai_page_enabled = payload.ai_page_enabled
+        if payload.ai_page_enabled:
+            _require_privileged(db, uid)
+        sub.ai_page_enabled = payload.ai_page_enabled
+        flags_changed = True
     if payload.ai_page_prompt is not None:
-        feed.ai_page_prompt = payload.ai_page_prompt.strip() or None
+        sub.ai_page_prompt = payload.ai_page_prompt.strip() or None
     if payload.is_favorite is not None:
-        feed.is_favorite = payload.is_favorite
+        sub.is_favorite = payload.is_favorite
     if payload.module_id is not None:
-        if payload.module_id and db.get(ChannelModule, payload.module_id) is None:
+        if payload.module_id and db.scalar(
+            select(ChannelModule.id).where(ChannelModule.id == payload.module_id, ChannelModule.owner_id == uid)
+        ) is None:
             raise HTTPException(404, "没有这个模块")
-        feed.module_id = payload.module_id or None
+        sub.module_id = payload.module_id or None
     if payload.folder is not None:
         target = payload.folder.strip() or None
-        if target != feed.folder:
+        if target != sub.folder:
             if target:
-                _ensure_folder(db, target)
-            feed.folder = target
-            feed.sort_order = _next_feed_order(db, target)
+                tenancy.ensure_folder(db, uid, target)
+            sub.folder = target
+            sub.sort_order = tenancy.next_order(db, uid, target)
 
+    tenancy.mirror_to_feed(db, sub)
+    if flags_changed:
+        tenancy.sync_feed_flags(db, feed.id)
     db.commit()
     db.refresh(feed)
-    unread = db.scalar(
-        select(func.count(Entry.id)).where(Entry.feed_id == feed.id, Entry.is_read.is_(False))
-    )
-    return _feed_out(feed, unread or 0)
+    db.refresh(sub)
+    return _feed_out(feed, sub, _unread_counts(db, uid, feed.id).get(feed.id, 0))
 
 
 class FeedOrderPayload(BaseModel):
@@ -485,29 +572,31 @@ class FeedOrderPayload(BaseModel):
 
 
 @router.post("/feeds/reorder")
-def reorder_feeds(payload: FeedOrderPayload, db: Session = Depends(get_db)) -> dict[str, int]:
+def reorder_feeds(payload: FeedOrderPayload, request: Request, db: Session = Depends(get_db)) -> dict[str, int]:
+    uid = _uid(request, db)
     target = (payload.folder or "").strip() or None
     if target:
-        _ensure_folder(db, target)
+        tenancy.ensure_folder(db, uid, target)
 
     moved = 0
     for position, feed_id in enumerate(payload.feed_ids):
-        feed = db.get(Feed, feed_id)
-        if feed is None:
+        sub = tenancy.get_sub(db, uid, feed_id)
+        if sub is None:
             continue
-        feed.folder = target
-        feed.sort_order = position
+        sub.folder = target
+        sub.sort_order = position
+        tenancy.mirror_to_feed(db, sub)
         moved += 1
     db.commit()
     return {"moved": moved}
 
 
 @router.delete("/feeds/{feed_id}", status_code=204)
-def delete_feed(feed_id: int, db: Session = Depends(get_db)) -> Response:
-    feed = db.get(Feed, feed_id)
-    if not feed:
-        raise HTTPException(404, "no such feed")
-    db.delete(feed)
+def delete_feed(feed_id: int, request: Request, db: Session = Depends(get_db)) -> Response:
+    """取消订阅。没有别人订这个源了，源和它的文章一起删掉。"""
+    uid = _uid(request, db)
+    _, sub = _my_feed(db, uid, feed_id)
+    tenancy.unsubscribe(db, sub)
     db.commit()
     return Response(status_code=204)
 
@@ -577,14 +666,12 @@ def push_entries(
 
 
 @router.get("/feeds/{feed_id}/rss.xml")
-def feed_as_rss(feed_id: int, db: Session = Depends(get_db)) -> Response:
+def feed_as_rss(feed_id: int, request: Request, db: Session = Depends(get_db)) -> Response:
     """Expose any feed -- including Telegram -- as standard RSS.
 
     Lets other readers subscribe to sources that have no feed of their own.
     """
-    feed = db.get(Feed, feed_id)
-    if not feed:
-        raise HTTPException(404, "no such feed")
+    feed, _ = _my_feed(db, _uid(request, db), feed_id)
 
     entries = db.execute(
         select(Entry).where(Entry.feed_id == feed_id).order_by(Entry.published_at.desc()).limit(100)
@@ -629,23 +716,27 @@ class EntryFilters(BaseModel):
     search: str | None = None
 
 
-def _entry_conditions(filters: EntryFilters) -> list:
-    """One scope for listing, counts and bulk actions, independent of pagination."""
+def _entry_conditions(filters: EntryFilters, uid: int) -> list:
+    """One scope for listing, counts and bulk actions, independent of pagination.
+
+    用之前 select 要经过 _entry_select（join 我的订阅、outerjoin 我的条目状态）。
+    """
     conditions = [READER_FEEDS]
     if filters.feed_id is not None:
         conditions.append(Entry.feed_id == filters.feed_id)
     if filters.folder_id is not None:
-        conditions.append(Feed.folder == select(Folder.name).where(Folder.id == filters.folder_id).scalar_subquery())
+        conditions.append(FeedSubscription.folder == select(Folder.name).where(
+            Folder.id == filters.folder_id, Folder.owner_id == uid).scalar_subquery())
     if filters.folder is not None:
-        conditions.append(Feed.folder == filters.folder)
+        conditions.append(FeedSubscription.folder == filters.folder)
     if filters.kind is not None:
         conditions.append(Feed.kind == filters.kind)
     if filters.module_id is not None:
-        conditions.append(Feed.module_id == filters.module_id)
+        conditions.append(FeedSubscription.module_id == filters.module_id)
     if filters.unread_only:
-        conditions.append(Entry.is_read.is_(False))
+        conditions.append(tenancy.unread())
     if filters.starred_only:
-        conditions.append(Entry.is_starred.is_(True))
+        conditions.append(tenancy.starred())
     if filters.pain_only or filters.pain_min is not None:
         threshold = filters.pain_min if filters.pain_min is not None else 1
         conditions.append(Entry.pain_score >= threshold)
@@ -659,16 +750,35 @@ def _entry_conditions(filters: EntryFilters) -> list:
     return conditions
 
 
-@router.get("/entries", response_model=list[EntryOut])
-def list_entries(
-    db: Session = Depends(get_db),
-    filters: EntryFilters = Depends(),
-    limit: int = Query(default=50, ge=1, le=200),
-    before: datetime | None = None,
-    before_score: int | None = Query(default=None, ge=0, le=100),
-    before_id: int | None = Query(default=None, ge=1),
+def _entry_select(uid: int, *columns):
+    """条目查询的骨架：只有我订了的源，带上我对每条的状态（没有就是 NULL）。"""
+    return (
+        select(*columns).select_from(Entry)
+        .join(Feed, Feed.id == Entry.feed_id)
+        .join(FeedSubscription, tenancy.sub_join(uid))
+        .outerjoin(EntryState, tenancy.state_join(uid))
+    )
+
+
+def _my_entry(db: Session, uid: int, entry_id: int, *, lock: bool = False) -> tuple[Entry, Feed, FeedSubscription, EntryState | None]:
+    """按 id 取一条，必须是我订了的源里的；不然 404（不暴露别人订了什么）。"""
+    row = db.execute(
+        _entry_select(uid, Entry.id).where(Entry.id == entry_id)
+    ).first()
+    if row is None:
+        raise HTTPException(404, "no such entry")
+    stmt = select(Entry).where(Entry.id == entry_id)
+    entry = db.scalar(stmt.with_for_update() if lock else stmt)
+    feed = db.get(Feed, entry.feed_id)
+    sub = tenancy.get_sub(db, uid, feed.id)
+    return entry, feed, sub, tenancy.state_of(db, uid, entry_id)
+
+
+def _list_entries(
+    db: Session, uid: int, filters: EntryFilters, limit: int = 50, before: datetime | None = None,
+    before_score: int | None = None, before_id: int | None = None,
 ) -> list[EntryOut]:
-    stmt = select(Entry, Feed).join(Feed, Feed.id == Entry.feed_id).where(*_entry_conditions(filters))
+    stmt = _entry_select(uid, Entry, Feed, FeedSubscription, EntryState).where(*_entry_conditions(filters, uid))
     if before:
         older = Entry.published_at < before
         if before_id is not None:
@@ -682,42 +792,57 @@ def list_entries(
         stmt = stmt.order_by(Entry.pain_score.desc(), Entry.published_at.desc(), Entry.id.desc())
     else:
         stmt = stmt.order_by(Entry.published_at.desc(), Entry.id.desc())
-    return [_entry_out(e, f) for e, f in db.execute(stmt.limit(limit)).all()]
+    return [_entry_out(e, f, st, sb) for e, f, sb, st in db.execute(stmt.limit(limit)).all()]
+
+
+@router.get("/entries", response_model=list[EntryOut])
+def list_entries(
+    request: Request,
+    db: Session = Depends(get_db),
+    filters: EntryFilters = Depends(),
+    limit: int = Query(default=50, ge=1, le=200),
+    before: datetime | None = None,
+    before_score: int | None = Query(default=None, ge=0, le=100),
+    before_id: int | None = Query(default=None, ge=1),
+) -> list[EntryOut]:
+    return _list_entries(db, _uid(request, db), filters, limit, before, before_score, before_id)
 
 
 @router.get("/feeds/{feed_id}/entries", response_model=list[EntryOut])
 def feed_entries(
     feed_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     limit: int = Query(default=50, ge=1, le=200),
     before: datetime | None = None,
     before_id: int | None = Query(default=None, ge=1),
 ) -> list[EntryOut]:
-    if db.scalar(select(Feed.id).where(Feed.id == feed_id, READER_FEEDS)) is None:
+    uid = _uid(request, db)
+    _, sub = _my_feed(db, uid, feed_id)
+    if sub.folder == LEGACY_RADAR_FOLDER:
         raise HTTPException(404, "没有这个订阅")
-    return list_entries(db, EntryFilters(feed_id=feed_id), limit, before, None, before_id)
+    return _list_entries(db, uid, EntryFilters(feed_id=feed_id), limit, before, None, before_id)
 
 
 @router.get("/entries/stats")
-def entry_stats(filters: EntryFilters = Depends(), db: Session = Depends(get_db)) -> dict[str, int]:
+def entry_stats(request: Request, filters: EntryFilters = Depends(), db: Session = Depends(get_db)) -> dict[str, int]:
+    uid = _uid(request, db)
     total, unread = db.execute(
-        select(func.count(Entry.id), func.count(Entry.id).filter(Entry.is_read.is_(False)))
-        .join(Feed, Feed.id == Entry.feed_id).where(*_entry_conditions(filters))
+        _entry_select(uid, func.count(Entry.id), func.count(Entry.id).filter(tenancy.unread()))
+        .where(*_entry_conditions(filters, uid))
     ).one()
     return {"total": total, "unread": unread}
 
 
 @router.get("/entries/{entry_id}", response_model=EntryOut)
-def read_entry(entry_id: int, db: Session = Depends(get_db)) -> EntryOut:
+def read_entry(entry_id: int, request: Request, db: Session = Depends(get_db)) -> EntryOut:
     """One entry by id. What the daily report links back into.
 
     A report item names an entry the digest is about, and following that link
     must work even when the entry is nowhere in the currently loaded page.
     """
-    entry = db.get(Entry, entry_id)
-    if not entry:
-        raise HTTPException(404, "no such entry")
-    return _entry_out(entry, db.get(Feed, entry.feed_id))
+    entry, feed, sub, state = _my_entry(db, _uid(request, db), entry_id)
+    return _entry_out(entry, feed, state, sub)
 
 
 class MarkPayload(BaseModel):
@@ -726,16 +851,19 @@ class MarkPayload(BaseModel):
 
 
 @router.patch("/entries/{entry_id}", response_model=EntryOut)
-def update_entry(entry_id: int, payload: MarkPayload, db: Session = Depends(get_db)) -> EntryOut:
-    entry = db.get(Entry, entry_id)
-    if not entry:
-        raise HTTPException(404, "no such entry")
+def update_entry(entry_id: int, payload: MarkPayload, request: Request, db: Session = Depends(get_db)) -> EntryOut:
+    uid = _uid(request, db)
+    entry, feed, sub, state = _my_entry(db, uid, entry_id)
+    was_starred = bool(state.is_starred) if state is not None else False
+    values = {}
     if payload.is_read is not None:
-        entry.is_read = payload.is_read
-    created_task: CreateTask | None = None
+        values["is_read"] = payload.is_read
     if payload.is_starred is not None:
-        was_starred = entry.is_starred
-        entry.is_starred = payload.is_starred
+        values["is_starred"] = payload.is_starred
+    tenancy.upsert_states(db, uid, [entry.id], **values)
+    created_task: CreateTask | None = None
+    # 收藏的副作用（排成片、触发管线）只对管理员：成员收藏不能启动管理员的视频线。
+    if payload.is_starred and not was_starred and _is_admin(request):
         # Starring is how an entry becomes CreateHub source material: the
         # enqueue happens on the False -> True edge only, so re-starring,
         # unstarring and restarring never duplicate queue rows. A failed task
@@ -744,19 +872,14 @@ def update_entry(entry_id: int, payload: MarkPayload, db: Session = Depends(get_
         # 收藏可能只是个标记，不该每颗星都烧一条片子。
         # 「素材视频」这条线的总开关（流程图上那一行）关着时也不排。
         conf = runtime_settings.load(db)
-        if (
-            payload.is_starred
-            and not was_starred
-            and conf.get("createhub_line_material", True)
-            and conf.get("createhub_material_on_star", True)
-        ):
+        if conf.get("createhub_line_material", True) and conf.get("createhub_material_on_star", True):
             created_task, _ = createhub.enqueue_material(db, entry, origin="star")
         # 视频管线（2026-10-05）：有「收藏一篇」触发的管线各记一条 pending 运行，worker 一分钟内跑。
         # 所以收藏的响应里 create_task 是空的——任务要等那一分钟。管线出什么错都不能让收藏本身失败。
-        if payload.is_starred and not was_starred:
-            _record_flow_event(db, "star", {"entry_id": entry.id})
+        _record_flow_event(db, "star", {"entry_id": entry.id})
     db.commit()
-    out = _entry_out(entry, db.get(Feed, entry.feed_id))
+    db.expire_all()
+    out = _entry_out(entry, feed, tenancy.state_of(db, uid, entry.id), sub)
     if created_task is not None:
         out.create_task = {"id": created_task.id, "status": created_task.status.value}
     return out
@@ -772,33 +895,32 @@ class MarkReadPayload(BaseModel):
 
 
 @router.post("/entries/mark-read")
-def mark_read(payload: MarkReadPayload, db: Session = Depends(get_db)) -> dict[str, int]:
-    """Only update explicitly selected IDs."""
-    result = db.execute(
-        update(Entry).where(Entry.id.in_(payload.ids), Entry.is_read.is_not(payload.read)).values(is_read=payload.read)
-    )
+def mark_read(payload: MarkReadPayload, request: Request, db: Session = Depends(get_db)) -> dict[str, int]:
+    """Only update explicitly selected IDs (and only ones in my subscriptions)."""
+    uid = _uid(request, db)
+    mine = db.execute(
+        select(Entry.id).where(Entry.id.in_(payload.ids), Entry.feed_id.in_(tenancy.my_feed_ids(uid)))
+    ).scalars().all()
+    updated = tenancy.upsert_states(db, uid, mine, is_read=payload.read)
     db.commit()
-    return {"updated": result.rowcount or 0}
+    return {"updated": updated}
 
 
 @router.post("/entries/mark-all-read")
-def mark_all_read(payload: MarkAllPayload, db: Session = Depends(get_db)) -> dict[str, int]:
-    matching = select(Entry.id).join(Feed, Feed.id == Entry.feed_id).where(*_entry_conditions(payload))
+def mark_all_read(payload: MarkAllPayload, request: Request, db: Session = Depends(get_db)) -> dict[str, int]:
+    uid = _uid(request, db)
+    matching = _entry_select(uid, Entry.id).where(*_entry_conditions(payload, uid), tenancy.unread())
     if payload.before is not None:
         matching = matching.where(Entry.published_at < payload.before)
-    stmt = update(Entry).where(Entry.id.in_(matching), Entry.is_read.is_(False))
-
-    result = db.execute(stmt.values(is_read=True))
+    updated = tenancy.mark_read_where(db, uid, matching)
     db.commit()
-    return {"updated": result.rowcount or 0}
+    return {"updated": updated}
 
 
 # ------------------------------------------------------------------ enrichment
 @router.post("/entries/{entry_id}/fetch-content", response_model=EntryOut)
-def fetch_entry_content(entry_id: int, background_tasks: BackgroundTasks, force: bool = False, db: Session = Depends(get_db)) -> EntryOut:
-    entry = db.scalar(select(Entry).where(Entry.id == entry_id).with_for_update())
-    if entry is None:
-        raise HTTPException(404, "no such entry")
+def fetch_entry_content(entry_id: int, background_tasks: BackgroundTasks, request: Request, force: bool = False, db: Session = Depends(get_db)) -> EntryOut:
+    entry, feed, sub, state = _my_entry(db, _uid(request, db), entry_id, lock=True)
     if not runtime_settings.load(db).get("webpage_fetch_enabled", True):
         raise HTTPException(409, "网页正文抓取已在设置中关闭")
     try:
@@ -806,10 +928,10 @@ def fetch_entry_content(entry_id: int, background_tasks: BackgroundTasks, force:
     except PageFetchError as exc:
         raise HTTPException(422, str(exc)) from exc
     db.commit()
-    if db.get(Feed, entry.feed_id).kind == FeedKind.github_trending and entry.page_status == 'pending':
+    if feed.kind == FeedKind.github_trending and entry.page_status == 'pending':
         from ..services.webpages.github import process_one as fetch_github
         background_tasks.add_task(fetch_github, entry_id)
-    return _entry_out(entry, db.get(Feed, entry.feed_id))
+    return _entry_out(entry, feed, state, sub)
 
 
 class AIPageIn(BaseModel):
@@ -817,18 +939,19 @@ class AIPageIn(BaseModel):
 
 
 @router.post("/entries/{entry_id}/ai-page", response_model=EntryOut, status_code=202)
-def generate_ai_page(entry_id: int, background_tasks: BackgroundTasks, force: bool = False,
+def generate_ai_page(entry_id: int, background_tasks: BackgroundTasks, request: Request, force: bool = False,
                      payload: AIPageIn | None = None,
                      db: Session = Depends(get_db)) -> EntryOut:
-    entry = db.scalar(select(Entry).where(Entry.id == entry_id).with_for_update())
-    if entry is None:
-        raise HTTPException(404, "no such entry")
+    uid = _uid(request, db)
+    entry, feed, sub, state = _my_entry(db, uid, entry_id, lock=True)
     conf = runtime_settings.load(db)
     if not conf.get("ai_page_enabled"):
         raise HTTPException(503, "请在设置 → 内容处理 → AI 页面中启用 AI 页面版。")
     if not llm.available(conf, "ai_page_model", db):
         raise HTTPException(503, "页面转写的渠道或模型不可用，请在内容处理 → AI 页面中选择已启用的渠道和模型。")
-    feed = db.get(Feed, entry.feed_id)
+    # AI 页面存在条目上、所有订阅者共用：已经有了就直接看，不算次数；重新生成和自定义提示词算一次。
+    if force or entry.ai_page_status != "ready" or (payload is not None and payload.prompt is not None):
+        billing.consume_ai(db, uid, "ai_page")
     if payload is not None and payload.prompt is not None:
         entry.ai_page_prompt = payload.prompt.strip() or None
     from ..services.webpages.github import needs_repair
@@ -839,16 +962,16 @@ def generate_ai_page(entry_id: int, background_tasks: BackgroundTasks, force: bo
     db.commit()
     if entry.ai_page_status == "pending":
         background_tasks.add_task(ai_pages.process_one, entry_id)
-    return _entry_out(entry, feed)
+    return _entry_out(entry, feed, state, sub)
 
 
 @router.post("/entries/{entry_id}/summarize")
-def summarize_entry(entry_id: int, db: Session = Depends(get_db)) -> dict[str, str]:
-    entry = db.get(Entry, entry_id)
-    if not entry:
-        raise HTTPException(404, "no such entry")
+def summarize_entry(entry_id: int, request: Request, db: Session = Depends(get_db)) -> dict[str, str]:
+    uid = _uid(request, db)
+    entry, *_ = _my_entry(db, uid, entry_id)
     if entry.summary:
         return {"summary": entry.summary}
+    billing.consume_ai(db, uid, "summary")
     try:
         html, text = effective_content(entry)
         entry.summary = summarise(entry.title, article_text(text, html), conf=runtime_settings.load(db))
@@ -860,11 +983,10 @@ def summarize_entry(entry_id: int, db: Session = Depends(get_db)) -> dict[str, s
 
 @router.post("/entries/{entry_id}/translate")
 def translate_entry(
-    entry_id: int, target: str | None = None, db: Session = Depends(get_db)
+    entry_id: int, request: Request, target: str | None = None, db: Session = Depends(get_db)
 ) -> dict:
-    entry = db.get(Entry, entry_id)
-    if not entry:
-        raise HTTPException(404, "no such entry")
+    uid = _uid(request, db)
+    entry, feed, _sub, _state = _my_entry(db, uid, entry_id)
     conf = runtime_settings.load(db)
     language = target or conf.get("translate_target_lang") or settings.translate_target_lang
     html, text = effective_content(entry)
@@ -876,8 +998,9 @@ def translate_entry(
         entry.translation and cached_chars >= len(body)
         and entry.translation_target_lang == language
     )
+    if not cache_valid:
+        billing.consume_ai(db, uid, "translate")
     try:
-        feed = db.get(Feed, entry.feed_id)
         title = entry.title_translated
         want_title = should_translate_title(feed.kind, entry.title) and (
             not title or entry.translation_target_lang != language
@@ -923,119 +1046,97 @@ class FolderIn(BaseModel):
     icon: str = Field(default="", max_length=16)
 
 
-def _ensure_folder(db: Session, name: str) -> Folder:
-    """Get or create a group by name, appending it to the end of the sidebar.
-
-    Called from the feed routes as well, so that assigning a feed to a group
-    that only ever existed as a string on other feeds -- everything created
-    before this table did -- brings it into the ordering rather than leaving it
-    as a ghost the user cannot move.
-    """
-    name = name.strip()
-    folder = db.execute(select(Folder).where(Folder.name == name)).scalar_one_or_none()
-    if folder is not None:
-        return folder
-    last = db.scalar(select(func.max(Folder.sort_order)))
-    folder = Folder(name=name, sort_order=(last or 0) + 1)
-    try:
-        with db.begin_nested():
-            db.add(folder)
-            db.flush()
-    except IntegrityError:
-        existing = db.scalar(select(Folder).where(Folder.name == name))
-        if existing is None:
-            raise
-        return existing
-    return folder
-
-
-def _next_feed_order(db: Session, folder: str | None) -> int:
-    last = db.scalar(select(func.max(Feed.sort_order)).where(Feed.folder == folder))
-    return (last or 0) + 1
-
-
 def backfill_folders(db: Session) -> int:
     """Give every folder name that exists only on feeds a real row.
 
     The sidebar's groups used to be whatever distinct strings the feeds carried.
     Without this, an upgraded deployment would show its existing groups but let
     the user reorder none of them, because none of them exist as rows yet.
+    多用户后：只补主管理员的（Feed.folder 是他那份订阅的镜像）；迁移前 owner_id 为空的也算他的。
     """
-    known = set(db.execute(select(Folder.name)).scalars())
+    admin = tenancy.primary_admin_id(db)
+    known = set(db.execute(select(Folder.name).where(or_(Folder.owner_id.is_(None), Folder.owner_id == admin))).scalars())
     names = [
         n
         for n in db.execute(select(Feed.folder).where(Feed.folder.is_not(None)).distinct()).scalars()
         if n and n not in known
     ]
     for offset, name in enumerate(sorted(names)):
-        db.add(Folder(name=name, sort_order=offset))
+        db.add(Folder(owner_id=admin, name=name, sort_order=offset))
     return len(names)
 
 
-@router.get("/folders", response_model=list[FolderOut])
-def list_folders(db: Session = Depends(get_db)) -> list[FolderOut]:
-    counts = dict(
+def _folder_counts(db: Session, uid: int) -> dict[str, int]:
+    return dict(
         db.execute(
-            select(Feed.folder, func.count(Feed.id))
-            .where(Feed.folder.is_not(None))
-            .group_by(Feed.folder)
+            select(FeedSubscription.folder, func.count(FeedSubscription.id))
+            .where(FeedSubscription.user_id == uid, FeedSubscription.folder.is_not(None))
+            .group_by(FeedSubscription.folder)
         ).all()
     )
+
+
+def _folder_out(folder: Folder, count: int) -> FolderOut:
+    return FolderOut(id=folder.id, name=folder.name, icon=folder.icon, sort_order=folder.sort_order, feed_count=count)
+
+
+@router.get("/folders", response_model=list[FolderOut])
+def list_folders(request: Request, db: Session = Depends(get_db)) -> list[FolderOut]:
+    uid = _uid(request, db)
+    counts = _folder_counts(db, uid)
     folders = db.execute(
-        select(Folder).where(Folder.name != LEGACY_RADAR_FOLDER).order_by(Folder.sort_order, Folder.id)
+        select(Folder).where(Folder.owner_id == uid, Folder.name != LEGACY_RADAR_FOLDER)
+        .order_by(Folder.sort_order, Folder.id)
     ).scalars()
-    return [
-        FolderOut(
-            id=f.id, name=f.name, icon=f.icon, sort_order=f.sort_order,
-            feed_count=counts.get(f.name, 0),
-        )
-        for f in folders
-    ]
+    return [_folder_out(f, counts.get(f.name, 0)) for f in folders]
 
 
-def _reader_folder(db: Session, folder_id: int) -> Folder:
+def _my_folder(db: Session, uid: int, folder_id: int, *, reader: bool = True) -> Folder:
     folder = db.get(Folder, folder_id)
-    if folder is None or folder.name == LEGACY_RADAR_FOLDER:
+    if folder is None or folder.owner_id != uid or (reader and folder.name == LEGACY_RADAR_FOLDER):
         raise HTTPException(404, "没有这个分组")
     return folder
 
 
 @router.get("/folders/{folder_id}", response_model=FolderOut)
-def get_folder(folder_id: int, db: Session = Depends(get_db)) -> FolderOut:
-    folder = _reader_folder(db, folder_id)
-    count = db.scalar(select(func.count(Feed.id)).where(Feed.folder == folder.name))
-    return FolderOut(id=folder.id, name=folder.name, icon=folder.icon, sort_order=folder.sort_order, feed_count=count or 0)
+def get_folder(folder_id: int, request: Request, db: Session = Depends(get_db)) -> FolderOut:
+    uid = _uid(request, db)
+    folder = _my_folder(db, uid, folder_id)
+    return _folder_out(folder, _folder_counts(db, uid).get(folder.name, 0))
 
 
 @router.get("/folders/{folder_id}/feeds", response_model=list[FeedOut])
-def folder_feeds(folder_id: int, db: Session = Depends(get_db)) -> list[FeedOut]:
-    return _feeds_in(db, _reader_folder(db, folder_id).name)
+def folder_feeds(folder_id: int, request: Request, db: Session = Depends(get_db)) -> list[FeedOut]:
+    uid = _uid(request, db)
+    return _feeds_in(db, uid, _my_folder(db, uid, folder_id).name)
 
 
 @router.get("/folders/{folder_id}/entries", response_model=list[EntryOut])
 def folder_entries(
     folder_id: int,
+    request: Request,
     db: Session = Depends(get_db),
     limit: int = Query(default=50, ge=1, le=200),
     before: datetime | None = None,
     before_id: int | None = Query(default=None, ge=1),
 ) -> list[EntryOut]:
-    folder = _reader_folder(db, folder_id)
-    return list_entries(db, EntryFilters(folder=folder.name), limit, before, None, before_id)
+    uid = _uid(request, db)
+    folder = _my_folder(db, uid, folder_id)
+    return _list_entries(db, uid, EntryFilters(folder=folder.name), limit, before, None, before_id)
 
 
 @router.post("/folders", response_model=FolderOut, status_code=201)
-def add_folder(payload: FolderIn, db: Session = Depends(get_db)) -> FolderOut:
+def add_folder(payload: FolderIn, request: Request, db: Session = Depends(get_db)) -> FolderOut:
+    uid = _uid(request, db)
     name = payload.name.strip()
-    if db.execute(select(Folder).where(Folder.name == name)).scalar_one_or_none():
+    if db.scalar(select(Folder.id).where(Folder.owner_id == uid, Folder.name == name)) is not None:
         raise HTTPException(409, "已经有同名分组了")
-    last = db.scalar(select(func.max(Folder.sort_order)))
-    folder = Folder(name=name, icon=payload.icon.strip(), sort_order=(last or 0) + 1)
+    last = db.scalar(select(func.max(Folder.sort_order)).where(Folder.owner_id == uid))
+    folder = Folder(owner_id=uid, name=name, icon=payload.icon.strip(), sort_order=(last or 0) + 1)
     db.add(folder)
     db.commit()
     db.refresh(folder)
-    return FolderOut(id=folder.id, name=folder.name, icon=folder.icon,
-                     sort_order=folder.sort_order, feed_count=0)
+    return _folder_out(folder, 0)
 
 
 class FolderPatch(BaseModel):
@@ -1043,11 +1144,18 @@ class FolderPatch(BaseModel):
     icon: str | None = Field(default=None, max_length=16)
 
 
+def _mirror_folder_rename(db: Session, uid: int, old: str | None, new: str | None) -> None:
+    """主管理员的分组改名 / 删除，Feed 上的镜像列跟着改（只动他订了的源）。"""
+    if uid != tenancy.primary_admin_id(db):
+        return
+    mine = select(FeedSubscription.feed_id).where(FeedSubscription.user_id == uid)
+    db.execute(update(Feed).where(Feed.id.in_(mine), Feed.folder == old).values(folder=new))
+
+
 @router.patch("/folders/{folder_id}", response_model=FolderOut)
-def update_folder(folder_id: int, payload: FolderPatch, db: Session = Depends(get_db)) -> FolderOut:
-    folder = db.get(Folder, folder_id)
-    if not folder:
-        raise HTTPException(404, "no such folder")
+def update_folder(folder_id: int, payload: FolderPatch, request: Request, db: Session = Depends(get_db)) -> FolderOut:
+    uid = _uid(request, db)
+    folder = _my_folder(db, uid, folder_id, reader=False)
 
     if payload.icon is not None:
         folder.icon = payload.icon.strip()
@@ -1055,26 +1163,26 @@ def update_folder(folder_id: int, payload: FolderPatch, db: Session = Depends(ge
     if payload.name is not None:
         new_name = payload.name.strip()
         if new_name and new_name != folder.name:
-            clash = db.execute(
-                select(Folder).where(Folder.name == new_name, Folder.id != folder_id)
-            ).scalar_one_or_none()
+            clash = db.scalar(select(Folder.id).where(
+                Folder.owner_id == uid, Folder.name == new_name, Folder.id != folder_id))
             if clash:
                 raise HTTPException(409, "已经有同名分组了")
-            # Feeds hold the name, not the id, so a rename has to carry them
-            # along or every feed in the group silently falls out of it.
-            db.execute(update(Feed).where(Feed.folder == folder.name).values(folder=new_name))
+            # Subscriptions hold the name, not the id, so a rename has to carry them
+            # along or every feed in the group silently falls out of it. 只改我自己的订阅。
+            db.execute(update(FeedSubscription).where(
+                FeedSubscription.user_id == uid, FeedSubscription.folder == folder.name).values(folder=new_name))
+            _mirror_folder_rename(db, uid, folder.name, new_name)
             folder.name = new_name
 
     db.commit()
     db.refresh(folder)
-    count = db.scalar(select(func.count(Feed.id)).where(Feed.folder == folder.name)) or 0
-    return FolderOut(id=folder.id, name=folder.name, icon=folder.icon,
-                     sort_order=folder.sort_order, feed_count=count)
+    return _folder_out(folder, _folder_counts(db, uid).get(folder.name, 0))
 
 
 @router.delete("/folders/{folder_id}", status_code=204)
 def delete_folder(
     folder_id: int,
+    request: Request,
     delete_feeds: bool = False,
     db: Session = Depends(get_db),
 ) -> Response:
@@ -1082,16 +1190,19 @@ def delete_folder(
 
     Defaulting to keeping the feeds is the reversible choice: an accidental
     delete costs a drag back into a new group, not a re-subscription.
+    「连源一起删」= 退订这些源（别人还订着的源不受影响）。
     """
-    folder = db.get(Folder, folder_id)
-    if not folder:
-        raise HTTPException(404, "no such folder")
+    uid = _uid(request, db)
+    folder = _my_folder(db, uid, folder_id, reader=False)
 
     if delete_feeds:
-        for feed in db.execute(select(Feed).where(Feed.folder == folder.name)).scalars():
-            db.delete(feed)
+        for sub in list(db.execute(select(FeedSubscription).where(
+                FeedSubscription.user_id == uid, FeedSubscription.folder == folder.name)).scalars()):
+            tenancy.unsubscribe(db, sub)
     else:
-        db.execute(update(Feed).where(Feed.folder == folder.name).values(folder=None))
+        db.execute(update(FeedSubscription).where(
+            FeedSubscription.user_id == uid, FeedSubscription.folder == folder.name).values(folder=None))
+        _mirror_folder_rename(db, uid, folder.name, None)
 
     db.delete(folder)
     db.commit()
@@ -1103,11 +1214,12 @@ class FolderOrderPayload(BaseModel):
 
 
 @router.post("/folders/reorder")
-def reorder_folders(payload: FolderOrderPayload, db: Session = Depends(get_db)) -> dict[str, int]:
+def reorder_folders(payload: FolderOrderPayload, request: Request, db: Session = Depends(get_db)) -> dict[str, int]:
+    uid = _uid(request, db)
     moved = 0
     for position, folder_id in enumerate(payload.folder_ids):
         folder = db.get(Folder, folder_id)
-        if folder is None:
+        if folder is None or folder.owner_id != uid:
             continue
         folder.sort_order = position
         moved += 1
@@ -1559,10 +1671,11 @@ def list_presets() -> list[dict[str, object]]:
 
 
 @router.post("/presets/{name}")
-def apply_preset(name: str, db: Session = Depends(get_db)) -> dict[str, int]:
+def apply_preset(name: str, request: Request, db: Session = Depends(get_db)) -> dict[str, int]:
     """Add every feed of a preset that is not there yet; existing ones are untouched."""
+    uid = _uid(request, db)
     try:
-        result = presets.apply(db, name)
+        result = presets.apply(db, name, uid, privileged=billing.is_creator(db, uid))
     except KeyError:
         raise HTTPException(404, "no such preset")
     db.commit()
@@ -1786,23 +1899,25 @@ def system_overview(db: Session = Depends(get_db)) -> dict[str, object]:
 SEEDED = "__seeded__"
 
 
-def _entry_brief(entry: Entry, feed: Feed) -> dict[str, object]:
+def _entry_brief(entry: Entry, feed: Feed, sub: FeedSubscription | None = None, state: EntryState | None = None) -> dict[str, object]:
     return {
         "id": entry.id,
         "feed_id": feed.id,
-        "feed_title": feed.title,
+        "feed_title": (sub.title if sub is not None and sub.title else feed.title),
         "feed_kind": feed.kind.value,
         "title": entry.title,
         "title_translated": entry.title_translated,
         "url": entry.url,
         "published_at": entry.published_at.isoformat() if entry.published_at else None,
-        "is_read": entry.is_read,
-        "is_starred": entry.is_starred,
+        "is_read": bool(state.is_read) if state is not None else False,
+        "is_starred": bool(state.is_starred) if state is not None else False,
     }
 
 
 @router.get("/home")
-def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
+def home_overview(request: Request, db: Session = Depends(get_db)) -> dict[str, object]:
+    uid = _uid(request, db)
+    admin = _is_admin(request)
     conf = runtime_settings.load(db)
     now = datetime.now(timezone.utc)
     tz = reports.get_tz(str(conf.get("report_timezone") or ""))
@@ -1812,7 +1927,7 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
     real_feed = and_(Feed.external_id != SEEDED, READER_FEEDS)
 
     def count(*where) -> int:
-        stmt = select(func.count(Entry.id)).join(Feed, Feed.id == Entry.feed_id).where(real_feed, *where)
+        stmt = _entry_select(uid, func.count(Entry.id)).where(real_feed, *where)
         return int(db.scalar(stmt) or 0)
 
     entries = {
@@ -1821,8 +1936,8 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
         "translated_today": count(Entry.translated_at >= midnight, Entry.title_translated.is_not(None)),
         "pain_scored_today": count(Entry.pain_at >= midnight),
         "pain_hits_today": count(Entry.pain_at >= midnight, Entry.pain_score >= pain_min),
-        "unread": count(Entry.is_read.is_(False)),
-        "starred": count(Entry.is_starred.is_(True)),
+        "unread": count(tenancy.unread()),
+        "starred": count(tenancy.starred()),
     }
 
     # 24 小时节奏：每小时进来多少条，最后一格是当前这一小时。
@@ -1831,18 +1946,27 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
     ).label("h")
     hourly = [0] * 24
     for h, c in db.execute(
-        select(age_h, func.count(Entry.id)).where(Entry.fetched_at >= day_ago).group_by(age_h)
+        select(age_h, func.count(Entry.id))
+        .where(Entry.fetched_at >= day_ago, Entry.feed_id.in_(tenancy.my_feed_ids(uid))).group_by(age_h)
     ).all():
         if h is not None and 0 <= int(h) < 24:
             hourly[23 - int(h)] += int(c)
 
     # 渠道：可用 = 开着且最近一次没报错。
-    feed_rows = db.execute(select(Feed).where(real_feed)).scalars().all()
+    feed_rows = []
+    for f, sb in db.execute(
+        select(Feed, FeedSubscription).join(FeedSubscription, tenancy.sub_join(uid)).where(real_feed)
+    ).all():
+        # 首页按「我这里」看：名字用我的、开关是我的订阅和源都开着。
+        feed_rows.append(SimpleNamespace(
+            id=f.id, kind=f.kind, title=sb.title or f.title, is_active=bool(f.is_active and sb.is_active),
+            error_count=f.error_count, last_error=f.last_error,
+        ))
     today_by_feed = {
         fid: int(c)
         for fid, c in db.execute(
             select(Entry.feed_id, func.count(Entry.id))
-            .where(Entry.fetched_at >= midnight)
+            .where(Entry.fetched_at >= midnight, Entry.feed_id.in_(tenancy.my_feed_ids(uid)))
             .group_by(Entry.feed_id)
         ).all()
     }
@@ -1879,9 +2003,8 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
     # 雷达推荐：最近一周、过了显示下限的，分数最高的几条。
     pain_picks = []
     if conf.get("pain_enabled"):
-        for entry, feed in db.execute(
-            select(Entry, Feed)
-            .join(Feed, Feed.id == Entry.feed_id)
+        for entry, feed, sb, st in db.execute(
+            _entry_select(uid, Entry, Feed, FeedSubscription, EntryState)
             .where(
                 READER_FEEDS,
                 Entry.pain_score.is_not(None),
@@ -1893,7 +2016,7 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
         ).all():
             verdict = _loads(entry.pain_json) or {}
             pain_picks.append({
-                **_entry_brief(entry, feed),
+                **_entry_brief(entry, feed, sb, st),
                 "score": entry.pain_score,
                 "one_liner": verdict.get("one_liner"),
                 "who": verdict.get("who"),
@@ -1901,9 +2024,10 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
             })
 
     report = None
+    # 日报现在只有管理员一份（每人一份放第二期）。
     latest = db.execute(
         select(DailyReport).order_by(DailyReport.report_date.desc()).limit(1)
-    ).scalar_one_or_none()
+    ).scalar_one_or_none() if admin else None
     if latest is not None:
         payload = _loads(latest.payload) or {}
         report = {
@@ -1919,18 +2043,20 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
             ],
         }
 
+    # 出片统计：管理员看全部（和原来一样），其他人只看自己的。
+    own = [] if admin else [CreateTask.owner_id == uid]
     status_counts = dict(
-        db.execute(select(CreateTask.status, func.count(CreateTask.id)).group_by(CreateTask.status)).all()
+        db.execute(select(CreateTask.status, func.count(CreateTask.id)).where(*own).group_by(CreateTask.status)).all()
     )
     running = db.execute(
         select(CreateTask)
-        .where(CreateTask.status == CreateTaskStatus.running)
+        .where(CreateTask.status == CreateTaskStatus.running, *own)
         .order_by(CreateTask.started_at)
         .limit(1)
     ).scalar_one_or_none()
     last_ready = db.execute(
         select(CreateTask)
-        .where(CreateTask.status == CreateTaskStatus.ready)
+        .where(CreateTask.status == CreateTaskStatus.ready, *own)
         .order_by(CreateTask.finished_at.desc().nulls_last())
         .limit(1)
     ).scalar_one_or_none()
@@ -1939,7 +2065,7 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
         "ready_today": int(
             db.scalar(
                 select(func.count(CreateTask.id)).where(
-                    CreateTask.status == CreateTaskStatus.ready, CreateTask.finished_at >= midnight
+                    CreateTask.status == CreateTaskStatus.ready, CreateTask.finished_at >= midnight, *own
                 )
             )
             or 0
@@ -1952,8 +2078,7 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
 
     # 随手翻一条：过去 24 小时里随机挑一条，给首页一点意外。
     lucky = db.execute(
-        select(Entry, Feed)
-        .join(Feed, Feed.id == Entry.feed_id)
+        _entry_select(uid, Entry, Feed, FeedSubscription, EntryState)
         # 回填进来的老文章 fetched_at 也是今天，按发布时间再卡一道，翻到的才是新东西。
         .where(real_feed, Entry.fetched_at >= day_ago, Entry.published_at >= now - timedelta(days=3))
         .order_by(func.random())
@@ -1972,4 +2097,5 @@ def home_overview(db: Session = Depends(get_db)) -> dict[str, object]:
         "report": report,
         "create": create,
         "lucky": _entry_brief(*lucky) if lucky else None,
+        "is_admin": admin,
     }

@@ -28,10 +28,15 @@ from .api.preferences import router as preferences_router
 from .api.storyboards import router as storyboards_router
 from .api.publishhub import router as publishhub_router
 from .api.tool_topics import router as tool_topics_router
+from .api.catalog import router as catalog_router
+from .api.mcp import router as mcp_router
+from .api.agent import router as agent_router
+from .api.billing import router as billing_router
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
 from .services.agents.migrate import migrate_legacy_settings
 from .services.auth import bootstrap_admin
+from .services import tenancy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
@@ -48,6 +53,9 @@ async def lifespan(_app: FastAPI):
         bootstrap_admin(db)
         # M4 收尾（2026-10-10）：老的「AI 通路」地址和 key 迁成一家 AI 供应商，模型改写成「供应商/模型」。只跑一次。
         migrate_legacy_settings(db)
+    with session_scope() as db:
+        # 多用户（2026-12-05）：单人时代的订阅、分组、模块、已读/收藏全部挂到主管理员名下。只跑一次。
+        tenancy.migrate(db)
     yield
 
 
@@ -66,13 +74,13 @@ app.add_middleware(
 
 # Login, logout, user admin: each route declares its own check.
 app.include_router(auth_router, prefix="/api")
-# Everything else: logged-in admin or runner token; members only reach the
-# routes listed in services/auth.MEMBER_ROUTES (default deny).
+# Everything else: logged-in admin or runner token; other users reach only
+# services/auth.USER_ROUTES, plus CREATOR_ROUTES with an active membership (default deny).
 for _router in (
     router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router, desk_router,
     modules_router, publish_router, publishhub_router, preferences_router, storyboards_router, buddy_router, demand_radar_router,
     tool_topics_router, automations_router, integrations_router, github_issues_router, app_update_router,
-    channel_modules_router,
+    channel_modules_router, catalog_router, mcp_router, agent_router, billing_router,
 ):
     app.include_router(_router, prefix="/api", dependencies=[Depends(require_access)])
 

@@ -46,7 +46,7 @@ class Field:
 # 这里只放一个兜底，表还空着的时候页面上至少有当前值和它。
 MODEL_CHOICES: tuple[str, ...] = ("nai-chat/deepseek-v4.1-flash",)
 # 下拉选项从 ai_providers 来的那几项。
-PROVIDER_MODEL_KEYS = ("model_infohub_report", "model_createhub_storyboard", "ai_model", "pain_model", "translate_model", "ai_page_model")
+PROVIDER_MODEL_KEYS = ("model_infohub_report", "model_createhub_storyboard", "ai_model", "pain_model", "translate_model", "ai_page_model", "agent_model")
 
 EDITABLE: tuple[Field, ...] = (
     # -- translation --------------------------------------------------------
@@ -217,8 +217,17 @@ EDITABLE: tuple[Field, ...] = (
     Field("webpage_prefetch_per_feed", "int", 2, "collection", "每个来源预取最新几篇", (), "范围 1–10，历史文章在打开时补抓。"),
     Field("webpage_browser_fallback", "bool", True, "collection", "网页抓取失败时尝试浏览器渲染", (),
           "用于需要 JavaScript 的页面。遇到登录或人机验证时显示原因，保留已有内容。"),
+    # AI 助手（网页右侧那一栏，api/agent.py，2026-12-03）。模型要支持工具调用（function calling）。
+    Field("agent_model", "choice", "", "agent", "AI 助手模型", MODEL_CHOICES,
+          "网页右侧 AI 助手用的模型，需要支持工具调用（function calling）。留空跟随默认摘要模型。"),
+    Field("agent_reasoning_effort", "choice", "", "agent", "AI 助手思考强度", ("", "low", "medium", "high"),
+          "只有模型支持时才填；供应商不认这个参数会直接报错。"),
     Field("rss_interval_minutes", "int", env.rss_interval_minutes, "collection",
           "RSS 抓取间隔（分钟）"),
+    # 订阅源目录里的 RSSHub 路由拼在这个地址后面（2026-12-03）。rsshub.app 拒绝非浏览器请求，默认用一个公共镜像；
+    # 自建了就改成自己的。已经订阅的源存的是完整地址，改这里不影响它们。
+    Field("rsshub_base_url", "str", "https://rsshub.rssforever.com", "collection", "RSSHub 实例地址", (),
+          "「搜索订阅源」里的 RSSHub 路由会拼在这个地址后面。公共实例可能限流，建议自建后改成自己的地址。"),
     Field("website_interval_minutes", "int", 60, "collection", "网页订阅抓取间隔（分钟）"),
     Field("hackernews_interval_minutes", "int", env.hackernews_interval_minutes, "collection",
           "Hacker News 抓取间隔（分钟）"),
@@ -285,6 +294,19 @@ EDITABLE: tuple[Field, ...] = (
           "Behance / Dribbble / Awwwards 每天到这个钟点后抓一轮当天的新作品；错过了（容器重启）会在下一次检查时补抓。"),
     Field("design_timezone", "str", "Europe/London", "design", "审美专栏时区", (),
           "上面的钟点按这个时区算，例如 Europe/London、Asia/Shanghai。"),
+
+    # -- 注册与会员（多用户，2026-12-05）------------------------------------------
+    Field("signup_mode", "choice", "open", "billing", "注册方式", ("open", "invite", "closed"),
+          "open 任何人可注册；invite 需填邀请码或有效兑换码；closed 只能管理员在用户管理里建号。"),
+    Field("signup_invite_code", "secret", "", "billing", "邀请码", (),
+          "邀请制时注册要填的码。留空则邀请制下只有兑换码能注册。"),
+    Field("billing_purchase_note", "str", "", "billing", "购买说明", (),
+          "显示在会员页「怎么买兑换码」处：写上购买链接、微信号或店铺地址。"),
+    Field("plan_free_max_feeds", "int", 100, "billing", "免费用户最多订阅几个源"),
+    Field("plan_free_ai_daily", "int", 20, "billing", "免费用户每天手动 AI 次数", (),
+          "阅读器里手动点「摘要 / 翻译 / AI 页面」各算一次；已经生成过的直接看不算。"),
+    Field("plan_creator_max_feeds", "int", 1000, "billing", "创作者最多订阅几个源"),
+    Field("plan_creator_ai_daily", "int", 300, "billing", "创作者每天手动 AI 次数"),
 )
 
 BY_KEY = {f.key: f for f in EDITABLE}
@@ -382,7 +404,7 @@ def describe(db: Session) -> list[dict[str, Any]]:
                 "kind": f.kind,
                 "group": f.group,
                 "label": f.label,
-                "choices": _provider_choices(db, value, allow_empty=f.key in {"pain_model", "translate_model", "ai_page_model", "model_createhub_storyboard"}) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
+                "choices": _provider_choices(db, value, allow_empty=f.key in {"pain_model", "translate_model", "ai_page_model", "model_createhub_storyboard", "agent_model"}) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
                 "help": f.help,
                 # Never send a stored secret back to the browser; just say whether one is set.
                 "value": "" if f.kind == "secret" else value,

@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useAuth, AccountButton } from './Auth'
+import Icon from './Icon'
 import AccountsPage from './Accounts'
 import Personal, { type PersonalSection } from './Personal'
 import MemberPipelines from './MemberPipelines'
@@ -8,21 +9,27 @@ import PublishLogPage from './PublishLog'
 import { UploadsPage } from './Workbench'
 
 /**
- * 成员看到的界面（多用户，2026-10-09）：和管理员一样按「素材 → 制作 → 审核 → 发布」走，只是入口少：
+ * 创作者会员（非管理员）进 CreateHub 时看到的界面（2026-12-05 起由 App 在 CreateHub 工作区里渲染，
+ * onBack 回到阅读器）。原来是成员看到的整个界面（多用户，2026-10-09）：和管理员一样按「素材 → 制作 → 审核 → 发布」走，只是入口少：
  * 上传素材（素材）→ 我的稿件（出片进度、看片、通过、退回、重做）→ 我的账号（扫码登录自己的平台号）→ 发布记录。
  * 通过时选的号只会是自己的号（2026-10-10，发布模块按内容主人选号）。
  * 接口层面成员也只调得到这几个（services/auth.py 的 MEMBER_ROUTES），这里不是唯一的闸门。
  */
 type Tab = 'uploads' | 'desk' | 'accounts' | 'published' | 'pipelines' | 'personal' | 'settings'
 
-export default function MemberApp() {
-  const { me, refresh } = useAuth()
+export default function MemberApp({ onBack }: { onBack?: () => void } = {}) {
+  const { me, refresh, openPlan } = useAuth()
   const [tab, setTab] = useState<Tab>('uploads')
   const [settingsTab, setSettingsTab] = useState<'accounts' | PersonalSection>('profile')
   const left = me.video_quota !== undefined ? Math.max(0, me.video_quota - (me.videos_today ?? 0)) : null
   return (
     <div className="flex h-full flex-col text-[15px]">
       <header className="flex shrink-0 items-center gap-3 border-b border-line bg-surface px-5 py-2.5">
+        {onBack && (
+          <button onClick={onBack} className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink" title="回到阅读器">
+            <Icon name="back" size={15} /> 阅读器
+          </button>
+        )}
         <h1 className="text-sm font-semibold">CreateHub</h1>
         <nav className="flex min-w-0 flex-1 gap-1 overflow-x-auto text-sm">
           {(
@@ -48,7 +55,9 @@ export default function MemberApp() {
             今天还能出片 {left} 条（{me.videos_today ?? 0}/{me.video_quota}）
           </span>
         )}
-        <span className="ml-auto text-xs text-ink-soft">{me.display_name}</span>
+        <button className="ml-auto flex items-center gap-1 text-xs text-ink-soft hover:text-ink" onClick={() => openPlan()} title="会员">
+          <Icon name="crown" size={13} /> {me.display_name}
+        </button>
         <AccountButton />
       </header>
       <div className="flex min-h-0 flex-1">

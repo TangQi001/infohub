@@ -107,6 +107,10 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("social_accounts", "session_at", "TIMESTAMP WITH TIME ZONE"),
     # 信息渠道的自建模块（2026-12-03）。
     ("feeds", "module_id", "INTEGER"),
+    # 多用户（2026-12-05）：分组、模块归各自的人；用户可留邮箱。
+    ("folders", "owner_id", "INTEGER"),
+    ("channel_modules", "owner_id", "INTEGER"),
+    ("users", "email", "VARCHAR(200)"),
 )
 
 
@@ -120,6 +124,14 @@ def _add_missing_columns(conn) -> None:
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_entries_ai_page_queue ON entries (ai_page_status, ai_page_retry_at) "
                       "WHERE ai_page_status IN ('pending', 'failed', 'running')"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_feeds_module_id ON feeds (module_id)"))
+    # 多用户（2026-12-05）：分组名、模块名改成「同一个人里唯一」。老的全站唯一约束删掉。
+    conn.execute(text("ALTER TABLE folders DROP CONSTRAINT IF EXISTS folders_name_key"))
+    conn.execute(text("ALTER TABLE channel_modules DROP CONSTRAINT IF EXISTS channel_modules_name_key"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_folder_owner_name ON folders (owner_id, name)"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS uq_channel_module_owner_name ON channel_modules (owner_id, name)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_folders_owner_id ON folders (owner_id)"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_channel_modules_owner_id ON channel_modules (owner_id)"))
+    conn.execute(text("CREATE UNIQUE INDEX IF NOT EXISTS ix_users_email ON users (email)"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_entries_untranslated ON entries (published_at) WHERE translated_at IS NULL"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_video_pipelines_owner_id ON video_pipelines (owner_id)"))
     # create_all() does not add indexes to a table that already exists either.

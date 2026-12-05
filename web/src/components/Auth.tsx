@@ -1,11 +1,16 @@
 import Icon, { HubMark } from './Icon'
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { authApi, HttpError, UNAUTHORIZED_EVENT, watchUnauthorized, type Me, type Role, type UserRow } from '../lib/authApi'
+import {
+  authApi, billingApi, HttpError, PAYMENT_REQUIRED_EVENT, UNAUTHORIZED_EVENT, watchUnauthorized,
+  type Me, type Role, type SignupMode, type UserRow,
+} from '../lib/authApi'
+import PlanPage, { planLabel } from './PlanPage'
+import BillingAdmin from './BillingAdmin'
 
 /**
- * 登录门（多用户，2026-10-09）：先问 /auth/me，没登录就只给登录框。
- * 管理员进原来的整套界面；成员进精简版（MemberApp：只有上传素材和自己的成片）。
- * 权限真正在后端卡（services/auth.py），这里只决定给谁看哪套界面。
+ * 登录门（多用户，2026-10-09；对外注册与会员，2026-12-05）：先问 /auth/me，没登录就给登录 / 注册框。
+ * 所有人都进同一套界面（App）；没有创作者会员的人点 CreateHub / 发布时弹会员页。
+ * 权限真正在后端卡（services/auth.py），这里只决定给谁看哪些入口。
  */
 
 interface AuthState {
@@ -13,6 +18,8 @@ interface AuthState {
   refresh: () => Promise<void>
   logout: () => Promise<void>
   openAccount: () => void
+  /** 打开会员页（升级 / 兑换码）。reason 显示在顶上，比如「需要创作者会员」。 */
+  openPlan: (reason?: string) => void
 }
 
 const AuthContext = createContext<AuthState | null>(null)
@@ -27,9 +34,11 @@ const input = 'w-full rounded-md border border-line bg-surface px-2.5 py-2 text-
 const btn = 'rounded-md border border-line px-2.5 py-1.5 text-xs hover:bg-surface-alt disabled:opacity-40'
 const btnPrimary = 'rounded-md bg-accent px-3 py-1.5 text-xs font-medium text-white hover:opacity-90 disabled:opacity-40'
 
-export function AuthGate({ admin, member }: { admin: () => ReactNode; member: () => ReactNode }) {
+export function AuthGate({ app }: { app: () => ReactNode }) {
   const [me, setMe] = useState<Me | null | undefined>(undefined)
   const [account, setAccount] = useState(false)
+  // null = 关着；字符串 = 开着，内容是弹出的原因（可以是空串）。
+  const [plan, setPlan] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -44,8 +53,13 @@ export function AuthGate({ admin, member }: { admin: () => ReactNode; member: ()
     watchUnauthorized()
     void refresh()
     const onLost = () => setMe(null)
+    const onPay = (e: Event) => setPlan((e as CustomEvent<string>).detail || '')
     window.addEventListener(UNAUTHORIZED_EVENT, onLost)
-    return () => window.removeEventListener(UNAUTHORIZED_EVENT, onLost)
+    window.addEventListener(PAYMENT_REQUIRED_EVENT, onPay)
+    return () => {
+      window.removeEventListener(UNAUTHORIZED_EVENT, onLost)
+      window.removeEventListener(PAYMENT_REQUIRED_EVENT, onPay)
+    }
   }, [refresh])
 
   const logout = useCallback(async () => {
@@ -63,18 +77,29 @@ export function AuthGate({ admin, member }: { admin: () => ReactNode; member: ()
   if (me === null) return <LoginPage onLogin={setMe} />
 
   return (
-    <AuthContext.Provider value={{ me, refresh, logout, openAccount: () => setAccount(true) }}>
-      {me.role === 'admin' ? admin() : member()}
+    <AuthContext.Provider value={{ me, refresh, logout, openAccount: () => setAccount(true), openPlan: (r) => setPlan(r ?? '') }}>
+      {app()}
       {account && <AccountDialog onClose={() => setAccount(false)} />}
+      {plan !== null && <PlanPage reason={plan} onClose={() => setPlan(null)} onChanged={refresh} />}
     </AuthContext.Provider>
   )
 }
 
 function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
+  const [mode, setMode] = useState<'login' | 'register'>('login')
+  const [signup, setSignup] = useState<SignupMode | null>(null)
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
+  const [email, setEmail] = useState('')
+  const [code, setCode] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    authApi.signupInfo().then((r) => setSignup(r.mode), () => setSignup('closed'))
+  }, [])
+  const registering = mode === 'register'
+  const needCode = signup === 'invite'
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -82,12 +107,23 @@ function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
     setBusy(true)
     setError(null)
     try {
-      onLogin(await authApi.login(username.trim(), password))
+      if (registering) {
+        onLogin(await authApi.register({
+          username: username.trim(), password, email: email.trim() || undefined, code: code.trim() || undefined,
+        }))
+      } else {
+        onLogin(await authApi.login(username.trim(), password))
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
       setBusy(false)
     }
+  }
+
+  const switchTo = (m: 'login' | 'register') => {
+    setMode(m)
+    setError(null)
   }
 
   return (
@@ -100,8 +136,12 @@ function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
       <div className="login-form-area">
       <form onSubmit={submit} className="login-form w-full max-w-sm">
         <div>
-          <HubMark size={34} /><p className="eyebrow mt-8">YOUR PERSONAL WORKSPACE</p><h1 className="mt-3 text-2xl font-semibold tracking-tight">欢迎回来。</h1>
-          <p className="mt-0.5 text-xs text-ink-soft">登录你的信息空间，继续上一次的好奇。</p>
+          <HubMark size={34} />
+          <p className="eyebrow mt-8">{registering ? 'CREATE YOUR WORKSPACE' : 'YOUR PERSONAL WORKSPACE'}</p>
+          <h1 className="mt-3 text-2xl font-semibold tracking-tight">{registering ? '开一个信息空间。' : '欢迎回来。'}</h1>
+          <p className="mt-0.5 text-xs text-ink-soft">
+            {registering ? '免费注册即可订阅、分组、阅读；创作与发布需开通创作者会员。' : '登录你的信息空间，继续上一次的好奇。'}
+          </p>
         </div>
         <div className="login-field">
         <label className="login-field-label" htmlFor="login-username">用户名</label>
@@ -111,7 +151,7 @@ function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
           autoComplete="username"
           value={username}
           onChange={(e) => setUsername(e.target.value)}
-          placeholder="用户名"
+          placeholder={registering ? '字母、数字和 _ . -，2 到 40 位' : '用户名'}
           className={input}
         />
         </div>
@@ -120,18 +160,43 @@ function LoginPage({ onLogin }: { onLogin: (me: Me) => void }) {
         <input
           id="login-password"
           type="password"
-          autoComplete="current-password"
+          autoComplete={registering ? 'new-password' : 'current-password'}
           value={password}
           onChange={(e) => setPassword(e.target.value)}
-          placeholder="密码"
+          placeholder={registering ? '至少 8 位' : '密码'}
           className={input}
         />
         </div>
+        {registering && (
+          <>
+            <div className="login-field">
+              <label className="login-field-label" htmlFor="login-email">邮箱（可选）</label>
+              <input id="login-email" type="email" autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)}
+                placeholder="用于以后找回账号" className={input} />
+            </div>
+            <div className="login-field">
+              <label className="login-field-label" htmlFor="login-code">{needCode ? '邀请码或兑换码' : '兑换码（可选）'}</label>
+              <input id="login-code" value={code} onChange={(e) => setCode(e.target.value)}
+                placeholder={needCode ? '现在是邀请制，需要填写' : '有兑换码可直接开通创作者'} className={input} />
+            </div>
+          </>
+        )}
         {error && <p className="text-xs text-accent">{error}</p>}
-        <button type="submit" disabled={busy || !username.trim() || !password} className={btnPrimary + ' w-full py-2 text-sm'}>
-          <span>{busy ? '登录中…' : '登录工作空间'}</span><Icon name="arrow" size={16} />
+        <button type="submit" disabled={busy || !username.trim() || !password || (registering && needCode && !code.trim())}
+          className={btnPrimary + ' w-full py-2 text-sm'}>
+          <span>{busy ? (registering ? '注册中…' : '登录中…') : (registering ? '注册并进入' : '登录工作空间')}</span><Icon name="arrow" size={16} />
         </button>
-        <p className="login-note">账号由管理员分配。如需帮助，请联系管理员。</p>
+        {signup && signup !== 'closed' ? (
+          <p className="login-note">
+            {registering ? (
+              <>已有账号？<button type="button" className="underline hover:text-ink" onClick={() => switchTo('login')}>登录</button></>
+            ) : (
+              <>还没有账号？<button type="button" className="underline hover:text-ink" onClick={() => switchTo('register')}>免费注册</button></>
+            )}
+          </p>
+        ) : (
+          <p className="login-note">现在不开放注册。如需账号，请联系管理员。</p>
+        )}
       </form>
       </div>
     </div>
@@ -145,7 +210,7 @@ export function AccountButton({ className = '' }: { className?: string }) {
     <button
       onClick={openAccount}
       className={`rounded-md px-2 py-1.5 text-sm text-ink-soft hover:bg-surface-alt hover:text-ink ${className}`}
-      title={`账号：${me.display_name}（${me.role === 'admin' ? '管理员' : '成员'}）`}
+      title={`账号：${me.display_name}（${planLabel(me)}）`}
     >
       <span className="account-avatar">{(me.display_name || me.username || 'U').slice(0, 1).toUpperCase()}</span>
     </button>
@@ -153,8 +218,8 @@ export function AccountButton({ className = '' }: { className?: string }) {
 }
 
 function AccountDialog({ onClose }: { onClose: () => void }) {
-  const { me, logout } = useAuth()
-  const [tab, setTab] = useState<'me' | 'users'>('me')
+  const { me, logout, openPlan } = useAuth()
+  const [tab, setTab] = useState<'me' | 'users' | 'billing'>('me')
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 px-4" onClick={onClose}>
       <div
@@ -165,13 +230,13 @@ function AccountDialog({ onClose }: { onClose: () => void }) {
           <h2 className="text-sm font-semibold">账号</h2>
           {me.role === 'admin' && (
             <nav className="ml-3 flex gap-1 text-xs">
-              {(['me', 'users'] as const).map((t) => (
+              {(['me', 'users', 'billing'] as const).map((t) => (
                 <button
                   key={t}
                   onClick={() => setTab(t)}
                   className={`rounded-md px-2 py-1 ${tab === t ? 'bg-accent text-white' : 'text-ink-soft hover:bg-surface-alt'}`}
                 >
-                  {t === 'me' ? '我的账号' : '用户管理'}
+                  {t === 'me' ? '我的账号' : t === 'users' ? '用户管理' : '会员与兑换码'}
                 </button>
               ))}
             </nav>
@@ -182,16 +247,28 @@ function AccountDialog({ onClose }: { onClose: () => void }) {
           {tab === 'me' ? (
             <div className="space-y-4 text-sm">
               <p>
-                <b>{me.display_name}</b> <span className="text-ink-soft">@{me.username} · {me.role === 'admin' ? '管理员' : '成员'}</span>
+                <b>{me.display_name}</b> <span className="text-ink-soft">@{me.username} · {planLabel(me)}</span>
               </p>
+              {me.role !== 'admin' && (
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-line p-3 text-xs">
+                  <span>
+                    {me.creator
+                      ? <>创作者会员，到期 {fmt(me.plan_expires_at ?? null)}</>
+                      : <>免费版：订阅最多 {me.limits?.max_feeds ?? '—'} 个源，每天手动 AI {me.limits?.ai_daily ?? '—'} 次</>}
+                  </span>
+                  <button className={btnPrimary + ' ml-auto'} onClick={() => openPlan()}>{me.creator ? '续费 / 兑换码' : '升级创作者'}</button>
+                </div>
+              )}
               {me.role !== 'admin' && me.video_quota !== undefined && (
                 <p className="text-xs text-ink-soft">今天已排出片 {me.videos_today ?? 0} / {me.video_quota} 条（北京时间 0 点清零）</p>
               )}
               <PasswordForm />
               <button onClick={() => void logout()} className={btn}>退出登录</button>
             </div>
-          ) : (
+          ) : tab === 'users' ? (
             <UserAdmin />
+          ) : (
+            <BillingAdmin />
           )}
         </div>
       </div>
@@ -317,7 +394,7 @@ function UserAdmin() {
           />
         </div>
         <p className="text-ink-soft">
-          成员只能上传素材、出片、看和下载自己的成片；成片不会进你的发布链路。出片按条花钱，额度就是每人每天最多排几条。
+          成员可以用阅读器（自己的订阅和分组）；开通创作者会员后才能上传素材、出片、发布自己的内容。出片按条花钱，额度就是每人每天最多排几条。
         </p>
         <button type="submit" disabled={!form.username.trim() || form.password.length < 8} className={btnPrimary}>
           创建
@@ -332,6 +409,7 @@ function UserAdmin() {
           <tr className="border-b border-line text-left text-ink-soft">
             <th className="py-1.5 pr-2">用户</th>
             <th className="pr-2">角色</th>
+            <th className="pr-2">会员</th>
             <th className="pr-2">今天 / 额度</th>
             <th className="pr-2">累计</th>
             <th className="pr-2">最近登录</th>
@@ -346,6 +424,23 @@ function UserAdmin() {
                 {!u.is_active && <span className="ml-1 text-accent">已停用</span>}
               </td>
               <td className="pr-2">{u.role === 'admin' ? '管理员' : '成员'}</td>
+              <td className="pr-2">
+                {u.role === 'admin' ? '—' : u.plan === 'creator' ? <>创作者 · 到 {fmt(u.plan_expires_at ?? null).slice(0, 10)}</> : '免费'}
+                {u.role !== 'admin' && (
+                  <button
+                    className="ml-1 text-ink-soft underline hover:text-ink"
+                    onClick={() => {
+                      const v = window.prompt(`给「${u.username}」加几天创作者会员？填负数是扣减（例如 -30）。`, '30')
+                      if (v === null) return
+                      const days = Number(v.trim())
+                      if (!Number.isInteger(days) || days === 0) return
+                      void act(() => billingApi.grant(u.id, days), days > 0 ? `已加 ${days} 天` : `已扣 ${-days} 天`)
+                    }}
+                  >
+                    调整
+                  </button>
+                )}
+              </td>
               <td className="pr-2">
                 {u.role === 'admin' ? (
                   '不限'

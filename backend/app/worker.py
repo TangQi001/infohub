@@ -34,7 +34,7 @@ from .collectors.website import WebsiteCollector
 from .collectors import design as design_sites
 from .config import settings
 from .db import init_db, session_scope
-from .models import DailyReport, Entry, Feed, FeedKind
+from .models import DailyReport, Entry, EntryState, Feed, FeedKind
 from .services import auto_translate, createhub, flows, flows_migrate, pain, pipelines, reports, runtime_settings
 from .services import archive
 
@@ -398,6 +398,8 @@ def prune() -> None:
             result = db.execute(
                 delete(Entry).where(
                     Entry.published_at < cutoff,
+                    # 多用户：任何一个人收藏着的都留着（收藏在 entry_states 里）。
+                    Entry.id.not_in(select(EntryState.entry_id).where(EntryState.is_starred.is_(True))),
                     Entry.is_starred.is_(False),
                 )
             )
