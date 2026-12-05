@@ -142,9 +142,6 @@ export interface Entry {
 
 // 推送源里按「报告」显示的作者（运营日报一类）。
 const REPORT_AUTHORS = new Set(['PublishHub'])
-// oss:private-begin
-REPORT_AUTHORS.add('WorkBuddy Creator')
-// oss:private-end
 
 export function isDailyReport(entry: Pick<Entry, 'feed_kind' | 'author'> | null): boolean {
   return entry?.feed_kind === 'push' && REPORT_AUTHORS.has(String(entry.author))

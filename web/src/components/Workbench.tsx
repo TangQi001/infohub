@@ -520,9 +520,6 @@ const GROUP_EXTS = /\.(md|markdown|txt|png|jpe?g|webp|gif|mp4|mov|pdf)$/i
  */
 // 「文件」页默认打开的根目录（services/file_roots.py 的键）。
 let DEFAULT_ROOT = 'uploads'
-// oss:private-begin
-DEFAULT_ROOT = 'wb'
-// oss:private-end
 
 function FilesPage({ onQueued }: { onQueued: () => void }) {
   const [roots, setRoots] = useState<FileRoot[]>([])

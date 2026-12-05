@@ -16,10 +16,5 @@ FILE_ROOTS: dict[str, tuple[str, Path, str]] = {
     "uploads": ("我的素材包", DATA / "uploads", "网页上传的素材包，一包一个文件夹。"),
     "library": ("教程素材库", DATA / "library", "机器维护的教程素材：上游仓库的检出、每天搜来的网络教程。"),
 }
-# oss:private-begin
-FILE_ROOTS["factory"] = ("老稿件存档", DATA / "factory", "2026-10-09 之前内容工厂的稿子和片子（只读存档；现在的稿件在「稿件台」里）。")
-FILE_ROOTS["wb"] = ("WorkBuddy 教程（同步树）", DATA / "wb-docs",
-                    "Transfer_home/WorkBuddy教程：官方资料库、2026年09月01日 那 32 篇教程稿、外界教程。")
-# oss:private-end
 # 列目录时不显示的：同步标记、版本库、依赖目录。
 FILE_SKIP = {"node_modules", "__pycache__"}

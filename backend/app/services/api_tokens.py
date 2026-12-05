@@ -55,9 +55,6 @@ ROUTES_BY_SCOPE = {
     },
     "publish_read": {
         "GET": ("/articles", "/articles/{aid}", "/desk", "/desk/{task_id}", "/publish/log", "/accounts",
-                # oss:private-begin
-                "/publishhub/reports",
-                # oss:private-end
                 ),
     },
     "publish": {
@@ -74,15 +71,6 @@ for scope, methods in ROUTES_BY_SCOPE.items():
 
 # 外部 PublishHub 代理（可选模块）的令牌白名单；开源版没有这个代理，表是空的。
 PUBLISHHUB: dict[str, dict[str, tuple[str, ...]]] = {}
-# oss:private-begin
-PUBLISHHUB = {
-    "publish_read": {
-        "GET": ("platforms", "accounts", "jobs", "jobs/{job_id}", "metrics/capabilities",
-                "metrics/overview", "metrics/works", "metrics/work/{work_id}/trend"),
-    },
-    "publish": {"POST": ("upload", "jobs", "targets/{target_id}/retry")},
-}
-# oss:private-end
 PROXY_PATHS = [
     (method, path, scope, re.compile(re.sub(r"\\\{[a-z_]+\\\}", "[0-9]+", re.escape(path))))
     for scope, methods in PUBLISHHUB.items() for method, paths in methods.items() for path in paths

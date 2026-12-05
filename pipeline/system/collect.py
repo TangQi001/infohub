@@ -33,9 +33,6 @@ HERE = Path(__file__).resolve().parent
 # 自己的清单（modules.json，不进开源版）优先；没有就用仓库里的通用示例。
 REGISTRY = HERE / "modules.json" if (HERE / "modules.json").is_file() else HERE / "modules.example.json"
 STORE_DEFAULT = str(HERE.parent.parent / "store")
-# oss:private-begin
-STORE_DEFAULT = str(HOME / "Project/Store/infohub")
-# oss:private-end
 OUT = Path(
     os.environ.get(
         "SYSTEM_STATUS_OUT",

@@ -47,10 +47,6 @@ class Field:
 MODEL_CHOICES: tuple[str, ...] = ()
 # 日报写稿模型的默认值：新装留空，到「AI 供应商」里登记后再选。
 DEFAULT_REPORT_MODEL = ""
-# oss:private-begin
-MODEL_CHOICES = ("nai-chat/deepseek-v4.1-flash",)
-DEFAULT_REPORT_MODEL = "nai-chat/deepseek-v4.1-flash"
-# oss:private-end
 # 下拉选项从 ai_providers 来的那几项。
 PROVIDER_MODEL_KEYS = ("model_infohub_report", "model_createhub_storyboard", "ai_model", "pain_model", "translate_model", "ai_page_model", "agent_model")
 

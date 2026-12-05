@@ -48,9 +48,6 @@ CLAIM_TIMEOUT = int(os.environ.get("INFOHUB_CREATE_CLAIM_TIMEOUT", str(3 * 60 * 
 LOCAL_TZ = ZoneInfo(os.environ.get("INFOHUB_CREATE_TZ", "Asia/Shanghai"))
 # 资产目录：和 docker-compose 的 INFOHUB_STORE 是同一个，默认仓库里的 ./store。
 STORE_DEFAULT = str(Path(__file__).resolve().parent.parent / "store")
-# oss:private-begin
-STORE_DEFAULT = str(Path.home() / "Project/Store/infohub")
-# oss:private-end
 STORE = Path(os.environ.get("INFOHUB_STORE", STORE_DEFAULT))
 LOCK_PATH = Path(
     os.environ.get(

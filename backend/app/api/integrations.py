@@ -120,33 +120,6 @@ def mcp_tools(request: Request) -> dict:
 
 
 PROXY_BODIES: dict[str, dict] = {}
-# oss:private-begin
-PROXY_BODIES = {
-    "/api/publishhub/upload": {"multipart/form-data": {"schema": {
-        "type": "object", "required": ["files"],
-        "properties": {"files": {"type": "array", "items": {"type": "string", "format": "binary"}}},
-    }}},
-    "/api/publishhub/jobs": {"application/json": {"schema": {
-        "type": "object", "required": ["targets"],
-        "properties": {
-            "title": {"type": "string"},
-            "desc": {"type": "string"},
-            "topics": {"type": "string"},
-            "media_kind": {"type": "string", "enum": ["video", "images", "text"], "default": "video"},
-            "media_paths": {
-                "type": "array", "items": {"type": "string"},
-                "description": "使用上传接口返回的文件路径。",
-            },
-            "targets": {"type": "array", "minItems": 1, "items": {
-                "type": "object", "required": ["platform", "account_ref"],
-                "properties": {"platform": {"type": "string"}, "account_ref": {"type": "string"}},
-            }},
-            "scheduled_at": {"type": "string", "format": "date-time"},
-            "options": {"type": "object"},
-        },
-    }}},
-}
-# oss:private-end
 
 
 @router.get("/openapi.json")

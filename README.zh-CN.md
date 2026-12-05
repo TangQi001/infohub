@@ -109,15 +109,3 @@ cd web && npm ci && npx tsc --noEmit && npx vite build
 
 GNU Affero General Public License v3.0。把修改后的版本作为网络服务提供时，需要向这项服务的用户提供对应源码。第三方声明见 `web/public/third-party-notices.txt` 和 `backend/app/modules/publish/NOTICE.md`。
 
-<!-- oss:private-begin -->
-## 本人部署（不进公开版）
-
-公开版和本地私有仓库的区别、导出方法见 [oss/README.md](oss/README.md)。本机部署在公开默认值之外还要：
-
-- `.env` 里：`COMPOSE_PROFILES=browser,engine`，以及上面「国内镜像」那三行。
-- 出片引擎：`bash scripts/install.sh --engine` 拉 beatreel 源码并起 `engine` / `maker`；或者像本机这样用 `ops/systemd/` 的宿主机单元（`bash ops/install-units.sh`）。
-- 需求雷达：生成器在 `ops/demand_radar.py`，宿主机要有已登录的 Codex CLI 和 `~/.config/infohub/runner.env` 机器口令；`systemctl --user enable --now infohub-demand-radar.timer`。
-- 本机自动化：`infohub-local-automations.service`（`ops/local_automations.py`）把宿主机的 systemd 定时器列到网页「自动化」里。
-- 外部 PublishHub、WorkBuddy 桥、工具选题都是可选模块：后端在 `main.py` 按名字加载，前端经 `web/src/lib/extensions.ts` 取，文件不在就不显示。
-- 安卓默认服务器地址写在 `android/app/build.gradle.kts` 的私有标记段里（也可以放 `android/local.properties` 的 `infohub.serverUrl`）。
-<!-- oss:private-end -->

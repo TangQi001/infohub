@@ -22,9 +22,6 @@ val defaultServerUrl: String = (
     providers.gradleProperty("INFOHUB_SERVER_URL").orNull?.takeIf { it.isNotBlank() }
         ?: providers.environmentVariable("INFOHUB_SERVER_URL").orNull?.takeIf { it.isNotBlank() }
         ?: localProperties.getProperty("infohub.serverUrl")?.takeIf { it.isNotBlank() }
-        // oss:private-begin
-        ?: "https://infohub.203.0.113.10.sslip.io/"
-        // oss:private-end
         ?: ""
     ).trim()
 val releaseProperties = Properties()

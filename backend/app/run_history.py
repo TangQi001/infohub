@@ -9,9 +9,6 @@ from pathlib import Path
 def root():
     """运行记录写到哪；没配 INFOHUB_SCRIPT_HUB 就不记（返回 None）。"""
     value = os.environ.get("INFOHUB_SCRIPT_HUB", "").strip()
-    # oss:private-begin
-    value = value or str(Path.home() / ".local/share/script-hub")
-    # oss:private-end
     return Path(value) if value else None
 
 def runtime_env(script_id):

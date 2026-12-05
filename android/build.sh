@@ -4,9 +4,6 @@ set -euo pipefail
 project_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 # 缓存、签名和 APK 都放在资产目录（和 docker-compose 的 INFOHUB_STORE 同一个），默认仓库里的 ./store。
 store_default="$project_dir/../store"
-# oss:private-begin
-store_default="$HOME/Project/Store/infohub"
-# oss:private-end
 store=${INFOHUB_STORE:-$store_default}
 image=maven:3.9-eclipse-temurin-17
 cache="$store/android-build-cache"

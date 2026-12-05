@@ -56,9 +56,6 @@ BEATREEL_MODEL_KEYS = {
 }
 # 资产目录：和 docker-compose 的 INFOHUB_STORE 是同一个，默认仓库里的 ./store。
 STORE_DEFAULT = str(Path(__file__).resolve().parent.parent / "store")
-# oss:private-begin
-STORE_DEFAULT = str(Path.home() / "Project/Store/infohub")
-# oss:private-end
 STORE = Path(os.environ.get("INFOHUB_STORE", STORE_DEFAULT))
 FACTORY = Path(os.environ.get("CF_FACTORY", str(STORE / "factory")))
 STATUS = STORE / "createhub" / "_status"
