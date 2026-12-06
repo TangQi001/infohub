@@ -795,7 +795,7 @@ export default function SettingsCenter({
           {render === 'sidebar' && (
             <div className="mx-auto w-full max-w-2xl pb-10">
               <Section title="InfoHub 侧栏显示的模块">
-                {SIDEBAR_MODULES.map((c) => (
+                {SIDEBAR_MODULES.filter((c) => admin || !c.admin).map((c) => (
                   <Row key={c.id} label={`${c.icon} ${c.label}`} help={c.hint}>
                     <Toggle
                       on={!prefs.sidebarHidden.includes(c.id)}
@@ -808,7 +808,7 @@ export default function SettingsCenter({
                     />
                   </Row>
                 ))}
-                <p className="text-xs text-ink-soft">首页、全部和分组列表一直显示。</p>
+                <p className="text-xs text-ink-soft">顺序和侧栏一致。首页、全部和下面的模块、分组列表一直显示。</p>
               </Section>
             </div>
           )}

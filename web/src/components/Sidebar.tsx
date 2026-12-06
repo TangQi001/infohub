@@ -40,13 +40,18 @@ export type Selection =
   | { type: 'module'; moduleId: number }
   | { type: 'feed'; feedId: number }
 
-/** 侧栏里可以在 设置中心 → 界面模块 关掉的那几块（日报、痛点雷达只有管理员有）。首页、全部、分组一直在。 */
-export const SIDEBAR_MODULES: { id: string; icon: string; label: string; hint: string }[] = [
-  { id: 'report', icon: '📰', label: '日报', hint: '每日日报入口' },
-  { id: 'pain', icon: '🎯', label: '痛点雷达', hint: '痛点打分开着时才有' },
-  { id: 'starred', icon: '⭐', label: '收藏', hint: '收藏的文章' },
+/**
+ * 侧栏里可以在 设置中心 → 界面模块 → 侧栏模块 开关的行，顺序和侧栏里一模一样（2026-12-06 反馈：两边要对上）。
+ * admin：只有管理员有这一行（日报、雷达、自动化目前是管理员的），普通用户的设置页里也不列。首页、全部、分组一直在。
+ */
+export const SIDEBAR_MODULES: { id: string; icon: string; label: string; hint: string; admin?: boolean }[] = [
+  { id: 'starred', icon: '⭐', label: '收藏', hint: '收藏过的文章' },
+  { id: 'report', icon: '📰', label: '每日日报', hint: 'AI 每天把前一天的内容整理成日报', admin: true },
+  { id: 'pain', icon: '🎯', label: '痛点雷达', hint: '社区帖子里被 AI 判成真痛点的，按分数排', admin: true },
+  { id: 'demand-radar', icon: '🎯', label: '需求雷达', hint: 'Codex 生成的需求与机会', admin: true },
+  { id: 'automations', icon: '⏱', label: '自动化', hint: '查看和开关本机任务', admin: true },
   { id: 'kinds', icon: '🧩', label: '来源类型', hint: '按 RSS / Reddit / HN … 分类浏览，顶栏切换类型' },
-  { id: 'favorites', icon: '★', label: '常用源', hint: '右键「设为常用」的源，钉在分组上面' },
+  { id: 'favorites', icon: '★', label: '常用源', hint: '右键「设为常用」的源，钉在分组上面（设过才出现）' },
 ]
 
 interface Props {
@@ -106,7 +111,7 @@ type Drag = { kind: 'feed'; id: number } | { kind: 'folder'; id: number }
 export default function Sidebar({
   mode, onToggleMode, onWorkspace, feeds, folders, selection, config, collapsed, createCounts,
   onToggleCollapse, onSetCollapsed, modules, onSelect, onChanged, telegramEnabled, theme, onCycleTheme, onOpenSettings,
-  hidden,
+  hidden, lastKind,
   onCollapse,
   onToggleFolderDigest,
   onGenerateFolderDigest,
@@ -114,7 +119,7 @@ export default function Sidebar({
   const ctx = useContextMenu()
   // 多用户（2026-12-05）：日报、痛点、需求雷达、自动化、系统总览只给管理员。
   const admin = isAdmin(useAuth().me)
-  const shown = (id: string) => !hidden.includes(id) && (admin || !['report', 'pain'].includes(id))
+  const shown = (id: string) => !hidden.includes(id) && (admin || !SIDEBAR_MODULES.some((m) => m.id === id && m.admin))
   const [addingGroup, setAddingGroup] = useState(false)
   const [editing, setEditing] = useState<Drag | null>(null)
   const [busy, setBusy] = useState(false)
@@ -385,11 +390,13 @@ export default function Sidebar({
         <CreateRow sel={selection} target={{ type: 'all' }} icon="📬" label="全部" hint="所有订阅源的内容，按时间排" onSelect={onSelect}
           badge={totalUnread > 0 ? String(totalUnread) : undefined} />
         {shown('starred') && <CreateRow sel={selection} target={{ type: 'starred' }} icon="⭐" label="收藏" hint="收藏过的文章" onSelect={onSelect} />}
-        {/* 日报、痛点雷达（2026-12-06 反馈：日报找不到入口）。日报和痛点目前只有管理员有；可在 设置 → 界面模块 → 侧栏模块 关掉。 */}
-        {admin && shown('report') && <CreateRow sel={selection} target={{ type: 'report' }} icon="📰" label="每日日报" hint="AI 每天把前一天的内容整理成日报" onSelect={onSelect} />}
-        {admin && shown('pain') && <CreateRow sel={selection} target={{ type: 'pain' }} icon="🎯" label="痛点雷达" hint="社区帖子里被 AI 判成真痛点的，按分数排" onSelect={onSelect} />}
-        {admin && <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="Codex 生成的需求与机会" onSelect={onSelect} />}
-        {admin && <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关本机任务" onSelect={onSelect} />}
+        {/* 下面几行的顺序和开关都跟 SIDEBAR_MODULES 一致；日报、雷达、自动化只有管理员有（shown 里判断）。 */}
+        {shown('report') && <CreateRow sel={selection} target={{ type: 'report' }} icon="📰" label="每日日报" hint="AI 每天把前一天的内容整理成日报" onSelect={onSelect} />}
+        {shown('pain') && <CreateRow sel={selection} target={{ type: 'pain' }} icon="🎯" label="痛点雷达" hint="社区帖子里被 AI 判成真痛点的，按分数排" onSelect={onSelect} />}
+        {shown('demand-radar') && <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="Codex 生成的需求与机会" onSelect={onSelect} />}
+        {shown('automations') && <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关本机任务" onSelect={onSelect} />}
+        {shown('kinds') && <CreateRow sel={selection} target={{ type: 'kind', kind: lastKind ?? feeds[0]?.kind ?? 'rss' }}
+          active={selection.type === 'kind'} icon="🧩" label="来源类型" hint="按 RSS / Reddit / HN … 分类浏览，顶栏切换类型" onSelect={onSelect} />}
         {shown('favorites') && favorites.length > 0 && (
           <>
             <p className="mt-4 px-2 pb-1 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">
