@@ -12,17 +12,21 @@ import { BeatreelModels, EngineSettings, hasPublishHub } from '../lib/extensions
 import AccountsPage from './Accounts'
 import ModulesPage from './Modules'
 import IntegrationSettings from './IntegrationSettings'
+import IntelligenceLibrary from './IntelligenceLibrary'
 import { ApiDocs, McpSettings } from './DeveloperSettings'
 import FeedCatalog from './FeedCatalog'
 import AgentPanel from './AgentPanel'
 import HotkeyRecorder from './HotkeyRecorder'
 import { formatHotkey } from '../lib/hotkey'
 import { HOME_CARDS } from './Home'
-import { GroupEditor, ModuleEditor, NewGroup, NewModule, SIDEBAR_MODULES } from './Sidebar'
+import { GroupEditor, ModuleEditor, NewGroup, NewModule, sidebarModules } from './Sidebar'
 import { AddFeed } from './AddFeed'
 import ConnectionsPage from './connections/ConnectionsPage'
 import AIPageSources from './AIPageSources'
 import { UserAdmin, useAuth } from './Auth'
+import ExternalAgentPanel from './ExternalAgentPanel'
+import PluginsPage from './PluginsPage'
+import { usePlugins } from '../lib/plugins'
 import BillingAdmin from './BillingAdmin'
 import SetupChecklist from './SetupChecklist'
 import { planLabel } from './PlanPage'
@@ -41,9 +45,10 @@ import { isAdmin } from '../lib/authApi'
  */
 
 type Render =
+  | 'intelligence-library'
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
   | 'modules' | 'personal' | 'integrations' | 'connections' | 'modfeeds' | 'modsettings' | 'mcp' | 'apidocs' | 'plan'
-  | 'setup' | 'users' | 'billingadmin'
+  | 'setup' | 'users' | 'billingadmin' | 'extagent' | 'plugins'
 
 interface TabDef {
   id: string
@@ -71,6 +76,10 @@ interface ModuleDef {
 }
 
 const MODULES: ModuleDef[] = [
+  {
+    id: 'intelligence-library', icon: '🗄️', label: '存储库', desc: '查看本机情报、群组筛选参考和资源占用，不混入订阅。',
+    tabs: [{ id: 'intelligence', label: '信息收集', render: 'intelligence-library' }],
+  },
   {
     id: 'sources',
     icon: '🗂️',
@@ -180,7 +189,11 @@ const MODULES: ModuleDef[] = [
   },
   {
     id: 'providers', icon: '⚙️', label: 'AI 供应商', desc: '',
-    tabs: [{ id: 'aiproviders', label: '模型与供应商', render: 'aiproviders' }],
+    tabs: [
+      { id: 'aiproviders', label: '模型与供应商', render: 'aiproviders' },
+      // 外部 Agent（2026-12-06）：自己电脑上的 Codex / Claude Code 接 AI 任务。人人可用。
+      { id: 'agent', label: '外部 Agent', render: 'extagent' },
+    ],
   },
   {
     // 发布模块（M7，2026-10-10，app/modules/publish）：队列、账号、图文、记录都在这一处。
@@ -210,6 +223,14 @@ const MODULES: ModuleDef[] = [
     // 账号连接（2026-12-05）：采集号（管理员）和发布号（创作者）的登录、导入 Cookie、检查都在这一页。
     id: 'setup', icon: '🚀', label: '开始使用', desc: '新站点要配的几样东西，配好一项亮一项。',
     tabs: [{ id: 'setup', label: '配置清单', render: 'setup' }],
+  },
+  {
+    // 插件（2026-12-06，app/plugins）：信息工具的启用 / 对外开放、数据插件；插件自己的设置也放这里。
+    id: 'plugins', icon: '🔌', label: '插件', desc: '',
+    tabs: [
+      { id: 'list', label: '插件', render: 'plugins' },
+      { id: 'demand_radar', label: '需求雷达', group: 'demand_radar' },
+    ],
   },
   {
     id: 'users', icon: '👥', label: '用户与会员', desc: '账号、注册方式、套餐额度和兑换码。',
@@ -280,7 +301,7 @@ interface SectionDef {
 const WORKSPACE_SECTIONS: Record<Mode, SectionDef[]> = {
   infohub: [
     { label: '订阅', modules: ['sources', 'rss', 'social'], channels: true },
-    { label: '阅读与 AI', modules: ['providers', 'process', 'collect'] },
+    { label: '阅读与 AI', modules: ['providers', 'process', 'collect', 'intelligence-library'] },
   ],
   createhub: [
     { label: '创作', modules: ['models', 'creative', 'select'] },
@@ -295,7 +316,7 @@ const WORKSPACE_SECTIONS: Record<Mode, SectionDef[]> = {
 const START_SECTION: SectionDef = { label: '开始', modules: ['setup'] }
 const SHARED_SECTIONS: SectionDef[] = [
   { label: '账户', modules: ['connections', 'plan', 'profile', 'ui'] },
-  { label: '系统', modules: ['users', 'developer', 'github', 'platform', 'other'] },
+  { label: '系统', modules: ['users', 'plugins', 'developer', 'github', 'platform', 'other'] },
 ]
 /** 迁移标记之类的内部键：不出现在任何页面，也不掉进「其他」。 */
 const INTERNAL_KEYS = ['ai_settings_migrated', 'createhub_desk_migrated', 'createhub_flows_migrated']
@@ -310,6 +331,7 @@ function memberTabAllowed(moduleId: string, tabId: string): boolean {
   const allowed: Record<string, string[]> = {
     sources: ['feeds', 'groups'], rss: ['feeds'], social: ['feeds'], profile: ['personal'], plan: ['plan'],
     connections: ['connections'],
+    providers: ['agent'],
     ui: ['home', 'sidebar', 'look'],
     developer: ['tokens', 'mcp', 'apidocs'],
   }
@@ -365,6 +387,7 @@ export default function SettingsCenter({
 }: Props) {
   const { me, openPlan } = useAuth()
   const admin = isAdmin(me)
+  const plugins = usePlugins()
   // 非管理员只有 InfoHub 这一块的设置（加上共用的）。
   if (!admin) workspace = 'infohub'
   const initialModule = legacyModule(requestedModule, sourceModules, feeds)
@@ -552,7 +575,7 @@ export default function SettingsCenter({
       <aside className="settings-navigation flex w-52 shrink-0 flex-col overflow-y-auto border-r border-line bg-surface-alt/30 py-3">
         <p className="px-4 pb-2 text-[11px] font-semibold uppercase tracking-wider text-ink-soft">设置中心</p>
         {admin && <div className="settings-workspaces" role="tablist" aria-label="哪个工作区的设置">
-          {(Object.keys(WORKSPACE_LABEL) as Mode[]).filter((w) => w !== 'publishhub' || hasPublishHub).map((w) => (
+          {(Object.keys(WORKSPACE_LABEL) as Mode[]).filter((w) => w !== 'publishhub' || (hasPublishHub && (plugins === null || plugins.some((p) => p.id === 'publishhub')))).map((w) => (
             <button key={w} role="tab" aria-selected={w === ws} onClick={() => switchWs(w)} className={w === ws ? 'is-active' : ''}
               title={`${WORKSPACE_LABEL[w]} 的设置`}>
               {WORKSPACE_LABEL[w].replace('Hub', '')}
@@ -732,6 +755,14 @@ export default function SettingsCenter({
           )}
 
           {render === 'aiproviders' && <AIProviders />}
+          {render === 'intelligence-library' && <IntelligenceLibrary />}
+          {render === 'extagent' && <ExternalAgentPanel admin={admin} />}
+          {render === 'plugins' && <PluginsPage onGo={(m, t) => {
+            const owner = workspaceOf(m)
+            if (owner) setWs(owner)
+            setModuleId(m)
+            if (t) setTabByModule((prev) => ({ ...prev, [m]: t }))
+          }} />}
           {render === 'setup' && <SetupChecklist onGo={(m, t) => {
             const owner = workspaceOf(m)
             if (owner) setWs(owner)
@@ -795,7 +826,7 @@ export default function SettingsCenter({
           {render === 'sidebar' && (
             <div className="mx-auto w-full max-w-2xl pb-10">
               <Section title="InfoHub 侧栏显示的模块">
-                {SIDEBAR_MODULES.filter((c) => admin || !c.admin).map((c) => (
+                {sidebarModules(plugins, admin).map((c) => (
                   <Row key={c.id} label={`${c.icon} ${c.label}`} help={c.hint}>
                     <Toggle
                       on={!prefs.sidebarHidden.includes(c.id)}
@@ -808,7 +839,7 @@ export default function SettingsCenter({
                     />
                   </Row>
                 ))}
-                <p className="text-xs text-ink-soft">顺序和侧栏一致。首页、全部和下面的模块、分组列表一直显示。</p>
+                <p className="text-xs text-ink-soft">顺序和侧栏一致。首页、全部和分组列表一直显示；日报、雷达、自动化这些是插件，在「系统 → 插件」里启用后才会出现在这里。</p>
               </Section>
             </div>
           )}

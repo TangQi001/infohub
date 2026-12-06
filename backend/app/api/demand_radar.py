@@ -1,22 +1,21 @@
-"""Demand radar. The host runner collects public evidence and invokes Codex."""
+"""需求雷达插件的接口（app/plugins/demand_radar.py）。
+
+采集和生成在 services/demand_radar.py：worker 每分钟看一次，点「生成」时也马上在后台做一份。
+模型在设置里选，可以是站点模型或「外部 Agent」。以前宿主机 codex 用的 /claim、/result 接口已经删了。
+"""
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, BackgroundTasks, Depends
 from pydantic import BaseModel, Field
-from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import OpsRequest
-from ..services import ops
-from ..services.auth import RUNNER
-from .auth import principal_of
+from ..services import demand_radar, runtime_settings
 
 router = APIRouter(prefix="/demand-radar")
-MODEL = "gpt-6.1-terra"
-DAILY_INTERVAL = timedelta(days=1)
 
 
 class Source(BaseModel):
@@ -45,37 +44,12 @@ class Result(BaseModel):
     error: str = Field(default="", max_length=300)
 
 
-def _latest(db: Session, *conditions) -> OpsRequest | None:
-    return db.scalar(
-        select(OpsRequest).where(OpsRequest.action == ops.DEMAND_RADAR, *conditions)
-        .order_by(OpsRequest.id.desc()).limit(1)
-    )
-
-
-def _lock(db: Session) -> None:
-    # Serialize the manual enqueue and the daily claim, including an empty queue.
-    if db.get_bind().dialect.name == "postgresql":
-        db.execute(text("SELECT pg_advisory_xact_lock(83102027)"))
-
-
-def _create(db: Session) -> OpsRequest:
-    job = OpsRequest(action=ops.DEMAND_RADAR, status="pending")
-    db.add(job)
-    db.flush()
-    return job
-
-
-def _runner(request: Request) -> None:
-    if principal_of(request) != RUNNER:
-        raise HTTPException(403, "此接口供需求雷达生成程序使用")
-
-
 @router.get("")
 def get_radar(db: Session = Depends(get_db)) -> dict:
-    latest = _latest(db)
-    completed = latest if latest and latest.status == "done" else _latest(db, OpsRequest.status == "done")
+    latest = demand_radar.latest(db)
+    completed = latest if latest and latest.status == "done" else demand_radar.latest(db, OpsRequest.status == "done")
     return {
-        "model": MODEL,
+        "model": demand_radar.model_spec(runtime_settings.load(db)),
         "status": latest.status if latest else "idle",
         "error": latest.result if latest and latest.status == "failed" else None,
         "generated_at": completed.finished_at if completed else None,
@@ -84,44 +58,9 @@ def get_radar(db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/generate", status_code=202)
-def generate(db: Session = Depends(get_db)) -> dict:
-    _lock(db)
-    job = _latest(db, OpsRequest.status.in_(("pending", "running"))) or _create(db)
+def generate(background_tasks: BackgroundTasks, db: Session = Depends(get_db)) -> dict:
+    job = demand_radar.enqueue(db)
     db.commit()
-    return {"status": job.status}
-
-
-@router.post("/claim")
-def claim(request: Request, db: Session = Depends(get_db)) -> dict:
-    _runner(request)
-    _lock(db)
-    now = datetime.now(timezone.utc)
-    latest = _latest(db)
-    if latest and latest.status == "running" and latest.started_at >= now - ops.STALE:
-        return {"job": None}
-    if not latest or (latest.status in ("done", "failed") and latest.finished_at <= now - DAILY_INTERVAL):
-        _create(db)
-    job = ops.claim(db, only=frozenset({ops.DEMAND_RADAR}))
-    db.commit()
-    return {"job": {"id": job.id, "started_at": job.started_at} if job else None}
-
-
-@router.post("/{job_id}/result")
-def complete(job_id: int, body: Result, request: Request, db: Session = Depends(get_db)) -> dict:
-    _runner(request)
-    _lock(db)
-    job = db.get(OpsRequest, job_id)
-    if job is None or job.action != ops.DEMAND_RADAR:
-        raise HTTPException(404, "找不到这次生成任务")
-    if job.status != "running" or job.started_at != body.started_at:
-        raise HTTPException(409, "生成任务已失效")
-    if body.report is None and not body.error:
-        raise HTTPException(422, "缺少生成结果")
-    if body.report is None:
-        ops.finish(db, job, False, body.error)
-    else:
-        job.status = "done"
-        job.result = body.report.model_dump_json()
-        job.finished_at = datetime.now(timezone.utc)
-    db.commit()
+    if job.status == "pending":
+        background_tasks.add_task(demand_radar.worker_pass)
     return {"status": job.status}

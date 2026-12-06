@@ -1,0 +1,12 @@
+[Unit]
+Description=系统总览采集器（探测各模块状态，写 system.json 给 InfoHub 读）
+
+[Service]
+# InfoHub 要登录（2026-10-09 起）：runner 用这里的 INFOHUB_AUTH_TOKEN 当机器口令，和 InfoHub .env 里的同一个值。
+# 带 - 前缀：文件不在单元照样起，只是调 InfoHub 会 401。
+EnvironmentFile=-%h/.config/infohub/runner.env
+Type=oneshot
+# 只读探测，一轮几秒。给个上界，免得哪个 docker/systemctl 调用卡住后一直占着。
+TimeoutStartSec=90
+# 不设代理：探测的全是本机端口和本机服务。
+ExecStart=/usr/bin/python3 %h/Project/infohub/pipeline/system/collect.py

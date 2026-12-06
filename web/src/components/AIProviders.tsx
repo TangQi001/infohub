@@ -10,7 +10,7 @@ interface Provider {
   id: number
   name: string
   base_url: string
-  api_style: 'chat' | 'responses'
+  api_style: 'chat' | 'responses' | 'external'
   api_key: string
   has_key: boolean
   models: string[]
@@ -121,12 +121,14 @@ export default function AIProviders() {
             <article key={p.id} className={`rounded-lg border border-line p-3 ${p.enabled ? '' : 'opacity-50'}`}>
               <div className="flex flex-wrap items-center gap-2">
                 <b className="text-sm">{p.name}</b>
-                <span className="rounded bg-surface-alt px-1.5 py-0.5 text-ink-soft">{p.api_style === 'responses' ? 'Responses' : 'Chat'}</span>
+                <span className="rounded bg-surface-alt px-1.5 py-0.5 text-ink-soft">{p.api_style === 'external' ? '外部 Agent' : p.api_style === 'responses' ? 'Responses' : 'Chat'}</span>
                 {!p.use_proxy && <span className="rounded bg-surface-alt px-1.5 py-0.5 text-ink-soft">直连</span>}
                 <span className="truncate text-ink-soft">{p.base_url}</span>
-                <span className={p.has_key ? 'text-ink-soft' : 'text-accent'}>{p.has_key ? `key ${p.api_key}` : '没填 key'}</span>
+                {p.api_style === 'external'
+                  ? <span className="text-ink-soft">交给管理员的执行器（Codex / Claude Code），见「外部 Agent」页</span>
+                  : <span className={p.has_key ? 'text-ink-soft' : 'text-accent'}>{p.has_key ? `key ${p.api_key}` : '没填 key'}</span>}
                 <span className="ml-auto flex gap-1">
-                  <button className={btn} onClick={() => void test(p)} disabled={!p.has_key}>测一下</button>
+                  <button className={btn} onClick={() => void test(p)} disabled={!p.has_key || p.api_style === 'external'}>测一下</button>
                   <button className={btn} onClick={() => setEditing(p.id)}>编辑</button>
                   <button className={btn} onClick={() => void act(() => req(`/ai/providers/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled: !p.enabled }) }), p.enabled ? '已停用' : '已启用')}>
                     {p.enabled ? '停用' : '启用'}
@@ -218,7 +220,8 @@ function ProviderForm({
   const [name, setName] = useState(initial?.name ?? '')
   const [baseUrl, setBaseUrl] = useState(initial?.base_url ?? '')
   const [key, setKey] = useState('')
-  const [style, setStyle] = useState<'chat' | 'responses'>(initial?.api_style ?? 'chat')
+  const [style, setStyle] = useState<'chat' | 'responses' | 'external'>(initial?.api_style ?? 'chat')
+  const external = style === 'external'
   const [models, setModels] = useState((initial?.models ?? []).join(', '))
   const [proxy, setProxy] = useState(initial?.use_proxy ?? true)
   const [note, setNote] = useState(initial?.note ?? '')
@@ -245,19 +248,26 @@ function ProviderForm({
     <div className="space-y-2 rounded-lg border border-accent/40 p-3">
       <div className="grid grid-cols-2 gap-2">
         <input className={input} value={name} disabled={!!initial} onChange={(e) => setName(e.target.value)} placeholder="名字（如 nai-chat）" />
-        <select className={input} value={style} onChange={(e) => setStyle(e.target.value as 'chat' | 'responses')}>
+        <select className={input} value={style} onChange={(e) => setStyle(e.target.value as 'chat' | 'responses' | 'external')}>
           <option value="chat">Chat Completions（大多数网关）</option>
           <option value="responses">Responses</option>
+          <option value="external">外部 Agent（自己机器上的 Codex / Claude Code）</option>
         </select>
-        <input className={input + ' col-span-2'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="地址，带 /v1（如 https://example.com/v1）" />
-        <input
+        {external && (
+          <p className="col-span-2 leading-relaxed text-ink-soft">
+            不用填地址和 key：选了这个供应商的功能会把任务交给<b>管理员账号</b>的执行器（scripts/agent-runner）。
+            模型写 <code>codex</code>、<code>claude</code> 或 <code>any</code>。执行器的安装见「外部 Agent」页。
+          </p>
+        )}
+        {!external && <input className={input + ' col-span-2'} value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} placeholder="地址，带 /v1（如 https://example.com/v1）" />}
+        {!external && <input
           className={input + ' col-span-2'}
           type="password"
           autoComplete="off"
           value={key}
           onChange={(e) => setKey(e.target.value)}
           placeholder={initial?.has_key ? `API key（留空不改，现在是 ${initial.api_key}）` : 'API key'}
-        />
+        />}
         <input className={input + ' col-span-2'} value={models} onChange={(e) => setModels(e.target.value)} placeholder="模型名，逗号隔开（如 deepseek-v4.1-flash, glm-5.3）" />
         <input className={input + ' col-span-2'} value={note} onChange={(e) => setNote(e.target.value)} placeholder="备注（可选）" />
       </div>
@@ -278,7 +288,7 @@ function ProviderForm({
         走出网代理（INFOHUB_HTTP_PROXY）。国内直连的网关（deepseek 官方、硅基流动）取消勾选。
       </label>
       <div className="flex gap-2">
-        <button className={btnPrimary} disabled={(!initial && !name.trim()) || !baseUrl.trim()} onClick={submit}>保存</button>
+        <button className={btnPrimary} disabled={(!initial && !name.trim()) || (!external && !baseUrl.trim())} onClick={submit}>保存</button>
         <button className={btn} onClick={onCancel}>取消</button>
       </div>
     </div>

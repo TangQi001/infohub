@@ -13,13 +13,42 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from sqlalchemy import and_, or_, select
 from sqlalchemy.orm import Session, defer
 
+from ..config import settings
 from ..db import get_db, session_scope
 from ..models import ArchiveBlob, ArchiveDoc
-from ..services import archive
+from ..services import archive, intelligence_store
+from .auth import require_admin
 
 router = APIRouter(prefix="/archive")
 
 _SHA = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _repository_path(repository_id: str):
+    if repository_id != "telegram":
+        raise HTTPException(404, "没有这个存储库")
+    return settings.data_dir / "intelligence" / "telegram.sqlite3"
+
+
+@router.get("/repositories", dependencies=[Depends(require_admin)])
+def repositories() -> list[dict]:
+    return [intelligence_store.overview(_repository_path("telegram"))]
+
+
+@router.get("/repositories/{repository_id}/items", dependencies=[Depends(require_admin)])
+def repository_items(
+    repository_id: str,
+    category: str | None = Query(None, pattern="^(relay|news|deal|report)$"),
+    q: str | None = Query(None, max_length=150),
+    source: str | None = Query(None, max_length=160),
+    days: int | None = Query(None, ge=1, le=3650),
+    before: int | None = Query(None, ge=1),
+    limit: int = Query(20, ge=1, le=100),
+) -> dict:
+    return intelligence_store.search(
+        _repository_path(repository_id), category=category, query=q, source=source,
+        days=days, before=before, limit=limit,
+    )
 
 
 @router.get("/stats")

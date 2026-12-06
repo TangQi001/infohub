@@ -34,6 +34,7 @@ from .collectors.xhs_hot_60s import XhsHot60sCollector
 from .collectors.website import WebsiteCollector
 from .collectors import design as design_sites
 from .config import settings
+from . import plugins
 from .db import init_db, session_scope
 from .models import DailyReport, Entry, EntryState, Feed, FeedKind
 from .services import auto_translate, createhub, flows, flows_migrate, folder_digests, pain, pipelines, reports, runtime_settings
@@ -500,7 +501,7 @@ def main() -> None:
 
     # 日报代理（M4）：排了队的日报两分钟内开写。一份要几分钟，max_instances=1 不会叠着跑。
     scheduler.add_job(
-        report_write_pass, "interval", minutes=2, id="report_write", max_instances=1, coalesce=True,
+        plugins.gated("daily_report", report_write_pass), "interval", minutes=2, id="report_write", max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=45),
     )
     scheduler.add_job(
@@ -570,7 +571,7 @@ def main() -> None:
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=75),
     )
     scheduler.add_job(
-        pain_pass, "interval", minutes=10, id="pain",
+        plugins.gated("pain_radar", pain_pass), "interval", minutes=10, id="pain",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=150),
     )
@@ -578,7 +579,7 @@ def main() -> None:
     # 实测是 07:11 这种钟点；用户要的是「每天八点准时」。一分钟一次的代价只是
     # 一条按日期查的 SELECT（设置本身有 15 秒缓存）。
     scheduler.add_job(
-        report_pass, "interval", minutes=1, id="report",
+        plugins.gated("daily_report", report_pass), "interval", minutes=1, id="report",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=180),
     )
@@ -610,13 +611,18 @@ def main() -> None:
         args=[scheduler], max_instances=1, coalesce=True,
     )
 
+    # 需求雷达插件（2026-12-06）：worker 里采集 + run_agent，不再靠宿主机 codex。每分钟看一次有没有排着的、到没到点。
+    from .services.demand_radar import worker_pass as demand_radar_pass
+    scheduler.add_job(plugins.gated("demand_radar", demand_radar_pass), "interval", minutes=1, id="demand_radar",
+                      max_instances=1, coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(seconds=100))
+
     from .services.system_snapshot import write_snapshot
     scheduler.add_job(write_snapshot, 'interval', minutes=1, id='system_snapshot',
                       max_instances=1, coalesce=True,
                       next_run_time=datetime.now(timezone.utc) + timedelta(seconds=5))
     # PublishHub 日报是可选模块（开源版没有），文件不在就不排这个任务。
     if importlib.util.find_spec(f"{__package__}.services.publishhub_reports") is not None:
-        scheduler.add_job(publishhub_report_pass, "interval", minutes=1, id="publishhub_report", max_instances=1,
+        scheduler.add_job(plugins.gated("publishhub", publishhub_report_pass), "interval", minutes=1, id="publishhub_report", max_instances=1,
                           coalesce=True, next_run_time=datetime.now(timezone.utc) + timedelta(seconds=15))
     scheduler.start()
     apply_schedule(scheduler)

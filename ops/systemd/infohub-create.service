@@ -1,0 +1,34 @@
+﻿[Unit]
+Description=InfoHub CreateHub 视频生成（认领队列任务，交给 beatreel 出片）
+After=network-online.target
+
+[Service]
+# InfoHub 要登录（2026-10-09 起）：runner 用这里的 INFOHUB_AUTH_TOKEN 当机器口令，和 InfoHub .env 里的同一个值。
+# 带 - 前缀：文件不在单元照样起，只是调 InfoHub 会 401。
+EnvironmentFile=-%h/.config/infohub/runner.env
+Type=oneshot
+WorkingDirectory=%h/Project/infohub
+Environment=HOME=%h
+Environment=TZ=Asia/Shanghai
+# 非交互式 systemd 的 PATH 不含 ~/.local/bin（node、ffprobe 装在那儿）。
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# web 容器把 API 和前端一起发布在 8100，runner 走和浏览器同一个门。
+Environment=INFOHUB_API=http://127.0.0.1:8100/api
+# 每天日报视频上限（素材片不限）。
+Environment=INFOHUB_CREATE_DAILY_LIMIT=4
+# 代理（beatreel 适配器抓素材网页和图片要出境）。内网 / Tailscale 地址写进 runner.env 的 NO_PROXY（EnvironmentFile 覆盖这里）。**NO_PROXY 必须带上国内域名和本机**：
+# 适配器连 beatreel（127.0.0.1:7788）和 InfoHub（8100）都不能走代理。
+# 2026-10-09：老引擎（pi + tuoken + Video Auto）删了，这里原来那串 VIDEO_AUTO_* 和 models.env 都不要了。
+Environment=HTTP_PROXY=http://127.0.0.1:7890
+Environment=HTTPS_PROXY=http://127.0.0.1:7890
+Environment=http_proxy=http://127.0.0.1:7890
+Environment=https_proxy=http://127.0.0.1:7890
+Environment=NO_PROXY=localhost,127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,aliyuncs.com,.aliyuncs.com,dashscope.aliyuncs.com,npmmirror.com,.npmmirror.com,tuna.tsinghua.edu.cn,.tuna.tsinghua.edu.cn,bilibili.com,.bilibili.com,douyin.com,.douyin.com,xiaohongshu.com,.xiaohongshu.com
+Environment=no_proxy=localhost,127.0.0.1,::1,172.16.0.0/12,10.0.0.0/8,aliyuncs.com,.aliyuncs.com,dashscope.aliyuncs.com,npmmirror.com,.npmmirror.com,tuna.tsinghua.edu.cn,.tuna.tsinghua.edu.cn,bilibili.com,.bilibili.com,douyin.com,.douyin.com,xiaohongshu.com,.xiaohongshu.com
+Environment=NODE_OPTIONS=--use-env-proxy
+ExecStart=/usr/bin/python3 %h/Project/infohub/ops/create_runner.py
+# 一条视频最长 2~4 小时；队列非空时这次运行会连着做完再退出。
+TimeoutStartSec=0
+StandardOutput=append:%h/Project/infohub/logs/create-runner.log
+StandardError=append:%h/Project/infohub/logs/create-runner.log
+Nice=10

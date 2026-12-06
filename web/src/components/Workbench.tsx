@@ -519,7 +519,7 @@ const GROUP_EXTS = /\.(md|markdown|txt|png|jpe?g|webp|gif|mp4|mov|pdf)$/i
  *   你改标题、要求、删掉不要的，确认后才排进队列。
  */
 // 「文件」页默认打开的根目录（services/file_roots.py 的键）。
-let DEFAULT_ROOT = 'uploads'
+const DEFAULT_ROOT = 'uploads'
 
 function FilesPage({ onQueued }: { onQueued: () => void }) {
   const [roots, setRoots] = useState<FileRoot[]>([])

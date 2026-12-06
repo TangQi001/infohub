@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import importlib
 import logging
 from contextlib import asynccontextmanager
 
@@ -15,12 +14,13 @@ from .api.accounts import router as accounts_router
 from .api.articles import router as articles_router
 from .api.auth import require_access, router as auth_router
 from .api.ai import router as ai_router
-from .api.automations import router as automations_router
+from .api.ai_jobs import router as ai_jobs_router
+from .api.plugins import router as plugins_router
+from . import plugins
 from .api.integrations import router as integrations_router
 from .api.github_issues import router as github_issues_router
 from .api.app_update import router as app_update_router
 from .api.channel_modules import router as channel_modules_router
-from .api.demand_radar import router as demand_radar_router
 from .api.desk import router as desk_router
 from .api.modules import router as modules_router
 from .api.publish import router as publish_router
@@ -42,24 +42,6 @@ from .services import tenancy
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 
-# 可选模块（开源版里没有）：按名字加载，文件不在就跳过，别的接口照常。
-OPTIONAL_ROUTERS = ("buddy", "publishhub", "tool_topics")
-
-
-def _optional_routers() -> list:
-    found = []
-    for name in OPTIONAL_ROUTERS:
-        try:
-            module = importlib.import_module(f"{__package__}.api.{name}")
-        except ModuleNotFoundError as exc:
-            if exc.name != f"{__package__}.api.{name}":
-                raise  # 模块在、但它的依赖缺了：照常报错，别悄悄吞掉
-            logging.getLogger(__name__).info("optional router %s not installed, skipped", name)
-            continue
-        found.append(module.router)
-    return found
-
-
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
@@ -75,6 +57,9 @@ async def lifespan(_app: FastAPI):
     with session_scope() as db:
         # 多用户（2026-12-05）：单人时代的订阅、分组、模块、已读/收藏全部挂到主管理员名下。只跑一次。
         tenancy.migrate(db)
+    with session_scope() as db:
+        # 插件化（2026-12-06）：老站点第一次升级时，把已经装着的插件都记成「启用」，行为和升级前一样。
+        plugins.seed(db)
     yield
 
 
@@ -98,12 +83,14 @@ app.include_router(auth_router, prefix="/api")
 for _router in (
     # opml_router 在 router 前面：GET /feeds/export.opml 要先于 /feeds/{feed_id} 匹配。
     opml_router, router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router, desk_router,
-    modules_router, publish_router, preferences_router, storyboards_router, demand_radar_router,
-    automations_router, integrations_router, github_issues_router, app_update_router,
+    modules_router, publish_router, preferences_router, storyboards_router,
+    integrations_router, github_issues_router, app_update_router,
     channel_modules_router, catalog_router, mcp_router, agent_router, billing_router, setup_router,
-    notes_router, folder_digests_router, *_optional_routers(),
+    notes_router, folder_digests_router, ai_jobs_router, plugins_router,
+    # 插件的接口（app/plugins）：文件不在的插件跳过；关着的插件由 plugins.gate 统一 404。
+    *(r for _pid, r in plugins.routers()),
 ):
-    app.include_router(_router, prefix="/api", dependencies=[Depends(require_access)])
+    app.include_router(_router, prefix="/api", dependencies=[Depends(require_access), Depends(plugins.gate)])
 
 
 @app.get("/api/health")

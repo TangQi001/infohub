@@ -144,6 +144,9 @@ def consume_ai(db: Session, user: User | int | None, kind: str) -> None:
     u = _user(db, user)
     if u is None or u.role == "admin":
         return
+    from . import ai_jobs
+    if ai_jobs.own_agent_kind(db, u.id):
+        return  # 用自己的外部 Agent，不花站点额度
     cap = limits(db, u)["ai_daily"] or 0
     today = date.today()
     row = db.get(UsageCounter, (u.id, today, kind))

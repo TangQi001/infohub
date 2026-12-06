@@ -1013,7 +1013,7 @@ def summarize_entry(entry_id: int, request: Request, db: Session = Depends(get_d
     billing.consume_ai(db, uid, "summary")
     try:
         html, text = effective_content(entry)
-        entry.summary = summarise(entry.title, article_text(text, html), conf=runtime_settings.load(db))
+        entry.summary = summarise(entry.title, article_text(text, html), conf=runtime_settings.load(db), owner_id=uid)
     except SummaryUnavailable as exc:
         raise HTTPException(503, str(exc)) from exc
     db.commit()

@@ -952,6 +952,104 @@ class AIUsage(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
 
 
+class AIJob(Base):
+    """交给「外部 Agent」做的一次模型调用（2026-12-06）。
+
+    供应商 api_style=external 时，run_agent 不发 HTTP，而是在这里建一行，等用户自己机器上的
+    执行器（Codex / Claude Code，scripts/agent-runner/infohub_agent.py）来领、跑完回传。
+    assignee_id 是谁的执行器能领：空 = 全站任务，只给管理员的执行器；有值 = 只给这个用户自己的执行器。
+    owner_id 是谁触发的（记用量用）。
+    """
+
+    __tablename__ = "ai_jobs"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    owner_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    assignee_id: Mapped[int | None] = mapped_column(Integer, default=None, index=True)
+    purpose: Mapped[str] = mapped_column(String(40))
+    runner_kind: Mapped[str] = mapped_column(String(20), default="any")
+    instructions: Mapped[str] = mapped_column(Text, default="")
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    output_schema: Mapped[str | None] = mapped_column(Text, default=None)
+    # pending → running → done / failed / expired
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    lease_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    result: Mapped[str | None] = mapped_column(Text, default=None)
+    error: Mapped[str] = mapped_column(Text, default="")
+    runner_name: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
+class AIRunner(Base):
+    """在线的外部 Agent 执行器：每次来领任务都刷新 last_seen。一个用户可以有几台。"""
+
+    __tablename__ = "ai_runners"
+    __table_args__ = (UniqueConstraint("user_id", "name", name="uq_ai_runners_user_name"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(Integer, index=True)
+    name: Mapped[str] = mapped_column(String(80))
+    kinds: Mapped[str] = mapped_column(String(80), default="any")
+    last_seen: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class PluginState(Base):
+    """插件开关（2026-12-06，app/plugins）：启用、对外开放（API 令牌 / MCP 能不能碰）、配置。
+
+    内置插件的名字、页面、接口写在代码里（app/plugins/*.py），这里只存开关；没有这一行 = 用插件的默认值。
+    custom=True 是管理员在网页上建的「数据插件」：一个 HTML 页面 + 通用的数据条目和触发请求，没有后端代码。
+    """
+
+    __tablename__ = "plugins"
+
+    id: Mapped[str] = mapped_column(String(40), primary_key=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    exposed: Mapped[bool] = mapped_column(Boolean, default=False)
+    config: Mapped[str] = mapped_column(Text, default="{}")
+    custom: Mapped[bool] = mapped_column(Boolean, default=False)
+    name: Mapped[str] = mapped_column(String(60), default="")
+    description: Mapped[str] = mapped_column(String(300), default="")
+    icon: Mapped[str] = mapped_column(String(16), default="")
+    level: Mapped[str] = mapped_column(String(10), default="admin")
+    html: Mapped[str] = mapped_column(Text, default="")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class PluginItem(Base):
+    """插件的数据条目：外部工具推进来、页面拿去展示、MCP 读出去。同一插件里 key 唯一（重复推送 = 更新）。"""
+
+    __tablename__ = "plugin_items"
+    __table_args__ = (UniqueConstraint("plugin_id", "key", name="uq_plugin_items_key"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plugin_id: Mapped[str] = mapped_column(String(40), index=True)
+    key: Mapped[str] = mapped_column(String(120))
+    title: Mapped[str] = mapped_column(String(300), default="")
+    data: Mapped[str] = mapped_column(Text, default="{}")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class PluginRequest(Base):
+    """插件页面上点「触发」→ 一条请求，外部工具来领、做完回传结果。pending → running → done / failed。"""
+
+    __tablename__ = "plugin_requests"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plugin_id: Mapped[str] = mapped_column(String(40), index=True)
+    action: Mapped[str] = mapped_column(String(60), default="run")
+    payload: Mapped[str] = mapped_column(Text, default="{}")
+    status: Mapped[str] = mapped_column(String(12), default="pending", index=True)
+    result: Mapped[str] = mapped_column(Text, default="")
+    requested_by: Mapped[int | None] = mapped_column(Integer, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+
+
 class PublishLog(Base):
     """一次发布尝试（M7，2026-10-10）：哪条内容、发到哪个号、成没成、平台上的地址。
 

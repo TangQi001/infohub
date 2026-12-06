@@ -1,5 +1,5 @@
-// 可选模块的登记处：开源版里没有这些文件（oss/private.txt），这里用 import.meta.glob 去取，
-// 文件不在就是 undefined，用到它们的入口（工作区、设置页、侧栏项）按有没有自动隐藏。
+// 插件的前端组件登记处（PublishHub、出片引擎、工具选题……）。用 import.meta.glob 取：删掉某个插件的文件也能照常构建，
+// 文件不在就是 undefined，入口自动隐藏。插件开没开、有没有权限看 lib/plugins.ts（后端 app/plugins）。
 // 别处不要直接 import 这些文件，统一从这里拿。
 import type { ComponentType } from 'react'
 

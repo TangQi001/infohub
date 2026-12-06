@@ -48,7 +48,7 @@ MODEL_CHOICES: tuple[str, ...] = ()
 # 日报写稿模型的默认值：新装留空，到「AI 供应商」里登记后再选。
 DEFAULT_REPORT_MODEL = ""
 # 下拉选项从 ai_providers 来的那几项。
-PROVIDER_MODEL_KEYS = ("model_infohub_report", "model_createhub_storyboard", "ai_model", "pain_model", "translate_model", "ai_page_model", "agent_model")
+PROVIDER_MODEL_KEYS = ("model_infohub_report", "model_createhub_storyboard", "ai_model", "pain_model", "translate_model", "ai_page_model", "agent_model", "demand_radar_model")
 
 EDITABLE: tuple[Field, ...] = (
     # -- translation --------------------------------------------------------
@@ -215,6 +215,12 @@ EDITABLE: tuple[Field, ...] = (
           "写成「供应商名/模型名」，下拉里是「AI 供应商」里登记的模型。"),
     Field("model_createhub_storyboard", "choice", "", "models", "默认分镜写作模型", MODEL_CHOICES,
           "管线设置和个人分镜模型优先。留空沿用原来的默认 AI 模型。"),
+
+    # -- 需求雷达插件（app/plugins/demand_radar.py）---------------------------------
+    Field("demand_radar_model", "choice", "", "demand_radar", "需求雷达模型", MODEL_CHOICES,
+          "留空跟随默认模型。可以选「外部 Agent」类型的供应商，交给管理员电脑上的 Codex / Claude Code 来写。"),
+    Field("demand_radar_daily", "bool", True, "demand_radar", "每天自动生成", (),
+          "距上一份满一天就自动再生成一份；关掉后只在页面上点「生成」时才做。"),
 
     # -- collection ---------------------------------------------------------
     Field("webpage_fetch_enabled", "bool", True, "collection", "自动补全网页正文", (),
@@ -411,7 +417,7 @@ def describe(db: Session) -> list[dict[str, Any]]:
                 "kind": f.kind,
                 "group": f.group,
                 "label": f.label,
-                "choices": _provider_choices(db, value, allow_empty=f.key in {"pain_model", "translate_model", "ai_page_model", "model_createhub_storyboard", "agent_model"}) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
+                "choices": _provider_choices(db, value, allow_empty=f.key in {"pain_model", "translate_model", "ai_page_model", "model_createhub_storyboard", "agent_model", "demand_radar_model"}) if f.key in PROVIDER_MODEL_KEYS else list(f.choices),
                 "help": f.help,
                 # Never send a stored secret back to the browser; just say whether one is set.
                 "value": "" if f.kind == "secret" else value,

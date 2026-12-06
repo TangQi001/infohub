@@ -466,6 +466,63 @@ def _update_settings(c: Caller, a: dict) -> Any:
 RW_CHANNELS = ("channels", "record", "full")
 READ = ("read", "full")
 
+
+def _ai_jobs_next(c: Caller, a: dict) -> Any:
+    wait = max(0, min(int(a.get("wait") or 0), 20))
+    data = c.request("GET", "/api/ai/jobs/next", params={"kinds": a.get("kinds") or "any", "wait": wait, "runner": "mcp"})
+    return {"job": None} if data == {"ok": True} else data
+
+
+def _ai_job_submit(c: Caller, a: dict) -> Any:
+    job_id = int(a["job_id"])
+    if a.get("error"):
+        return c.request("POST", f"/api/ai/jobs/{job_id}/fail", body={"error": str(a["error"])})
+    return c.request("POST", f"/api/ai/jobs/{job_id}/result", body={"output": a.get("output")})
+
+
+
+def _plugin(c: Caller, plugin_id: str) -> dict | None:
+    data = c.request("GET", "/api/plugins")
+    for p in (data.get("plugins") if isinstance(data, dict) else None) or []:
+        if p.get("id") == plugin_id:
+            return p
+    return None
+
+
+def _list_plugins(c: Caller, a: dict) -> Any:
+    data = c.request("GET", "/api/plugins")
+    if not isinstance(data, dict) or "plugins" not in data:
+        return data
+    keep = ("id", "name", "description", "read_path", "actions", "usage")
+    return {"plugins": [{k: p.get(k) for k in keep} for p in data["plugins"]]}
+
+
+def _plugin_read(c: Caller, a: dict) -> Any:
+    p = _plugin(c, str(a["plugin_id"]))
+    if p is None:
+        return {"error": "没有这个插件，或它没启用 / 没对外开放"}
+    if not p.get("read_path"):
+        return {"error": "这个插件没有可读的数据"}
+    path, _, query = p["read_path"].partition("?")
+    params = dict(pair.split("=", 1) for pair in query.split("&") if "=" in pair)
+    return c.request("GET", path, params=params)
+
+
+def _plugin_action(c: Caller, a: dict) -> Any:
+    p = _plugin(c, str(a["plugin_id"]))
+    if p is None:
+        return {"error": "没有这个插件，或它没启用 / 没对外开放"}
+    action = (p.get("actions") or {}).get(str(a["action"]))
+    if not action:
+        return {"error": f"插件没有动作 {a['action']}，可用：{', '.join(p.get('actions') or {}) or '无'}"}
+    path = action["path"]
+    for key, value in (a.get("params") or {}).items():
+        path = path.replace("{" + str(key) + "}", str(value))
+    if "{" in path:
+        return {"error": f"路径参数没填全：{path}"}
+    return c.request(action["method"], path, body=a.get("body"))
+
+
 TOOLS: tuple[HubTool, ...] = (
     HubTool(
         "search_feed_catalog", "搜索订阅源目录",
@@ -614,6 +671,28 @@ TOOLS: tuple[HubTool, ...] = (
             _obj({}), ("publish_read", "full"), _list_accounts, read_only=True, level="creator"),
     HubTool("list_publish_log", "发布记录", "最近的发布记录（发到哪、成没成功、链接）。",
             _obj({"limit": I}), ("publish_read", "full"), _list_publish_log, read_only=True, level="creator"),
+    # -- 外部 Agent（2026-12-06）：Claude Code / Codex 会话可以直接接本账号的 AI 任务。网页 AI 助手里不出现。
+    HubTool("ai_jobs_next", "领一个 AI 任务",
+            "领取一个等着外部 Agent 完成的 InfoHub AI 任务（摘要、日报、分镜……）。返回 instructions、prompt 和可选的 "
+            "output_schema：按 instructions 回答 prompt，有 output_schema 时只回一个符合它的 JSON。完成后用 ai_job_submit 交回。"
+            "没有任务时返回 {\"job\": null}。",
+            _obj({"kinds": {**S, "description": "我能跑的执行器类型，逗号分隔：codex,claude,any"},
+                  "wait": {**I, "description": "没任务时最多等几秒（0-20）"}}),
+            ("ai_worker", "full"), _ai_jobs_next, extra={"mcp_only": True}),
+    HubTool("ai_job_submit", "交回 AI 任务",
+            "交回 ai_jobs_next 领到的任务结果。成功给 output（文本或 JSON 对象）；做不了就给 error 说明原因。",
+            _obj({"job_id": I, "output": {"description": "答案：文本，或符合 output_schema 的 JSON"}, "error": S}, ["job_id"]),
+            ("ai_worker", "full"), _ai_job_submit, extra={"mcp_only": True}),
+    # -- 插件（2026-12-06）：对外开放的信息工具（需求雷达、日报、自动化、数据插件……）。
+    HubTool("list_plugins", "列出插件",
+            "列出这个凭据能用的 InfoHub 插件（需求雷达、日报、自动化、管理员建的数据插件等）：id、说明、可读数据、可执行动作。",
+            _obj({}), ("plugins", "read", "read_all", "full"), _list_plugins, read_only=True),
+    HubTool("plugin_read", "读插件数据", "读一个插件对外提供的数据（先用 list_plugins 看 id）。",
+            _obj({"plugin_id": S}, ["plugin_id"]), ("plugins", "read", "read_all", "full"), _plugin_read, read_only=True),
+    HubTool("plugin_action", "执行插件动作",
+            "执行插件的一个动作（list_plugins 里的 actions）。params 填路径里的 {参数}，body 是请求体。会改动数据，先征得用户同意。",
+            _obj({"plugin_id": S, "action": S, "params": {"type": "object"}, "body": {"description": "JSON 请求体"}},
+                 ["plugin_id", "action"]), ("plugins", "full"), _plugin_action),
     HubTool(
         "list_api_endpoints", "列出全部接口",
         "列出 InfoHub 当前凭据能调用的全部 HTTP 接口（方法、路径、说明），可按关键词筛。专门工具没覆盖的功能先用它找接口，再用 call_api 调。",

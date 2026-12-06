@@ -7,6 +7,7 @@ import type { Selection } from './Sidebar'
 import { hasPublishHub } from '../lib/extensions'
 import { useAuth } from './Auth'
 import { isAdmin, isCreator } from '../lib/authApi'
+import { usePlugins } from '../lib/plugins'
 
 /**
  * 首页：顶栏切「概览 / 痛点推荐 / 渠道」，概览是一组卡片。
@@ -179,6 +180,8 @@ function Overview({
   const { me } = useAuth()
   // 免费用户（2026-12-05）：雷达、日报、需求雷达、发布是管理员的，视频是创作者的——不给点了没反应的按钮。
   const admin = isAdmin(me)
+  const plugins = usePlugins()
+  const pluginOn = (id: string) => (plugins === null ? admin : plugins.some((p) => p.id === id))
   const creator = isCreator(me)
   const allKpis: { label: string; value: string; sub: string; icon: string; onClick?: () => void; warn?: boolean; only?: 'admin' | 'creator' }[] = [
     {
@@ -221,10 +224,11 @@ function Overview({
         <section className="quick-actions" aria-label="常用操作">
           {([
             ['inbox', '阅读收件箱', () => onSelect({ type: 'all' })],
-            ...(admin ? [['book', '每日日报', () => onSelect({ type: 'report' })], ['radar', '需求雷达', () => onSelect({ type: 'demand-radar' })]] as const : []),
+            ...(pluginOn('daily_report') ? [['book', '每日日报', () => onSelect({ type: 'report' })]] as const : []),
+            ...(pluginOn('demand_radar') ? [['radar', '需求雷达', () => onSelect({ type: 'demand-radar' })]] as const : []),
             ['star', '我的收藏', () => onSelect({ type: 'starred' })],
             ['video', creator ? '视频制作' : '视频制作（会员）', onOpenCreate],
-            ...(hasPublishHub && admin ? [['send', '发布与数据', () => onSelect({ type: 'publishhub' })]] as const : []),
+            ...(hasPublishHub && admin && pluginOn('publishhub') ? [['send', '发布与数据', () => onSelect({ type: 'publishhub' })]] as const : []),
           ] as const).map(([icon, label, action]) => <button key={label} onClick={action}><span><Icon name={icon} size={21} strokeWidth={1.6} /></span>{label}</button>)}
         </section>
       </div>

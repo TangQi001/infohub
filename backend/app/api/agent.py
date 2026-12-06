@@ -123,6 +123,8 @@ def _preview(value, limit: int = 240) -> str:
 def _tools(caller: hub_tools.Caller, level: str) -> list[Tool]:
     out = []
     for t in hub_tools.visible(None, level):
+        if t.extra.get("mcp_only"):
+            continue
         def fn(_name=t.name, **kwargs):
             return hub_tools.run(caller, _name, kwargs)
         out.append(Tool.from_schema(fn, name=t.name, description=t.description, json_schema=t.schema(),

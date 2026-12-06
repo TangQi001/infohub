@@ -86,6 +86,8 @@ INFOHUB_NPM_REGISTRY=https://registry.npmmirror.com
 - **X**：`twitter` 和 `x_search` 用一个账号的 `auth_token` 直连 x.com 网页版接口（务必用小号），或者退回到你配置的桥接（自建 RSSHub / Nitter）。
 - **CreateHub**：素材上传、节点式视频管线、稿件台、带时间窗和每日上限的发布队列、知乎和 CSDN 图文发布。
 - **接口与 MCP**：在「设置 → API 与令牌」建带权限和有效期的令牌，请求头带 `Authorization: Bearer <token>`。`GET /api/integrations/api/catalog` 和 `/openapi.json` 列出令牌能调的接口，`/api/mcp` 用 MCP 暴露同一批工具。
+- **外部 Agent**（可选）：把 AI 活交给你自己电脑上的 Codex 或 Claude Code，用你自己的套餐。InfoHub 只发任务、收答案；仓库自带的执行器（[scripts/agent-runner/](scripts/agent-runner/README.md)）长轮询 `/api/ai/jobs/next`，调本机 CLI 再交回结果。管理员加一个类型为「外部 Agent」的供应商就能让日报、需求雷达等全站任务用它；每个用户也能在「设置 → AI 供应商 → 外部 Agent」把自己的摘要、分组日报切过去。
+- **插件**：需求雷达、自动化、每日日报、痛点雷达等都是插件，在「设置 → 插件」有两个开关：**启用**（接口、后台任务、侧栏入口一起开关，不用重启）和**对外开放**（外部 Agent 用令牌 / MCP 的 `list_plugins`、`plugin_read`、`plugin_action` 读数据、触发）。管理员还能建不写后端代码的数据插件：外部脚本往 `/api/plugins/{id}/items` 推数据，自定义 HTML 页面（沙箱 iframe）展示，页面上的按钮排队请求，脚本从 `/api/plugins/{id}/requests/next` 领。
 
 ## 运维
 
@@ -102,6 +104,8 @@ python3 scripts/backup.py --help      # 备份 / 校验 / 恢复资产目录
 cd backend && python -m unittest discover -s tests   # 不联网、不要数据库
 cd web && npm ci && npx tsc --noEmit && npx vite build
 ```
+
+提交前扫密钥、令牌和个人路径：`git config core.hooksPath .githooks`（就是 `python3 scripts/check-sensitive.py`，个人清单写在不进仓库的 `.sensitive.local`），CI 跑同一套通用规则。
 
 贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)，安全问题见 [SECURITY.md](SECURITY.md)。
 

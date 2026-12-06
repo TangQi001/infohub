@@ -1,0 +1,22 @@
+[Unit]
+Description=InfoHub 工作台助手（替网页在宿主机上刷新素材库、搜网络教程、改稿件状态）
+After=network-online.target
+
+[Service]
+# InfoHub 要登录（2026-10-09 起）：runner 用这里的 INFOHUB_AUTH_TOKEN 当机器口令，和 InfoHub .env 里的同一个值。
+# 带 - 前缀：文件不在单元照样起，只是调 InfoHub 会 401。
+EnvironmentFile=-%h/.config/infohub/runner.env
+Type=simple
+WorkingDirectory=%h/Project/infohub
+Environment=TZ=Asia/Shanghai
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=INFOHUB_API=http://127.0.0.1:8100/api
+# 不花钱：只跑白名单里的几个动作（见 ops/ops_runner.py），出片仍然只归 infohub-create 管。
+ExecStart=/usr/bin/python3 %h/Project/infohub/ops/ops_runner.py
+Restart=always
+RestartSec=15
+StandardOutput=append:%h/Project/infohub/logs/ops.log
+StandardError=append:%h/Project/infohub/logs/ops.log
+
+[Install]
+WantedBy=default.target

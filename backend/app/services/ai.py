@@ -29,7 +29,7 @@ class SummaryUnavailable(RuntimeError):
     pass
 
 
-def summarise(title: str, body: str, conf: dict | None = None) -> str:
+def summarise(title: str, body: str, conf: dict | None = None, owner_id: int | None = None) -> str:
     """Summarise an article. `conf` is the runtime settings dict; env is the fallback."""
     conf = conf or {}
     enabled = conf.get("ai_enabled", settings.ai_enabled)
@@ -48,6 +48,7 @@ def summarise(title: str, body: str, conf: dict | None = None) -> str:
             ],
             conf,
             purpose="summary",
+            owner_id=owner_id,
             temperature=0.2,
             timeout=60.0,
         )

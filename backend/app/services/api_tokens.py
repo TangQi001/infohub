@@ -23,6 +23,8 @@ SCOPES = {
     "publish": ("提交发布", "提交视频发布以及知乎、CSDN 图文"),
     "automation_read": ("读取自动化", "查看本机任务和开关状态"),
     "automation_control": ("开关自动化", "启停本机自动化与 InfoHub 定时任务"),
+    "ai_worker": ("外部 Agent 执行器", "让自己电脑上的 Codex / Claude Code 领取并完成本账号的 AI 任务（scripts/agent-runner）"),
+    "plugins": ("插件", "读对外开放的插件数据、发起触发；管理员还能往插件推数据、领触发请求（外部信息工具接入）"),
     "write_safe": ("安全读写（不含删除与发布）", "当前账号可用的全部查询与非破坏性修改接口（禁止 DELETE 删除和对外发布）"),
     # 2026-12-03：InfoHub 的每个接口都能给外部 Agent 用。完全访问 = 当前账号能用的全部接口（令牌管理和账号登录除外）。
     "full": ("完全访问", "这个账号能用的全部接口（不含令牌管理与用户管理），用于完全信任的 Agent / MCP 客户端"),
@@ -39,6 +41,8 @@ SCOPE_MIN_LEVEL: dict[str, str] = {
     "generate": "user",
     "write_safe": "user",
     "full": "user",
+    "ai_worker": "user",
+    "plugins": "user",
     "publish_read": "creator",
     "publish": "creator",
     "automation_read": "admin",
@@ -55,6 +59,7 @@ ROUTES_BY_SCOPE = {
             "/feeds/{feed_id}/rss.xml", "/entries", "/entries/stats", "/entries/{entry_id}",
             "/design/assets/{key}.webp",
             "/reports", "/reports/{day}", "/reports/{day}/pdf", "/demand-radar", "/tool-topics",
+            "/plugins", "/plugins/{plugin_id}", "/plugins/{plugin_id}/items",
             "/catalog/feeds", "/catalog/feeds/tags", "/catalog/feeds/{entry_id}",
             "/channel-modules",
         ),
@@ -105,10 +110,21 @@ ROUTES_BY_SCOPE = {
     },
     "publish_read": {
         "GET": ("/articles", "/articles/{aid}", "/desk", "/desk/{task_id}", "/publish/log", "/accounts",
+                "/publishhub/reports",
                 ),
     },
     "publish": {
         "POST": ("/articles", "/articles/{aid}/retry", "/desk/{task_id}/approve", "/desk/{task_id}/publish-now", "/desk/{task_id}/republish"),
+    },
+    "ai_worker": {
+        "GET": ("/ai/jobs/next", "/ai/jobs"),
+        "POST": ("/ai/jobs/{job_id}/result", "/ai/jobs/{job_id}/fail", "/ai/jobs/{job_id}/lease"),
+    },
+    "plugins": {
+        "GET": ("/plugins", "/plugins/{plugin_id}", "/plugins/{plugin_id}/items", "/plugins/{plugin_id}/requests",
+                "/plugins/{plugin_id}/requests/next"),
+        "POST": ("/plugins/{plugin_id}/items", "/plugins/{plugin_id}/trigger", "/plugins/requests/{request_id}/result"),
+        "DELETE": ("/plugins/{plugin_id}/items/{key}",),
     },
     "automation_read": {"GET": ("/automations",)},
     "automation_control": {"PUT": ("/automations/{automation_id}",)},
@@ -121,6 +137,13 @@ for scope, methods in ROUTES_BY_SCOPE.items():
 
 # 外部 PublishHub 代理（可选模块）的令牌白名单；开源版没有这个代理，表是空的。
 PUBLISHHUB: dict[str, dict[str, tuple[str, ...]]] = {}
+PUBLISHHUB = {
+    "publish_read": {
+        "GET": ("platforms", "accounts", "jobs", "jobs/{job_id}", "metrics/capabilities",
+                "metrics/overview", "metrics/works", "metrics/work/{work_id}/trend"),
+    },
+    "publish": {"POST": ("upload", "jobs", "targets/{target_id}/retry")},
+}
 PROXY_PATHS = [
     (method, path, scope, re.compile(re.sub(r"\\\{[a-z_]+\\\}", "[0-9]+", re.escape(path))))
     for scope, methods in PUBLISHHUB.items() for method, paths in methods.items() for path in paths
@@ -278,6 +301,9 @@ def catalog(scopes: frozenset[str], app=None, principal=None) -> list[dict]:
                 add(m, p, {"read_all"})
 
     routes = [(m, p, sorted(tags)) for (m, p), tags in by_key.items()]
+    # 插件（2026-12-06）：关着、或没对外开放的插件，接口不进令牌的目录（app/plugins.gate 也会拦）。
+    from .. import plugins
+    routes = [(m, p, a) for m, p, a in routes if not plugins.hidden_for_tokens(p)]
     if principal is not None and not getattr(principal, "is_admin", False):
         from .auth import route_level
         routes = [(m, p, a) for m, p, a in routes

@@ -12,6 +12,7 @@ import type { Mode, Theme } from '../lib/prefs'
 import { hasPublishHub, PUBLISH_PAGES } from '../lib/extensions'
 import { WORKSPACES } from './WorkspaceLauncher'
 import { DATA_PAGES, lastDataPage, type WorkbenchPage } from './Workbench'
+import { usePlugins, type PluginInfo } from '../lib/plugins'
 import type { VideoTab } from './CreateHub'
 
 export type Selection =
@@ -22,6 +23,8 @@ export type Selection =
   | { type: 'pain' }
   | { type: 'demand-radar' }
   | { type: 'automations' }
+  /** 管理员建的数据插件（2026-12-06）：HTML 页面 + 数据条目，见 PluginFrame。 */
+  | { type: 'plugin'; id: string }
   /** CreateHub 的视频页：素材、日报、教程、上传、文件做的视频都在这一页，tab 是顶上的横向标签。 */
   | { type: 'videos'; tab?: VideoTab }
   /** CreateHub 工作台（2026-10-03）：上传素材、素材库、审核与成片、出片引擎。 */
@@ -42,17 +45,29 @@ export type Selection =
 
 /**
  * 侧栏里可以在 设置中心 → 界面模块 → 侧栏模块 开关的行，顺序和侧栏里一模一样（2026-12-06 反馈：两边要对上）。
- * admin：只有管理员有这一行（日报、雷达、自动化目前是管理员的），普通用户的设置页里也不列。首页、全部、分组一直在。
+ * plugin：这一行是个插件（app/plugins），只有插件启用、当前用户有权限时才有；管理员在 设置 → 系统 → 插件 里开关。
+ * 首页、全部、分组一直在。
  */
-export const SIDEBAR_MODULES: { id: string; icon: string; label: string; hint: string; admin?: boolean }[] = [
+export const SIDEBAR_MODULES: { id: string; icon: string; label: string; hint: string; plugin?: string }[] = [
   { id: 'starred', icon: '⭐', label: '收藏', hint: '收藏过的文章' },
-  { id: 'report', icon: '📰', label: '每日日报', hint: 'AI 每天把前一天的内容整理成日报', admin: true },
-  { id: 'pain', icon: '🎯', label: '痛点雷达', hint: '社区帖子里被 AI 判成真痛点的，按分数排', admin: true },
-  { id: 'demand-radar', icon: '🎯', label: '需求雷达', hint: 'Codex 生成的需求与机会', admin: true },
-  { id: 'automations', icon: '⏱', label: '自动化', hint: '查看和开关本机任务', admin: true },
+  { id: 'report', icon: '📰', label: '每日日报', hint: 'AI 每天把前一天的内容整理成日报', plugin: 'daily_report' },
+  { id: 'pain', icon: '🎯', label: '痛点雷达', hint: '社区帖子里被 AI 判成真痛点的，按分数排', plugin: 'pain_radar' },
+  { id: 'demand-radar', icon: '🎯', label: '需求雷达', hint: 'AI 从公开讨论里归纳的需求与机会', plugin: 'demand_radar' },
+  { id: 'automations', icon: '⏱', label: '自动化', hint: '查看和开关定时任务', plugin: 'automations' },
   { id: 'kinds', icon: '🧩', label: '来源类型', hint: '按 RSS / Reddit / HN … 分类浏览，顶栏切换类型' },
   { id: 'favorites', icon: '★', label: '常用源', hint: '右键「设为常用」的源，钉在分组上面（设过才出现）' },
 ]
+
+/** 侧栏真正会出现的模块行（含数据插件，插在「自动化」后面），设置里的开关列表用同一份。 */
+export function sidebarModules(plugins: PluginInfo[] | null, admin: boolean) {
+  const on = (pid: string) => (plugins === null ? admin : plugins.some((p) => p.id === pid))
+  const builtin = SIDEBAR_MODULES.filter((m) => !m.plugin || on(m.plugin))
+  const custom = (plugins ?? []).filter((p) => p.custom).map((p) => ({
+    id: `plugin:${p.id}`, icon: p.icon || '🧩', label: p.name, hint: p.description || '数据插件', pluginId: p.id,
+  }))
+  const at = builtin.findIndex((m) => m.id === 'kinds')
+  return [...builtin.slice(0, at), ...custom, ...builtin.slice(at)]
+}
 
 interface Props {
   onCollapse?: () => void
@@ -101,6 +116,7 @@ function same(a: Selection, b: Selection): boolean {
   if (a.type === 'folder' && b.type === 'folder') return a.folder === b.folder
   if (a.type === 'module' && b.type === 'module') return a.moduleId === b.moduleId
   if (a.type === 'kind' && b.type === 'kind') return a.kind === b.kind
+  if (a.type === 'plugin' && b.type === 'plugin') return a.id === b.id
   if (a.type === 'publishhub' && b.type === 'publishhub') return (a.page || 'overview') === (b.page || 'overview')
   if (a.type === 'workbench' && b.type === 'workbench') return a.page === b.page
   return true
@@ -117,9 +133,11 @@ export default function Sidebar({
   onGenerateFolderDigest,
 }: Props) {
   const ctx = useContextMenu()
-  // 多用户（2026-12-05）：日报、痛点、需求雷达、自动化、系统总览只给管理员。
   const admin = isAdmin(useAuth().me)
-  const shown = (id: string) => !hidden.includes(id) && (admin || !SIDEBAR_MODULES.some((m) => m.id === id && m.admin))
+  // 插件化（2026-12-06）：日报、痛点、需求雷达、自动化是插件，启用且有权限才有这一行；再按个人的隐藏偏好过滤。
+  const plugins = usePlugins()
+  const rows = useMemo(() => sidebarModules(plugins, admin), [plugins, admin])
+  const shown = (id: string) => !hidden.includes(id) && rows.some((m) => m.id === id)
   const [addingGroup, setAddingGroup] = useState(false)
   const [editing, setEditing] = useState<Drag | null>(null)
   const [busy, setBusy] = useState(false)
@@ -362,7 +380,7 @@ export default function Sidebar({
           {/* PublishHub 作为发布模块的主入口（2026-10-31）。
               它内部自带发布台 / 数据看板 / 作品数据 / 账号矩阵 / 添加平台，
               所以只留一个入口——把子页平铺会让侧栏变成两套导航并存。可选模块，没装就不显示。 */}
-          {hasPublishHub && <CreateRow
+          {hasPublishHub && rows !== null && (plugins === null ? admin : plugins.some((p) => p.id === 'publishhub')) && <CreateRow
             sel={selection}
             target={{ type: 'publishhub' }}
             icon="📤" label="发布与数据"
@@ -393,8 +411,11 @@ export default function Sidebar({
         {/* 下面几行的顺序和开关都跟 SIDEBAR_MODULES 一致；日报、雷达、自动化只有管理员有（shown 里判断）。 */}
         {shown('report') && <CreateRow sel={selection} target={{ type: 'report' }} icon="📰" label="每日日报" hint="AI 每天把前一天的内容整理成日报" onSelect={onSelect} />}
         {shown('pain') && <CreateRow sel={selection} target={{ type: 'pain' }} icon="🎯" label="痛点雷达" hint="社区帖子里被 AI 判成真痛点的，按分数排" onSelect={onSelect} />}
-        {shown('demand-radar') && <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="Codex 生成的需求与机会" onSelect={onSelect} />}
-        {shown('automations') && <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关本机任务" onSelect={onSelect} />}
+        {shown('demand-radar') && <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="AI 从公开讨论里归纳的需求与机会" onSelect={onSelect} />}
+        {shown('automations') && <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关定时任务" onSelect={onSelect} />}
+        {rows.filter((m) => 'pluginId' in m && shown(m.id)).map((m) => (
+          <CreateRow key={m.id} sel={selection} target={{ type: 'plugin', id: (m as { pluginId: string }).pluginId }} icon={m.icon} emoji label={m.label} hint={m.hint} onSelect={onSelect} />
+        ))}
         {shown('kinds') && <CreateRow sel={selection} target={{ type: 'kind', kind: lastKind ?? feeds[0]?.kind ?? 'rss' }}
           active={selection.type === 'kind'} icon="🧩" label="来源类型" hint="按 RSS / Reddit / HN … 分类浏览，顶栏切换类型" onSelect={onSelect} />}
         {shown('favorites') && favorites.length > 0 && (
@@ -1099,12 +1120,14 @@ function StageTitle({ text }: { text: string }) {
 
 /** CreateHub 侧栏的一行。active 不给时按 target 和当前选中是否同一页判断。 */
 function CreateRow({
-  sel, target, active, icon, label, hint, badge, onSelect,
+  sel, target, active, icon, emoji, label, hint, badge, onSelect,
 }: {
   sel: Selection
   target: Selection
   active?: boolean
   icon: string
+  /** 数据插件的图标是管理员填的 emoji，原样显示（内置行的 emoji 映射成线条图标）。 */
+  emoji?: boolean
   label: string
   hint: string
   badge?: string
@@ -1119,7 +1142,7 @@ function CreateRow({
       onClick={() => onSelect(target)}
       title={hint}
     >
-      <SymbolIcon symbol={icon} />
+      {emoji ? <span className="w-[17px] text-center text-[15px] leading-none">{icon}</span> : <SymbolIcon symbol={icon} />}
       <span className="flex-1">{label}</span>
       {badge && <span className="text-xs text-ink-soft">{badge}</span>}
     </button>

@@ -4,6 +4,7 @@ import type { Selection } from './Sidebar'
 import type { FeedKind } from '../lib/api'
 import type { Mode, Theme } from '../lib/prefs'
 import { hasPublishHub } from '../lib/extensions'
+import { usePlugins } from '../lib/plugins'
 // PublishHub 是可选模块（开源版没有），没装就不列。
 export const WORKSPACES: {id:Mode;name:string;icon:IconName;description:string}[]=([
  {id:'infohub',name:'InfoHub',icon:'book',description:'阅读与信息'},
@@ -14,6 +15,7 @@ export default function WorkspaceLauncher({mode,theme,onMode,onSelect,onTheme,on
  const [open,setOpen]=useState(false)
  const ref=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null)
  useEffect(()=>{if(!open)return;const pointer=(e:PointerEvent)=>{if(!ref.current?.contains(e.target as Node))setOpen(false)};const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){setOpen(false);trigger.current?.focus()}};document.addEventListener('pointerdown',pointer);document.addEventListener('keydown',key);return()=>{document.removeEventListener('pointerdown',pointer);document.removeEventListener('keydown',key)}},[open])
+ const plugins=usePlugins()
  const choose=(selection:Selection)=>{onSelect(selection);setOpen(false)}
  const allModules:{label:string;icon:IconName;target:Selection;id?:string}[]=[
   {label:'全部信息',icon:'inbox',target:{type:'all'}},
@@ -25,9 +27,11 @@ export default function WorkspaceLauncher({mode,theme,onMode,onSelect,onTheme,on
   {label:'痛点雷达',icon:'radar',target:{type:'pain'},id:'pain'},
   {label:'来源类型',icon:'globe',target:{type:'kind',kind:lastKind||'rss'},id:'kinds'},
  ]
- const modules=allModules.filter(m=>admin||!['report','demand-radar','automations','pain'].includes(m.id||''))
+ // 插件化（2026-12-06）：日报、雷达、自动化是插件，启用且有权限才出现。
+ const pluginOf:Record<string,string>={report:'daily_report','demand-radar':'demand_radar',automations:'automations',pain:'pain_radar'}
+ const modules=allModules.filter(m=>!m.id||!pluginOf[m.id]||(plugins===null?admin:plugins.some(p=>p.id===pluginOf[m.id!])))
  // 非管理员：PublishHub 发布中台不出现（创作者的发布在 CreateHub 里）；没有会员的 CreateHub 带锁，点了弹会员页。
- const spaces=WORKSPACES.filter(w=>admin||w.id!=='publishhub')
+ const spaces=WORKSPACES.filter(w=>w.id!=='publishhub'||(plugins===null?admin:plugins.some(p=>p.id==='publishhub')))
  return <div className="workspace-launcher" ref={ref}>
   {onToggleAgent && (
    <button

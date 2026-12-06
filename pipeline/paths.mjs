@@ -11,7 +11,7 @@ const HOME = os.homedir();
 export const REPO = path.resolve(import.meta.dirname, '..');
 
 /** InfoHub 的资产目录，和 docker-compose 里的 INFOHUB_STORE 是同一个。 */
-let storeDefault = path.join(REPO, 'store');
+const storeDefault = path.join(REPO, 'store');
 export const STORE = process.env.INFOHUB_STORE || storeDefault;
 
 /** 内容工厂的五个阶段（1-稿件 … 5-已发布，外加 _旧版）。原来在同步树的 内容工厂/。 */
@@ -21,10 +21,15 @@ export const FACTORY = process.env.CF_FACTORY || path.join(STORE, 'factory');
 export const LIBRARY = process.env.CF_LIBRARY || path.join(STORE, 'library');
 /** 每天搜来的网络教程。 */
 export const WEB_ROOT = process.env.WB_WEB || path.join(LIBRARY, '网络教程');
+/** github.com/AlephAITech/WorkBuddyGuide 的检出（原同步树 WorkBuddy教程素材/）。没有 LICENSE，不进任何仓库。 */
+export const GUIDE_ROOT = process.env.WB_GUIDE || path.join(LIBRARY, 'WorkBuddyGuide');
 
 /** 网页上传的素材包，一包一个目录：<id>/meta.json + 文件。api 容器可写挂载的就是这里。 */
 export const UPLOADS = process.env.CF_UPLOADS || path.join(STORE, 'uploads');
 
+/** 同步树。只读：人工整理的素材（官方资料库、已发过的教程稿）还放在这里。 */
+export const TRANSFER = process.env.TRANSFER_HOME || path.join(STORE, 'extra', 'transfer');
+export const WB_DOCS = process.env.CF_WB_DOCS || path.join(TRANSFER, 'WorkBuddy教程');
 
 
 /**
@@ -35,6 +40,7 @@ export const FILE_ROOTS = {
   uploads: UPLOADS,
   library: LIBRARY,
   factory: FACTORY,
+  wb: WB_DOCS,
 };
 
 /** 日志里给人看的短路径：在资产目录里就相对资产目录，否则原样。 */

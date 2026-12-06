@@ -46,7 +46,7 @@ def available(conf: dict | None, model_key: str = "ai_model", db: Session | None
 
     def check(sess: Session) -> bool:
         p = registry.provider_by_name(sess, s.provider)
-        return bool(p and p.enabled and p.api_key)
+        return bool(p and p.enabled and (p.api_key or p.api_style == registry.EXTERNAL))
 
     if db is not None:
         return check(db)
@@ -67,6 +67,12 @@ def chat(
 ) -> str:
     """System messages become the agent's instructions, the rest the prompt. Returns the text."""
     spec = spec_for(conf, model_key)
+    if not spec and owner_id:
+        # 站点没配模型，但这个用户用自己的外部 Agent，也能跑（run_agent 先看个人选择）。
+        with session_scope() as db:
+            from . import ai_jobs
+            if ai_jobs.own_agent_kind(db, owner_id):
+                spec = f"{registry.OWN_AGENT}/any"
     if not spec:
         raise LLMUnavailable("没有配置模型（设置 → 出片引擎与模型 → 日报与 AI）")
     system = "\n\n".join(m["content"] for m in messages if m.get("role") == "system")

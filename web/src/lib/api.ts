@@ -215,6 +215,7 @@ export interface Entry {
 
 // 推送源里按「报告」显示的作者（运营日报一类）。
 const REPORT_AUTHORS = new Set(['PublishHub'])
+REPORT_AUTHORS.add('WorkBuddy Creator')
 
 export function isDailyReport(entry: Pick<Entry, 'feed_kind' | 'author'> | null): boolean {
   return entry?.feed_kind === 'push' && REPORT_AUTHORS.has(String(entry.author))
@@ -791,7 +792,34 @@ export interface SetupItem {
 }
 export interface SetupStatus { items: SetupItem[]; done: number; total: number; todo: number }
 
+export interface IntelligenceRepository {
+  id: string
+  title: string
+  entries: number
+  messages: number
+  disk_bytes: number
+  ram_bytes: number | null
+  ram_at: string | null
+  latest: string | null
+  sources: { source: string; messages: number; selected: number }[]
+}
+
+export interface IntelligenceItem {
+  id: number
+  category: 'relay' | 'news' | 'deal' | 'report'
+  title: string
+  body: string
+  at: string
+  evidence: { url: string; source: string }[]
+}
+
 export const api = {
+  intelligenceRepositories: () => request<IntelligenceRepository[]>('/archive/repositories'),
+  intelligenceItems: (id: string, params: { q?: string; category?: string; source?: string; days?: number; before?: number }) => {
+    const query = new URLSearchParams()
+    Object.entries(params).forEach(([key, value]) => { if (value) query.set(key, String(value)) })
+    return request<{ items: IntelligenceItem[]; next_before: number | null }>(`/archive/repositories/${encodeURIComponent(id)}/items?${query}`)
+  },
   setupStatus: () => request<SetupStatus>('/setup/status'),
   automations: () => request<AutomationState>('/automations'),
   toggleAutomation: (id: string, enabled: boolean) =>

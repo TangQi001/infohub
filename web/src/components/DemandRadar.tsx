@@ -60,7 +60,7 @@ export default function DemandRadar() {
               <Icon name="radar" size={24} /> 需求雷达
             </h1>
             <p className="mt-2 text-sm text-ink-soft">
-              Codex {data?.model ?? 'gpt-6.1-terra'} · 近 14 天的 Ask HN 公开帖子
+              {data?.model ? `模型 ${data.model}` : '跟随默认模型'} · 近 14 天的 Ask HN 公开帖子
             </p>
           </div>
           <button
@@ -77,7 +77,7 @@ export default function DemandRadar() {
         <div aria-live="polite" className="mb-4 space-y-2 text-sm text-ink-soft">
           {error && <p className="text-red-600" role="alert">{error}</p>}
           {data?.error && <p className="text-red-600" role="alert">{data.error}</p>}
-          {data?.status === 'pending' && <p>已排队，正在等待本机 Codex。</p>}
+          {data?.status === 'pending' && <p>已排队，马上开始生成（选了外部 Agent 时要等执行器来领）。</p>}
           {data?.status === 'running' && <p>正在采集原帖并生成机会卡片。</p>}
           {data?.generated_at && data.report && (
             <p>更新于 {formatDate(data.generated_at)} · 分析 {data.report.source_count} 条帖子</p>

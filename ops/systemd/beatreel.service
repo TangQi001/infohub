@@ -1,0 +1,29 @@
+[Unit]
+Description=beatreel 出片引擎（CreateHub 的第二个引擎，只听 127.0.0.1:7788）
+After=network-online.target
+
+[Service]
+Type=simple
+# beatreel 是独立仓库（github.com/TangQi001/beatreel），检出在 ~/Project/beatreel，
+# 资产（配置、模板预览、任务目录）在 ~/Project/Store/beatreel。InfoHub 只是它的客户端。
+WorkingDirectory=%h/Project/beatreel
+Environment=TZ=Asia/Shanghai
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=BEATREEL_HOME=%h/Project/Store/beatreel
+Environment=BEATREEL_CHROME=%h/.cache/ms-playwright/chromium-1223/chrome-linux64/chrome
+# 密钥不进配置文件：config.json 里写的是 env:NAI_API_KEY 这种引用，值在这个 600 权限的文件里。
+EnvironmentFile=%h/.config/beatreel/keys.env
+# 境外的生图网关走 7890；国内的（阿里云配音、nai 网关）直连。Node 的 fetch 要 --use-env-proxy 才认这些变量。
+Environment=HTTPS_PROXY=http://127.0.0.1:7890
+Environment=HTTP_PROXY=http://127.0.0.1:7890
+Environment=NO_PROXY=localhost,127.0.0.1,::1,aliyuncs.com,.aliyuncs.com,dashscope.aliyuncs.com
+Environment=NODE_OPTIONS=--use-env-proxy
+# 只听本机：任务里带的图片路径是这台机器上的文件，不能让别人从外面提交。
+ExecStart=/usr/bin/env node %h/Project/beatreel/bin/beatreel.mjs serve --port 7788
+Restart=on-failure
+RestartSec=10
+StandardOutput=append:%h/Project/infohub/logs/beatreel.log
+StandardError=append:%h/Project/infohub/logs/beatreel.log
+
+[Install]
+WantedBy=default.target

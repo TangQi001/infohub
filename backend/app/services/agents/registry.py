@@ -31,7 +31,13 @@ from ...models import AIProvider, AIUsage
 
 logger = logging.getLogger(__name__)
 
-API_STYLES = ("chat", "responses")
+API_STYLES = ("chat", "responses", "external")
+# 外部 Agent（services/ai_jobs.py）：不填地址和 key，模型名是执行器类型 codex / claude / any。
+EXTERNAL = "external"
+# 这些用途不交给外部 Agent：试连要测的就是站点供应商本身。
+NO_EXTERNAL = frozenset({"test"})
+# 用户「我自己的 Agent」时 spec 里显示的名字（记用量用）。
+OWN_AGENT = "我的Agent"
 # pi 的 models.json 里 api 字段 → 我们的 api_style。别的取值（anthropic-messages 之类）不认，导入时跳过并说出来。
 PI_API_STYLES = {"openai-completions": "chat", "openai-responses": "responses"}
 
@@ -109,12 +115,22 @@ def run_agent(
     不设 max_tokens：思考型模型会把额度吃光、返回空（2026-10-09 beatreel 横测踩过）。
     超时默认 900 秒，和原来 pi 写日报一样——忙的一天语料几百 KB，flash 模型要几分钟。
     """
+    if purpose not in NO_EXTERNAL:
+        from .. import ai_jobs
+        own = ai_jobs.own_agent_kind(db, owner_id)
+        if own:
+            return _run_external(db, agent, prompt, label=f"{OWN_AGENT}/{own}", kind=own, assignee_id=owner_id,
+                                 purpose=purpose, owner_id=owner_id, timeout=timeout)
     s = parse_spec(spec)
     prov = provider_by_name(db, s.provider)
     if prov is None:
         raise ModelUnavailable(f"「AI 供应商」里没有 {s.provider}（模型 {spec}）")
     if not prov.enabled:
         raise ModelUnavailable(f"供应商 {s.provider} 已停用")
+    if getattr(prov, "api_style", "chat") == EXTERNAL:
+        from .. import ai_jobs
+        return _run_external(db, agent, prompt, label=str(s), kind=ai_jobs.norm_kind(s.model), assignee_id=None,
+                             purpose=purpose, owner_id=owner_id, timeout=timeout)
     if not prov.api_key:
         raise ModelUnavailable(f"供应商 {s.provider} 没填 API key")
     proxy = settings.proxy_or_none if prov.use_proxy else None
@@ -153,6 +169,28 @@ def run_agent(
     usage = counted if (counted.input_tokens or counted.output_tokens) else lib
     record_usage(purpose=purpose, model=str(s), owner_id=owner_id, usage=usage,
                  seconds=time.monotonic() - started, pricing=pricing)
+    return result
+
+
+def _run_external(db: Session, agent: Agent, prompt: str, *, label: str, kind: str, assignee_id: int | None,
+                  purpose: str, owner_id: int | None, timeout: float):
+    """交给外部 Agent（services/ai_jobs.py）。执行器不在线就马上报错，不傻等。"""
+    from .. import ai_jobs
+    if not ai_jobs.runners_online(db, assignee_id, kind):
+        who = "你自己的" if assignee_id else "站点管理员的"
+        raise ModelUnavailable(f"外部 Agent 不在线：{who} {kind} 执行器最近没有来领任务"
+                               "（设置 → AI 供应商 → 外部 Agent 里看安装方法）")
+    model = ai_jobs.external_model(owner_id=owner_id, assignee_id=assignee_id, purpose=purpose, kind=kind,
+                                   timeout=max(timeout, ai_jobs.DEFAULT_TIMEOUT))
+    started = time.monotonic()
+    try:
+        result = asyncio.run(agent.run(prompt, model=model))
+    except Exception as exc:
+        record_usage(purpose=purpose, model=label, owner_id=owner_id, ok=False,
+                     seconds=time.monotonic() - started, error=f"{type(exc).__name__}: {exc}")
+        raise ModelUnavailable(f"{label} 调用失败：{str(exc)[:600]}") from exc
+    record_usage(purpose=purpose, model=label, owner_id=owner_id, usage=SimpleNamespace(requests=1),
+                 seconds=time.monotonic() - started)
     return result
 
 

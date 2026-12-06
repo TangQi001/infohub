@@ -125,6 +125,22 @@ the database, not in `.env`.
   设置 -> API 与令牌 and call the API with `Authorization: Bearer <token>`.
   `GET /api/integrations/api/catalog` and `/openapi.json` list what a token may
   call; `/api/mcp` exposes the same tools over MCP.
+- **External Agent** (optional): hand AI work to Codex or Claude Code running
+  on your own machine, on your own subscription. InfoHub only queues jobs and
+  collects answers; a small runner ([scripts/agent-runner/](scripts/agent-runner/README.md))
+  long-polls `/api/ai/jobs/next`, calls the local CLI and posts the result.
+  Admins add a provider of type "external" to use it for site-wide jobs;
+  each user can switch their own summaries / digests to it under 设置 -> AI
+  供应商 -> 外部 Agent.
+- **Plugins**: the demand radar, automations, daily digest, pain radar and
+  other tools are plugins with two switches under 设置 -> 插件: *enabled*
+  (API, background jobs and sidebar entry go away together, no restart) and
+  *exposed* (external agents may read and trigger it with a token / MCP via
+  `list_plugins`, `plugin_read`, `plugin_action`). Admins can also add a data
+  plugin with no backend code: an external script pushes items to
+  `/api/plugins/{id}/items`, a custom HTML page (sandboxed iframe) shows them,
+  and its buttons queue requests the script picks up from
+  `/api/plugins/{id}/requests/next`.
 
 ### Feed identifiers
 
@@ -173,6 +189,11 @@ cd backend && python -m unittest discover -s tests
 # web
 cd web && npm ci && npx tsc --noEmit && npx vite build
 ```
+
+Enable the pre-commit scan for keys, tokens and personal paths with
+`git config core.hooksPath .githooks` (`python3 scripts/check-sensitive.py`;
+put your own deny list in an untracked `.sensitive.local`). CI runs the same
+generic rules.
 
 The Vite dev server (`npm run dev`) proxies `/api` to `localhost:8000`, so run
 the API there (or in the `api` container with the port published). See

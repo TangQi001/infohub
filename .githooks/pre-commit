@@ -1,0 +1,4 @@
+#!/bin/sh
+# 提交前扫一遍暂存区：密钥、令牌、个人路径，加上本地 .sensitive.local 里的个人清单。
+# 启用：git config core.hooksPath .githooks
+exec python3 "$(git rev-parse --show-toplevel)/scripts/check-sensitive.py" --staged

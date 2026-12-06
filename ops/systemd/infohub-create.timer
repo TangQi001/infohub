@@ -1,0 +1,13 @@
+[Unit]
+Description=InfoHub CreateHub 视频生成定时器（每 2 分钟看一次队列）
+
+[Timer]
+# 与 infohub-report.timer 同一哲学：不是「几点生成」的定时器，是「有活就干」。
+# runner 自己带 flock，且 oneshot 运行期间 systemd 不会重复拉起。
+OnCalendar=*:0/2
+AccuracySec=20s
+Persistent=false
+Unit=infohub-create.service
+
+[Install]
+WantedBy=timers.target

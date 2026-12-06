@@ -47,7 +47,8 @@ class ModelPrice(BaseModel):
 class ProviderIn(BaseModel):
     pricing: dict[str, ModelPrice] = Field(default_factory=dict)
     name: str = Field(min_length=1, max_length=60)
-    base_url: str = Field(min_length=8, max_length=500)
+    # 外部 Agent（api_style=external）不填地址。
+    base_url: str = Field(default="", max_length=500)
     api_key: str = Field(default="", max_length=2000)
     api_style: str = "chat"
     models: list[str] = Field(default_factory=list)
@@ -95,6 +96,8 @@ def create_provider(body: ProviderIn, db: Session = Depends(get_db)) -> dict:
         raise HTTPException(400, "供应商名里不能有斜杠（模型写成「供应商名/模型名」，斜杠是分隔符）")
     if registry.provider_by_name(db, name):
         raise HTTPException(409, "这个名字已经有了")
+    if body.api_style != registry.EXTERNAL and len(body.base_url.strip()) < 8:
+        raise HTTPException(422, "填接口地址（外部 Agent 才可以不填）")
     p = AIProvider(
         name=name, base_url=body.base_url.strip().rstrip("/"), api_key=body.api_key.strip(),
         pricing=json.dumps({k: v.model_dump() for k, v in body.pricing.items()}),

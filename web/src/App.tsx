@@ -36,6 +36,7 @@ import { isPlainHotkey, matchesHotkey } from './lib/hotkey'
 import Home from './components/Home'
 import DemandRadar from './components/DemandRadar'
 import Automations from './components/Automations'
+import PluginFrame from './components/PluginFrame'
 import DesignGallery from './components/DesignGallery'
 import MobileChannelBar from './components/MobileChannelBar'
 import SettingsCenter from './components/SettingsCenter'
@@ -78,6 +79,7 @@ export default function App() {
     const view = params.get('view')
     if (view === 'automations') return { type: 'automations' }
     if (view === 'demand-radar') return { type: 'demand-radar' }
+    if (view?.startsWith('plugin:')) return { type: 'plugin', id: view.slice(7) }
     if (prefs.mode === 'publishhub' && PublishHub) return { type: 'publishhub', page: publishPage(params.get('section')) }
     return prefs.mode === 'createhub' ? { type: 'stages' } : { type: 'all' }
   })
@@ -140,6 +142,7 @@ export default function App() {
   const isPain = selection.type === 'pain'
   const isDemandRadar = selection.type === 'demand-radar'
   const isAutomations = selection.type === 'automations'
+  const isPlugin = selection.type === 'plugin'
   // 设置中心和系统总览也归在 CreateHub 这一侧：它们都没有条目列表，
   // 沿用 isCreate，加载条目、j/k 快捷键这些逻辑就会一起跳过。
   const isCreateSettings = selection.type === 'create-settings'
@@ -151,6 +154,7 @@ export default function App() {
     const url = new URL(window.location.href)
     url.searchParams.set('workspace', prefs.mode)
     if (isDemandRadar || isAutomations) url.searchParams.set('view', selection.type)
+    else if (selection.type === 'plugin') url.searchParams.set('view', `plugin:${selection.id}`)
     else url.searchParams.delete('view')
     if (selection.type === 'publishhub') url.searchParams.set('section', selection.page || 'overview')
     else url.searchParams.delete('section')
@@ -170,7 +174,8 @@ export default function App() {
     isPublishHub ||
     isSystem ||
     isDemandRadar ||
-    isAutomations
+    isAutomations ||
+    isPlugin
 
   const active = useMemo(() => {
     const found = entries.find((e) => e.id === activeId)
@@ -831,9 +836,10 @@ export default function App() {
         ? { type: 'workbench', page: 'publish-log' }
         : s
     if (!admin) {
-      const reader = ['home', 'all', 'feed', 'folder', 'module', 'kind', 'starred', 'create-settings'].includes(next.type)
-      // 日报、需求雷达、自动化、系统、痛点雷达现在只给管理员（入口已经藏了，这里兜底）。
-      if (['report', 'demand-radar', 'automations', 'system', 'pain'].includes(next.type)) return
+      // 插件（日报、痛点、需求雷达、自动化、数据插件）有没有权限由后端插件列表决定，入口只在有权限时出现。
+      const reader = ['home', 'all', 'feed', 'folder', 'module', 'kind', 'starred', 'create-settings',
+        'report', 'pain', 'demand-radar', 'automations', 'plugin'].includes(next.type)
+      if (next.type === 'system') return
       if (!reader) {
         if (!creator) {
           openPlan('CreateHub 和发布是创作者会员功能')
@@ -851,7 +857,7 @@ export default function App() {
       return
     }
     if (next.type === 'publishhub') updatePref('mode', 'publishhub')
-    else if (['home','all','feed','folder','module','kind','starred','report','pain','demand-radar','automations'].includes(next.type)) updatePref('mode', 'infohub')
+    else if (['home','all','feed','folder','module','kind','starred','report','pain','demand-radar','automations','plugin'].includes(next.type)) updatePref('mode', 'infohub')
     // 设置中心按当前工作区显示那一块的设置（2026-12-03），打开它不切工作区。
     else if (prefs.mode === 'publishhub' && next.type !== 'create-settings') updatePref('mode', 'createhub')
     setSelection(next)
@@ -1048,6 +1054,8 @@ export default function App() {
         <Automations onTokens={() => openSettings('developer', 'tokens')} />
       ) : isDemandRadar ? (
         <DemandRadar />
+      ) : selection.type === 'plugin' ? (
+        <PluginFrame key={selection.id} id={selection.id} />
       ) : isStages ? (
         <StageOverview onSelect={select} />
       ) : isSystem ? (

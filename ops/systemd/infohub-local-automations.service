@@ -1,0 +1,14 @@
+[Unit]
+Description=InfoHub 本机自动化查看与开关
+After=network-online.target
+
+[Service]
+Type=simple
+EnvironmentFile=%h/.config/infohub/runner.env
+Environment=INFOHUB_API=http://127.0.0.1:8100/api
+ExecStart=/usr/bin/python3 %h/Project/infohub/ops/local_automations.py
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

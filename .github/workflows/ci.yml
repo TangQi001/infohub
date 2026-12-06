@@ -9,6 +9,13 @@ permissions:
   contents: read
 
 jobs:
+  sensitive:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Scan for keys, tokens and personal paths
+        run: python3 scripts/check-sensitive.py
+
   backend:
     runs-on: ubuntu-latest
     defaults:

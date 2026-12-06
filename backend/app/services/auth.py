@@ -112,6 +112,19 @@ USER_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("POST", "/api/catalog/feeds/{entry_id}/subscribe"),
     ("GET", "/api/presets"),
     ("POST", "/api/presets/{name}"),
+    # 外部 Agent 执行器（2026-12-06，api/ai_jobs.py）：只领得到自己的任务。
+    ("GET", "/api/ai/jobs/next"),
+    ("POST", "/api/ai/jobs/{job_id}/result"),
+    ("POST", "/api/ai/jobs/{job_id}/fail"),
+    ("POST", "/api/ai/jobs/{job_id}/lease"),
+    ("GET", "/api/ai/jobs"),
+    ("DELETE", "/api/ai/runners/{runner_id}"),
+    # 插件（2026-12-06，api/plugins.py）：接口里再按插件的启用、能力层级、对外开放过滤；管理动作只给管理员。
+    ("GET", "/api/plugins"),
+    ("GET", "/api/plugins/{plugin_id}"),
+    ("GET", "/api/plugins/{plugin_id}/items"),
+    ("POST", "/api/plugins/{plugin_id}/trigger"),
+    ("GET", "/api/plugins/{plugin_id}/requests"),
     # 会员
     ("GET", "/api/billing/me"),
     ("POST", "/api/billing/redeem"),

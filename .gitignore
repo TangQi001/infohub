@@ -58,3 +58,16 @@ dist/
 
 # Hand-made fix backups (kept on disk, never committed)
 _fix-backup-*/
+
+# 本机的个人数据和笔记（2026-12-06 合仓：只留在本地，不进仓库；公开的是 *.example.json）
+/backend/app/modules/system.json
+/pipeline/system/modules.json
+/docs/modules.md
+/docs/buddy-integration.md
+/docs/ui-settings-review.md
+/docs/reconstruction-*.md
+/docs/infohub-product-research-*.md
+/ops/workbuddy-api-build/
+/ops/workbuddy-web-build/
+# 敏感串清单（scripts/check-sensitive.py 读）：个人邮箱、IP、域名，只在本机
+/.sensitive.local

@@ -5,7 +5,9 @@ from . import runtime_settings
 from ..models import UserPreference, AIProvider, User, SocialAccount
 
 ALLOWED = {"createhub_beatreel_template", "createhub_beatreel_aspect", "ai_model", "pain_model",
-           "publish_window", "publish_min_gap_minutes", "publish_daily_cap"}
+           "publish_window", "publish_min_gap_minutes", "publish_daily_cap",
+           # 外部 Agent（services/ai_jobs.py）：site = 用站点模型；my_agent = 我触发的 AI 交给我自己的执行器。
+           "ai_backend", "ai_agent_kind"}
 MEMBER_NODES = {"trigger.manual", "trigger.schedule", "source.uploads", "filter.limit",
                 "filter.daily_quota", "filter.keywords", "filter.ai_pick", "generate.video",
                 "review.gate", "publish.accounts"}
@@ -62,6 +64,10 @@ def save(db, uid, data, *, partial=False):
         if not isinstance(value, str) or len(value) > 160:
             raise ValueError("Invalid preference value")
         value = value.strip()
+        if key == "ai_backend" and value not in ("", "site", "my_agent"):
+            raise ValueError("AI 后端只能是 site 或 my_agent")
+        if key == "ai_agent_kind" and value not in ("", "codex", "claude", "any"):
+            raise ValueError("执行器类型只能是 codex / claude / any")
         if key == "createhub_beatreel_aspect" and value not in ("", "9:16", "16:9"):
             raise ValueError("Invalid aspect ratio")
         if key in ("ai_model", "pain_model") and value and value not in available:

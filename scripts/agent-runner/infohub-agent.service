@@ -1,0 +1,21 @@
+# systemd 用户服务示例：开机后一直在后台给 InfoHub 跑 AI 任务。
+#   mkdir -p ~/.config/systemd/user ~/.config/infohub
+#   cp infohub-agent.service ~/.config/systemd/user/
+#   printf 'INFOHUB_URL=https://your-infohub.example.com\nINFOHUB_AGENT_TOKEN=ih_api_...\n' > ~/.config/infohub/agent.env
+#   chmod 600 ~/.config/infohub/agent.env
+#   systemctl --user daemon-reload && systemctl --user enable --now infohub-agent
+#   journalctl --user -u infohub-agent -f
+[Unit]
+Description=InfoHub external agent runner (Codex / Claude Code)
+After=network-online.target
+
+[Service]
+# 改成脚本实际所在的路径
+ExecStart=/usr/bin/env python3 %h/infohub/scripts/agent-runner/infohub_agent.py
+# 让 systemd 找得到 npm / pipx 装的 codex、claude
+Environment=PATH=%h/.local/bin:%h/.npm-global/bin:/usr/local/bin:/usr/bin:/bin
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target
