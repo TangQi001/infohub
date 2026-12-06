@@ -24,6 +24,8 @@ def config():
     values.update({k: os.environ[k] for k in values if k in os.environ})
     host = values.get("BUDDY_SSH_HOST", "")
     user = values.get("BUDDY_SSH_USER", "admin")
+    if not host:
+        raise ValueError("BUDDY_SSH_HOST is missing (set it in " + str(path) + ")")
     if not re.fullmatch(r"[a-zA-Z0-9.-]+", host) or not re.fullmatch(r"[a-z_][a-z0-9_-]*", user):
         raise ValueError("Invalid SSH target")
     remote, local = int(values.get("BUDDY_REMOTE_PORT", "18100")), int(values.get("INFOHUB_LOCAL_PORT", "8100"))

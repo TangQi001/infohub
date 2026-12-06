@@ -16,7 +16,7 @@ class BuddyTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         if 'infohub-refactor-db' not in str(engine.url):
-            raise RuntimeError('Requires dedicated disposable PostgreSQL')
+            raise unittest.SkipTest('Requires dedicated disposable PostgreSQL (infohub-refactor-db)')
         init_db()
     def setUp(self):
         with engine.begin() as c:

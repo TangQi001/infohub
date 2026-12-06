@@ -223,9 +223,9 @@ def gate(request: Request) -> None:
         return
     try:
         st = state(plugin.id)
-    except SQLAlchemyError:
+    except SQLAlchemyError as exc:
         # 插件表读不到（数据库挂了 / 还没建表）：不在这里拦，接口自己访问数据库时会照常报错。
-        logger.exception("plugin state for %s unreadable; not gating", plugin.id)
+        logger.warning("plugin state for %s unreadable; not gating: %s", plugin.id, type(exc).__name__)
         return
     if not st["enabled"]:
         raise HTTPException(404, f"插件「{plugin.name}」没有启用（设置 → 系统 → 插件）")
