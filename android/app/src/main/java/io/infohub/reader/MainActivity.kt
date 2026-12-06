@@ -294,7 +294,7 @@ class MainActivity : ComponentActivity() {
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 setSupportMultipleWindows(true)
                 // 网页靠这个标识知道自己在 App 里：显示「手机 App」设置、上报主题底色。
-                userAgentString = "$userAgentString InfoHubAndroid/1.1.0"
+                userAgentString = "$userAgentString InfoHubAndroid/${BuildConfig.VERSION_NAME}"
             }
             CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
             webViewClient = ReaderClient(origin)

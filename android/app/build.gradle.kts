@@ -38,8 +38,8 @@ android {
         applicationId = "io.infohub.reader"
         minSdk = 26
         targetSdk = 36
-        versionCode = 2
-        versionName = "1.1.0"
+        versionCode = 3
+        versionName = "1.2.0"
         buildConfigField(
             "String", "DEFAULT_SERVER_URL",
             "\"" + defaultServerUrl.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
