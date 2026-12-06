@@ -51,6 +51,55 @@ class TokenScopeTests(unittest.TestCase):
     def test_any_token_may_open_the_mcp_endpoint(self):
         self.assertTrue(api_tokens.allows(frozenset({"read"}), "POST", "/api/mcp"))
 
+    def test_read_all_write_safe_reader_write_and_settings_scopes(self):
+        ro = frozenset({"read_all"})
+        self.assertTrue(api_tokens.allows(ro, "GET", "/api/settings"))
+        self.assertTrue(api_tokens.allows(ro, "GET", "/api/preferences"))
+        self.assertTrue(api_tokens.allows(ro, "GET", "/api/pipelines"))
+        self.assertFalse(api_tokens.allows(ro, "PUT", "/api/settings"))
+        self.assertFalse(api_tokens.allows(ro, "POST", "/api/feeds"))
+        self.assertFalse(api_tokens.allows(ro, "DELETE", "/api/feeds/{feed_id}"))
+        self.assertFalse(api_tokens.allows(ro, "GET", "/api/integrations/api/tokens"))
+
+        ws = frozenset({"write_safe"})
+        self.assertTrue(api_tokens.allows(ws, "GET", "/api/settings"))
+        self.assertTrue(api_tokens.allows(ws, "PUT", "/api/settings"))
+        self.assertTrue(api_tokens.allows(ws, "PATCH", "/api/preferences"))
+        self.assertTrue(api_tokens.allows(ws, "POST", "/api/feeds"))
+        self.assertTrue(api_tokens.allows(ws, "PATCH", "/api/entries/{entry_id}"))
+        self.assertFalse(api_tokens.allows(ws, "DELETE", "/api/feeds/{feed_id}"))
+        self.assertFalse(api_tokens.allows(ws, "DELETE", "/api/notes/{note_id}"))
+        self.assertFalse(api_tokens.allows(ws, "POST", "/api/desk/{task_id}/approve"))
+        self.assertFalse(api_tokens.allows(ws, "POST", "/api/articles"))
+        self.assertFalse(api_tokens.allows(ws, "POST", "/api/integrations/api/tokens"))
+
+        rw = frozenset({"reader_write"})
+        self.assertTrue(api_tokens.allows(rw, "PATCH", "/api/entries/{entry_id}"))
+        self.assertTrue(api_tokens.allows(rw, "POST", "/api/entries/{entry_id}/summarize"))
+        self.assertTrue(api_tokens.allows(rw, "POST", "/api/entries/{entry_id}/translate"))
+        self.assertTrue(api_tokens.allows(rw, "POST", "/api/channel-modules"))
+        self.assertFalse(api_tokens.allows(rw, "PUT", "/api/settings"))
+
+        cfg = frozenset({"settings"})
+        self.assertTrue(api_tokens.allows(cfg, "GET", "/api/preferences"))
+        self.assertTrue(api_tokens.allows(cfg, "PATCH", "/api/preferences"))
+        self.assertTrue(api_tokens.allows(cfg, "PUT", "/api/settings"))
+        self.assertFalse(api_tokens.allows(cfg, "DELETE", "/api/feeds/{feed_id}"))
+
+        # MCP 工具可见性：read_all 只见只读工具 + call_api；write_safe 不见 destructive 工具（除 call_api）。
+        ro_tools = {t.name for t in hub_tools.visible(ro, "admin")}
+        self.assertIn("get_settings", ro_tools)
+        self.assertIn("get_preferences", ro_tools)
+        self.assertNotIn("update_settings", ro_tools)
+        self.assertNotIn("delete_feed", ro_tools)
+        ws_tools = {t.name for t in hub_tools.visible(ws, "admin")}
+        self.assertIn("update_settings", ws_tools)
+        self.assertIn("update_preferences", ws_tools)
+        self.assertIn("summarize_entry", ws_tools)
+        self.assertNotIn("delete_feed", ws_tools)
+        self.assertNotIn("approve_and_publish", ws_tools)
+        self.assertNotIn("publish_article", ws_tools)
+
 
 class HubToolTests(unittest.TestCase):
     def test_read_token_only_sees_read_tools(self):

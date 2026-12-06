@@ -1,10 +1,11 @@
-import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react'
-import { agentChat, api, type AgentEvent } from '../lib/api'
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { agentChat, api, type AgentContext, type AgentEvent } from '../lib/api'
 import Icon from './Icon'
 
 /**
- * 右侧的 AI 助手（2026-12-03）。后端是 api/agent.py（PydanticAI + 和 MCP 共用的 InfoHub 工具），
- * 能找订阅源、订阅、建分组、自动分组、读文章、调任意接口。每一步工具调用边做边显示。
+ * 右侧的全局 AI Agent 助手（2026-12-03；2026-12-06 升级为上下文感知 Agent）。
+ * 后端是 api/agent.py（PydanticAI + 和 MCP 共用的 InfoHub 工具），默认知道用户当前打开的分组、
+ * 订阅源、正在阅读的文章或日报，能够直接调用笔记、分组日报、订阅、视频制作、发布以及任意 InfoHub 接口。
  * 对话存在模块级变量里：切页面、收起再打开都还在，刷新网页才清空。
  */
 
@@ -28,7 +29,7 @@ interface Turn {
 
 let memory: Turn[] = []
 
-const SUGGESTIONS: Record<string, string[]> = {
+const PAGE_SUGGESTIONS: Record<string, string[]> = {
   rss: [
     '推荐 10 个高质量的 AI 订阅源，先列给我看',
     '把未分组的订阅按主题自动分组',
@@ -40,40 +41,62 @@ const SUGGESTIONS: Record<string, string[]> = {
     '把未分组的渠道按主题自动分组',
     '列出最近一周没有新内容的订阅源',
   ],
+  starred_notes: [
+    '帮我整理最近的划线笔记，提炼出 3 个可以写作的选题',
+    '汇总我所有绿色和黄色高亮的核心想法',
+    '按主题帮我归类最近的阅读笔记',
+  ],
   default: [
-    '今天有哪些值得看的 AI 新闻？',
-    '帮我找几个中文的前端技术博客并订阅',
-    'InfoHub 有哪些接口可以调用？',
+    '今天有哪些值得看的重要内容？',
+    '帮我找几个高质量的 AI / 技术订阅源并加入合适分组',
+    '查看我最近的笔记和收藏，总结重点',
+    '你都能帮我操作 InfoHub 的哪些功能？',
   ],
 }
 
 function argSummary(args: Record<string, unknown>): string {
-  const pick = ['query', 'name', 'folder', 'url', 'entry_id', 'feed_id', 'path', 'keyword', 'day']
+  const pick = ['query', 'name', 'folder', 'url', 'entry_id', 'feed_id', 'folder_id', 'note_id', 'path', 'keyword', 'day', 'digest_date']
   const parts = pick.filter((k) => args[k] !== undefined && args[k] !== '').map((k) => String(args[k]))
   if (Array.isArray(args.feed_ids)) parts.push(`${args.feed_ids.length} 个渠道`)
   if (args.method) parts.unshift(String(args.method))
   return parts.join(' · ').slice(0, 80)
 }
 
-export default function AgentPanel({ page, onMutated, onClose }: {
+export default function AgentPanel({
+  page,
+  context,
+  selectedQuote,
+  onClearQuote,
+  onMutated,
+  onClose,
+}: {
   page: string
+  context?: AgentContext
+  selectedQuote?: string | null
+  onClearQuote?: () => void
   onMutated: () => void
   onClose: () => void
 }) {
   const [turns, setTurns] = useState<Turn[]>(memory)
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
-  const [status, setStatus] = useState<{ model: string; available: boolean } | null>(null)
+  const [status, setStatus] = useState<{ model: string; available: boolean; toolCount: number } | null>(null)
   const abort = useRef<AbortController | null>(null)
   const scroller = useRef<HTMLDivElement>(null)
+  const inputRef = useRef<HTMLTextAreaElement>(null)
 
   useEffect(() => { memory = turns }, [turns])
   useEffect(() => {
-    api.agentStatus().then((s) => setStatus({ model: s.model, available: s.available })).catch(() => setStatus(null))
+    api.agentStatus()
+      .then((s) => setStatus({ model: s.model, available: s.available, toolCount: s.tools?.length ?? 0 }))
+      .catch(() => setStatus(null))
   }, [])
   useEffect(() => {
     scroller.current?.scrollTo({ top: scroller.current.scrollHeight, behavior: 'smooth' })
   }, [turns])
+  useEffect(() => {
+    if (selectedQuote) inputRef.current?.focus()
+  }, [selectedQuote])
 
   const patchLast = (fn: (t: Turn) => Turn) =>
     setTurns((prev) => prev.map((t, i) => (i === prev.length - 1 ? fn(t) : t)))
@@ -81,9 +104,15 @@ export default function AgentPanel({ page, onMutated, onClose }: {
   const send = async (text: string) => {
     const content = text.trim()
     if (!content || busy) return
-    const history = [...turns.filter((t) => !t.pending), { role: 'user' as const, content }]
+    const quoteToSend = selectedQuote?.trim() || undefined
+    const fullContext: AgentContext | undefined = context || quoteToSend
+      ? { ...context, ...(quoteToSend ? { selected_quote: quoteToSend } : {}) }
+      : undefined
+    const displayContent = quoteToSend ? `> ${quoteToSend.slice(0, 160)}${quoteToSend.length > 160 ? '…' : ''}\n\n${content}` : content
+    const history = [...turns.filter((t) => !t.pending), { role: 'user' as const, content: displayContent }]
     setTurns([...history, { role: 'assistant', content: '', steps: [], notes: [], pending: true }])
     setInput('')
+    if (quoteToSend) onClearQuote?.()
     setBusy(true)
     const ctl = new AbortController()
     abort.current = ctl
@@ -106,6 +135,7 @@ export default function AgentPanel({ page, onMutated, onClose }: {
     try {
       await agentChat({
         page,
+        context: fullContext,
         // 只把文字发回去：工具调用的细节不进历史，省 token。
         messages: history.slice(-20).map((t) => ({ role: t.role, content: t.content || (t.error ? `（上次出错：${t.error}）` : '') })),
       }, onEvent, ctl.signal)
@@ -116,25 +146,77 @@ export default function AgentPanel({ page, onMutated, onClose }: {
       patchLast((t) => ({ ...t, pending: false, steps: (t.steps ?? []).map((s) => (s.state === 'run' ? { ...s, state: 'fail' } : s)) }))
       setBusy(false)
       abort.current = null
-      // 停掉了也可能已经改了一部分，刷新一下不亏。
       if (mutated || ctl.signal.aborted) onMutated()
     }
   }
 
-  const suggestions = SUGGESTIONS[page] ?? SUGGESTIONS.default
+  const contextTags = useMemo(() => {
+    const tags: { icon: 'folder' | 'rss' | 'file' | 'sparkles'; label: string }[] = []
+    if (context?.folder_name) tags.push({ icon: 'folder', label: context.folder_name })
+    if (context?.feed_title && !context.entry_title) tags.push({ icon: 'rss', label: context.feed_title })
+    if (context?.digest_date) tags.push({ icon: 'sparkles', label: `分组日报 ${context.digest_date}` })
+    if (context?.entry_title) tags.push({ icon: 'file', label: context.entry_title })
+    return tags
+  }, [context])
+
+  const suggestions = useMemo(() => {
+    if (context?.entry_id) {
+      return [
+        '用 3 条要点总结当前这篇文章的核心观点',
+        '帮我把这篇文章最关键的一段记为高亮笔记并写上批注',
+        '把这篇文章排进 CreateHub 做成视频',
+        '这篇文章和本分组里的其他内容有什么关联？',
+      ]
+    }
+    if (context?.digest_id) {
+      return [
+        '基于这篇分组日报，提炼最值得深挖的 2 个话题',
+        '把日报里最重要的一条做成视频素材',
+        '帮我给这个分组再找几个补充订阅源',
+      ]
+    }
+    if (context?.folder_name) {
+      return [
+        `总结「${context.folder_name}」分组今天最重要的动态`,
+        `帮我为「${context.folder_name}」开启并生成今日 AI 日报`,
+        `帮我给「${context.folder_name}」推荐几个优质订阅源`,
+        '查看我最近的划线笔记并整理要点',
+      ]
+    }
+    return PAGE_SUGGESTIONS[page] ?? PAGE_SUGGESTIONS.default
+  }, [context, page])
+
   return (
     <aside className="agent-panel" aria-label="AI 助手">
       <header className="agent-panel-head">
         <span className="agent-panel-mark"><Icon name="sparkles" size={15} /></span>
         <div className="min-w-0 flex-1">
-          <p className="text-sm font-semibold">AI 助手</p>
+          <p className="text-sm font-semibold">InfoHub AI 助手</p>
           <p className="truncate text-[11px] text-ink-soft" title={status?.model}>
-            {status ? (status.available ? status.model : '模型不可用') : '　'}
+            {status
+              ? (status.available
+                ? `${status.model}${status.toolCount ? ` · ${status.toolCount} 项接口能力` : ''}`
+                : '模型不可用')
+              : '　'}
           </p>
         </div>
         {turns.length > 0 && <button className="agent-icon-btn" disabled={busy} onClick={() => setTurns([])} title="新对话" aria-label="新对话"><Icon name="refresh" size={15} /></button>}
         <button className="agent-icon-btn" onClick={onClose} title="收起" aria-label="收起 AI 助手"><Icon name="close" size={16} /></button>
       </header>
+
+      {contextTags.length > 0 && (
+        <div className="agent-context-bar" title="AI 助手已自动感知你当前打开的分组与内容">
+          <span className="agent-context-label">当前感知</span>
+          <div className="agent-context-tags">
+            {contextTags.map((tag, idx) => (
+              <span key={idx} className="agent-context-pill">
+                <Icon name={tag.icon} size={11} />
+                <span>{tag.label}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="agent-panel-body" ref={scroller}>
         {status && !status.available && (
@@ -145,7 +227,9 @@ export default function AgentPanel({ page, onMutated, onClose }: {
         )}
         {turns.length === 0 && (
           <div className="agent-empty">
-            <p>我可以直接帮你操作 InfoHub：从 8000+ 订阅源里挑源、订阅、建分组、自动分组、读文章、调用任意接口。</p>
+            <p>
+              我已自动感知你当前打开的分组和内容，可以直接帮你问答、记笔记、开关和生成分组日报、添加订阅、做成视频、发布稿件，以及调用 InfoHub 全部开放接口。
+            </p>
             <div className="agent-suggestions">
               {suggestions.map((s) => <button key={s} onClick={() => void send(s)} disabled={busy}>{s}</button>)}
             </div>
@@ -174,11 +258,23 @@ export default function AgentPanel({ page, onMutated, onClose }: {
         ))}
       </div>
 
+      {selectedQuote && (
+        <div className="agent-quote-chip">
+          <span className="min-w-0 flex-1 truncate">引用：「{selectedQuote}」</span>
+          {onClearQuote && (
+            <button type="button" onClick={onClearQuote} aria-label="清除引用" title="清除引用">
+              <Icon name="close" size={12} />
+            </button>
+          )}
+        </div>
+      )}
+
       <form className="agent-input" onSubmit={(e) => { e.preventDefault(); void send(input) }}>
         <textarea
+          ref={inputRef}
           value={input}
           rows={2}
-          placeholder="让 AI 帮你找源、订阅、分组…（Enter 发送，Shift+Enter 换行）"
+          placeholder={context?.entry_title ? '针对当前文章提问，或让 AI 记笔记、做视频…' : '向 AI 提问，或直接操作订阅、笔记、日报、视频与发布…'}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
@@ -257,7 +353,6 @@ function Markdown({ text }: { text: string }) {
       i++
       continue
     }
-    // 第一行无条件收进来：否则一行「| 半截表格」既不算表格也进不了段落，会死循环。
     const para: string[] = [lines[i++]]
     while (i < lines.length && lines[i].trim() && !/^\s*(\||[-*]\s|\d+\.\s|#{1,4}\s)/.test(lines[i])) {
       para.push(lines[i])

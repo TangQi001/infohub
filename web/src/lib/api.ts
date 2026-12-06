@@ -70,6 +70,79 @@ export interface Folder {
   icon: string
   sort_order: number
   feed_count: number
+  daily_digest_enabled?: boolean
+  daily_digest_hour?: number
+}
+
+export type NoteColor = 'yellow' | 'green' | 'blue' | 'pink' | 'purple'
+
+export interface EntryNote {
+  id: number
+  entry_id: number
+  quote: string
+  note: string
+  color: NoteColor
+  reading_mode: 'translation' | 'original' | 'both' | 'ai'
+  context_prefix: string
+  context_suffix: string
+  created_at: string
+  updated_at: string
+  entry_title: string
+  entry_title_translated: string | null
+  entry_url: string | null
+  feed_id: number | null
+  feed_title: string
+  feed_kind: FeedKind | null
+  folder: string | null
+}
+
+export interface FolderDigestHighlight {
+  entry_id: number | null
+  title: string
+  source: string
+  url: string | null
+  summary: string
+}
+
+export interface FolderDigestPayload {
+  folder: string
+  date: string
+  window?: string
+  headline: string
+  overview: string
+  highlights: FolderDigestHighlight[]
+  trends: string[]
+  takeaways: string[]
+}
+
+export interface FolderDigest {
+  id: number
+  folder_id: number
+  folder_name: string
+  digest_date: string
+  status: 'pending' | 'running' | 'ready' | 'failed'
+  headline: string | null
+  summary: string | null
+  payload: FolderDigestPayload | null
+  entry_count: number
+  model: string | null
+  error: string | null
+  created_at: string
+  generated_at: string | null
+}
+
+export interface AgentContext {
+  workspace?: string
+  view?: string
+  folder_id?: number
+  folder_name?: string
+  feed_id?: number
+  feed_title?: string
+  entry_id?: number
+  entry_title?: string
+  digest_id?: number
+  digest_date?: string
+  selected_quote?: string
 }
 
 /** The scorer's verdict on one post. Every field is best-effort: it comes from
@@ -680,7 +753,7 @@ export type AgentEvent =
 
 /** 和 AI 助手对话：服务端回 NDJSON，一行一个事件，边收边回调。 */
 export async function agentChat(
-  body: { messages: { role: 'user' | 'assistant'; content: string }[]; page?: string },
+  body: { messages: { role: 'user' | 'assistant'; content: string }[]; page?: string; context?: AgentContext },
   onEvent: (ev: AgentEvent) => void,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -812,10 +885,10 @@ export const api = {
 
   folders: () => request<Folder[]>('/folders'),
 
-  addFolder: (body: { name: string; icon?: string }) =>
+  addFolder: (body: { name: string; icon?: string; daily_digest_enabled?: boolean; daily_digest_hour?: number }) =>
     request<Folder>('/folders', { method: 'POST', body: JSON.stringify(body) }),
 
-  updateFolder: (id: number, body: { name?: string; icon?: string }) =>
+  updateFolder: (id: number, body: { name?: string; icon?: string; daily_digest_enabled?: boolean; daily_digest_hour?: number }) =>
     request<Folder>(`/folders/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
 
   deleteFolder: (id: number, deleteFeeds = false) =>
@@ -826,6 +899,57 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ folder_ids: folderIds }),
     }),
+
+  // ---- 划线高亮与笔记 -------------------------------------------------------
+  notes: (params?: { entry_id?: number; color?: NoteColor; search?: string; limit?: number; offset?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.entry_id) qs.set('entry_id', String(params.entry_id))
+    if (params?.color) qs.set('color', params.color)
+    if (params?.search) qs.set('search', params.search)
+    if (params?.limit) qs.set('limit', String(params.limit))
+    if (params?.offset) qs.set('offset', String(params.offset))
+    const q = qs.toString()
+    return request<EntryNote[]>(`/notes${q ? `?${q}` : ''}`)
+  },
+
+  entryNotes: (entryId: number) => request<EntryNote[]>(`/entries/${entryId}/notes`),
+
+  createNote: (
+    entryId: number,
+    body: {
+      quote: string
+      note?: string
+      color?: NoteColor
+      reading_mode?: 'translation' | 'original' | 'both' | 'ai'
+      context_prefix?: string
+      context_suffix?: string
+    },
+  ) => request<EntryNote>(`/entries/${entryId}/notes`, { method: 'POST', body: JSON.stringify(body) }),
+
+  updateNote: (noteId: number, body: { note?: string; color?: NoteColor; quote?: string }) =>
+    request<EntryNote>(`/notes/${noteId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+
+  deleteNote: (noteId: number) => request<void>(`/notes/${noteId}`, { method: 'DELETE' }),
+
+  // ---- 文件夹 AI 每日日报 ----------------------------------------------------
+  folderDigests: (params?: { folder_id?: number; folder?: string; limit?: number }) => {
+    const qs = new URLSearchParams()
+    if (params?.folder_id) qs.set('folder_id', String(params.folder_id))
+    if (params?.folder) qs.set('folder', params.folder)
+    if (params?.limit) qs.set('limit', String(params.limit))
+    const q = qs.toString()
+    return request<FolderDigest[]>(`/folder-digests${q ? `?${q}` : ''}`)
+  },
+
+  folderDigest: (digestId: number) => request<FolderDigest>(`/folder-digests/${digestId}`),
+
+  generateFolderDigest: (folderId: number, digestDate?: string) =>
+    request<FolderDigest>(`/folders/${folderId}/digests/generate`, {
+      method: 'POST',
+      body: JSON.stringify(digestDate ? { digest_date: digestDate } : {}),
+    }),
+
+  deleteFolderDigest: (digestId: number) => request<void>(`/folder-digests/${digestId}`, { method: 'DELETE' }),
 
   entries: (q: EntryQuery = {}) => request<Entry[]>(`/entries?${entryParams(q)}`),
 

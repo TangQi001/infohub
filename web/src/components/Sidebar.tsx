@@ -40,7 +40,7 @@ export type Selection =
   | { type: 'module'; moduleId: number }
   | { type: 'feed'; feedId: number }
 
-/** 侧栏里可以在 设置中心 → 界面模块 关掉的那几块。首页、全部、分组一直在。 */
+/** 侧栏里可以在 设置中心 → 界面模块 关掉的那几块（日报、痛点雷达只有管理员有）。首页、全部、分组一直在。 */
 export const SIDEBAR_MODULES: { id: string; icon: string; label: string; hint: string }[] = [
   { id: 'report', icon: '📰', label: '日报', hint: '每日日报入口' },
   { id: 'pain', icon: '🎯', label: '痛点雷达', hint: '痛点打分开着时才有' },
@@ -76,6 +76,10 @@ interface Props {
   hidden: string[]
   /** 「来源类型」上次看的类型，点进去接着看。 */
   lastKind: FeedKind | null
+  /** 开关某个分组的每日 AI 日报。 */
+  onToggleFolderDigest?: (folder: Folder) => void
+  /** 立即生成某个分组的今日 AI 日报。 */
+  onGenerateFolderDigest?: (folder: Folder) => void
 }
 
 const THEME_NAME: Record<Theme, string> = { light: '浅色', dark: '深色', system: '跟随系统' }
@@ -104,6 +108,8 @@ export default function Sidebar({
   onToggleCollapse, onSetCollapsed, modules, onSelect, onChanged, telegramEnabled, theme, onCycleTheme, onOpenSettings,
   hidden,
   onCollapse,
+  onToggleFolderDigest,
+  onGenerateFolderDigest,
 }: Props) {
   const ctx = useContextMenu()
   // 多用户（2026-12-05）：日报、痛点、需求雷达、自动化、系统总览只给管理员。
@@ -378,7 +384,10 @@ export default function Sidebar({
         <CreateRow sel={selection} target={{ type: 'home' }} icon="🏠" label="首页" hint="今天的概况：未读、新内容、推荐" onSelect={onSelect} />
         <CreateRow sel={selection} target={{ type: 'all' }} icon="📬" label="全部" hint="所有订阅源的内容，按时间排" onSelect={onSelect}
           badge={totalUnread > 0 ? String(totalUnread) : undefined} />
-        <CreateRow sel={selection} target={{ type: 'starred' }} icon="⭐" label="收藏" hint="收藏过的文章" onSelect={onSelect} />
+        {shown('starred') && <CreateRow sel={selection} target={{ type: 'starred' }} icon="⭐" label="收藏" hint="收藏过的文章" onSelect={onSelect} />}
+        {/* 日报、痛点雷达（2026-12-06 反馈：日报找不到入口）。日报和痛点目前只有管理员有；可在 设置 → 界面模块 → 侧栏模块 关掉。 */}
+        {admin && shown('report') && <CreateRow sel={selection} target={{ type: 'report' }} icon="📰" label="每日日报" hint="AI 每天把前一天的内容整理成日报" onSelect={onSelect} />}
+        {admin && shown('pain') && <CreateRow sel={selection} target={{ type: 'pain' }} icon="🎯" label="痛点雷达" hint="社区帖子里被 AI 判成真痛点的，按分数排" onSelect={onSelect} />}
         {admin && <CreateRow sel={selection} target={{ type: 'demand-radar' }} icon="🎯" label="需求雷达" hint="Codex 生成的需求与机会" onSelect={onSelect} />}
         {admin && <CreateRow sel={selection} target={{ type: 'automations' }} icon="⏱" label="自动化" hint="查看和开关本机任务" onSelect={onSelect} />}
         {shown('favorites') && favorites.length > 0 && (
@@ -502,6 +511,8 @@ export default function Sidebar({
               collapsed: isCollapsed,
               unread,
               onEdit: () => setEditing({ kind: 'folder', id: folder.id }),
+              onToggleDigest: onToggleFolderDigest,
+              onGenerateDigest: onGenerateFolderDigest,
             }), name)
           }
 
@@ -543,6 +554,11 @@ export default function Sidebar({
                 >
                   <Icon name="folder" size={15} className="shrink-0" />
                   <span className="truncate">{name}</span>
+                  {folder?.daily_digest_enabled && (
+                    <span className="shrink-0 text-accent" title="已开启每日 AI 日报">
+                      <Icon name="sparkles" size={11} />
+                    </span>
+                  )}
                 </button>
                 {unread > 0 && <span className="text-[11px] text-ink-soft">{unread}</span>}
                 {folder && (

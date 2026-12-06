@@ -5,7 +5,7 @@ import {
   CodeXml, Globe2, GripVertical, House, Inbox, Languages, LayoutDashboard,
   Library, ListFilter, Menu, MessageCircle, Monitor, Moon, MoreHorizontal, Network,
   PanelsTopLeft, Pause, Pencil, Play, Plus, Radar, RefreshCw, Rss, Search, Send, Settings2,
-  ShieldCheck, SlidersHorizontal, Sparkles, Star, Sun, Trash2, Video, X, Lock, Crown, Ticket,
+  ShieldCheck, SlidersHorizontal, Sparkles, Star, StickyNote, Sun, Trash2, Video, X, Lock, Crown, Ticket, Highlighter,
   type LucideProps,
 } from 'lucide-react'
 
@@ -23,7 +23,7 @@ const icons = {
   eye: Eye, pause: Pause, edit: Pencil, play: Play, trash: Trash2,
   radar: Radar, refresh: RefreshCw, rss: Rss, search: Search, send: Send,
   settings: Settings2, shield: ShieldCheck, sliders: SlidersHorizontal,
-  sparkles: Sparkles, star: Star, sun: Sun, video: Video, close: X,
+  sparkles: Sparkles, star: Star, note: StickyNote, highlight: Highlighter, sun: Sun, video: Video, close: X,
   lock: Lock, crown: Crown, ticket: Ticket,
   bot: Bot, copy: Copy, key: KeyRound, plug: Plug, stop: Square, spinner: Loader2, fail: CircleX, ok: CircleCheck,
 }

@@ -116,6 +116,9 @@ _ADDED_COLUMNS: tuple[tuple[str, str, str], ...] = (
     ("social_accounts", "status", "VARCHAR(10)"),
     ("social_accounts", "last_checked_at", "TIMESTAMP WITH TIME ZONE"),
     ("social_accounts", "last_error", "TEXT NOT NULL DEFAULT ''"),
+    # 文件夹 AI 每日日报（2026-12-06）。
+    ("folders", "daily_digest_enabled", "BOOLEAN NOT NULL DEFAULT FALSE"),
+    ("folders", "daily_digest_hour", "INTEGER NOT NULL DEFAULT 8"),
 )
 
 

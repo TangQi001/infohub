@@ -159,16 +159,21 @@ def _discover(c: Caller, a: dict) -> Any:
 def _list_folders(c: Caller, a: dict) -> Any:
     out = c.request("GET", "/api/folders")
     if isinstance(out, list):
-        return [{k: f.get(k) for k in ("id", "name", "icon", "feed_count")} for f in out]
+        return [{k: f.get(k) for k in ("id", "name", "icon", "feed_count", "daily_digest_enabled", "daily_digest_hour")} for f in out]
     return out
 
 
 def _create_folder(c: Caller, a: dict) -> Any:
-    return c.request("POST", "/api/folders", body={"name": a["name"], "icon": a.get("icon") or ""})
+    body: dict[str, Any] = {"name": a["name"], "icon": a.get("icon") or ""}
+    if a.get("daily_digest_enabled") is not None:
+        body["daily_digest_enabled"] = bool(a["daily_digest_enabled"])
+    if a.get("daily_digest_hour") is not None:
+        body["daily_digest_hour"] = int(a["daily_digest_hour"])
+    return c.request("POST", "/api/folders", body=body)
 
 
 def _update_folder(c: Caller, a: dict) -> Any:
-    body = {k: a[k] for k in ("name", "icon") if a.get(k) is not None}
+    body = {k: a[k] for k in ("name", "icon", "daily_digest_enabled", "daily_digest_hour") if a.get(k) is not None}
     return c.request("PATCH", f"/api/folders/{int(a['folder_id'])}", body=body)
 
 
@@ -323,6 +328,140 @@ def _list_publish_log(c: Caller, a: dict) -> Any:
     return c.request("GET", "/api/publish/log", params={"limit": min(int(a.get("limit") or 30), 100)})
 
 
+def _list_notes(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/notes", params={
+        "entry_id": a.get("entry_id"),
+        "color": a.get("color"),
+        "search": a.get("search"),
+        "limit": min(int(a.get("limit") or 30), 100),
+    })
+    if isinstance(out, list):
+        return [{k: n.get(k) for k in ("id", "entry_id", "entry_title", "entry_title_translated", "feed_title",
+                                       "folder", "quote", "note", "color", "created_at") if k in n} for n in out]
+    return out
+
+
+def _create_note(c: Caller, a: dict) -> Any:
+    return c.request("POST", f"/api/entries/{int(a['entry_id'])}/notes", body={
+        "quote": a["quote"],
+        "note": a.get("note") or "",
+        "color": a.get("color") or "yellow",
+        "reading_mode": a.get("reading_mode") or "translation",
+    })
+
+
+def _update_note(c: Caller, a: dict) -> Any:
+    body = {k: a[k] for k in ("note", "color", "quote") if a.get(k) is not None}
+    return c.request("PATCH", f"/api/notes/{int(a['note_id'])}", body=body)
+
+
+def _delete_note(c: Caller, a: dict) -> Any:
+    return c.request("DELETE", f"/api/notes/{int(a['note_id'])}")
+
+
+def _configure_folder_digest(c: Caller, a: dict) -> Any:
+    body: dict[str, Any] = {"daily_digest_enabled": bool(a["enabled"])}
+    if a.get("hour") is not None:
+        body["daily_digest_hour"] = int(a["hour"])
+    return c.request("PATCH", f"/api/folders/{int(a['folder_id'])}", body=body)
+
+
+def _list_folder_digests(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/folder-digests", params={
+        "folder_id": a.get("folder_id"),
+        "folder": a.get("folder"),
+        "limit": min(int(a.get("limit") or 10), 30),
+    })
+    if isinstance(out, list):
+        return [{k: d.get(k) for k in ("id", "folder_id", "folder_name", "digest_date", "status", "headline",
+                                       "summary", "entry_count", "generated_at", "error") if k in d} for d in out]
+    return out
+
+
+def _generate_folder_digest(c: Caller, a: dict) -> Any:
+    body = {"digest_date": a["digest_date"]} if a.get("digest_date") else {}
+    return c.request("POST", f"/api/folders/{int(a['folder_id'])}/digests/generate", body=body)
+
+
+def _create_video_from_entry(c: Caller, a: dict) -> Any:
+    return c.request("POST", "/api/createhub/tasks", body={"entry_id": int(a["entry_id"])})
+
+
+def _create_video_from_report(c: Caller, a: dict) -> Any:
+    return c.request("POST", "/api/createhub/tasks", body={"report_date": a["report_date"]})
+
+
+def _retry_create_task(c: Caller, a: dict) -> Any:
+    out = c.request("POST", f"/api/createhub/tasks/{int(a['task_id'])}/retry")
+    return _slim_task(out) if isinstance(out, dict) and "id" in out else out
+
+
+def _list_articles(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/articles", params={"limit": min(int(a.get("limit") or 20), 100)})
+    if isinstance(out, dict) and isinstance(out.get("articles"), list):
+        return {
+            "mode": out.get("mode"),
+            "platforms": out.get("platforms"),
+            "articles": [{k: x.get(k) for k in ("id", "title", "status", "mode", "targets", "created_at") if k in x}
+                         for x in out["articles"]],
+        }
+    return out
+
+
+def _publish_article(c: Caller, a: dict) -> Any:
+    body: dict[str, Any] = {
+        "title": a.get("title") or "",
+        "markdown": a["markdown"],
+        "targets": a["targets"],
+        "ai_generated": bool(a.get("ai_generated", True)),
+    }
+    if a.get("summary"):
+        body["summary"] = a["summary"]
+    if a.get("tags") is not None:
+        body["tags"] = a["tags"]
+    if a.get("mode"):
+        body["mode"] = a["mode"]
+    return c.request("POST", "/api/articles", body=body)
+
+
+def _get_preferences(c: Caller, a: dict) -> Any:
+    return c.request("GET", "/api/preferences")
+
+
+def _update_preferences(c: Caller, a: dict) -> Any:
+    return c.request("PATCH", "/api/preferences", body=a.get("values") or {})
+
+
+def _list_channel_modules(c: Caller, a: dict) -> Any:
+    return c.request("GET", "/api/channel-modules")
+
+
+def _create_channel_module(c: Caller, a: dict) -> Any:
+    return c.request("POST", "/api/channel-modules", body={"name": a["name"], "icon": a.get("icon") or "🧩"})
+
+
+def _update_channel_module(c: Caller, a: dict) -> Any:
+    body = {k: a[k] for k in ("name", "icon", "sort_order") if a.get(k) is not None}
+    return c.request("PATCH", f"/api/channel-modules/{int(a['module_id'])}", body=body)
+
+
+def _get_settings(c: Caller, a: dict) -> Any:
+    out = c.request("GET", "/api/settings")
+    if isinstance(out, list):
+        q = (a.get("keyword") or "").strip().lower()
+        rows = [
+            {k: x.get(k) for k in ("key", "label", "group", "kind", "value", "help") if k in x}
+            for x in out
+            if not q or q in f"{x.get('key', '')} {x.get('label', '')} {x.get('group', '')}".lower()
+        ]
+        return {"total": len(rows), "fields": rows[:80]}
+    return out
+
+
+def _update_settings(c: Caller, a: dict) -> Any:
+    return c.request("PUT", "/api/settings", body=a.get("values") or {})
+
+
 # ---------------------------------------------------------------- 注册表
 RW_CHANNELS = ("channels", "record", "full")
 READ = ("read", "full")
@@ -360,12 +499,33 @@ TOOLS: tuple[HubTool, ...] = (
               "folder": S, "title": S}, ["url"]),
         RW_CHANNELS, _add_feed,
     ),
-    HubTool("list_folders", "列出分组", "列出所有分组（id、名称、图标、渠道数）。", _obj({}),
+    HubTool("list_folders", "列出分组", "列出所有分组（id、名称、图标、渠道数、是否开启每日日报）。", _obj({}),
             ("read", "channels", "record", "full"), _list_folders, read_only=True),
-    HubTool("create_folder", "新建分组", "新建一个分组。icon 是一个 emoji，可省略。",
-            _obj({"name": S, "icon": S}, ["name"]), ("record", "full"), _create_folder),
-    HubTool("update_folder", "修改分组", "改分组的名字或图标（改名会带着里面的渠道一起改）。",
-            _obj({"folder_id": I, "name": S, "icon": S}, ["folder_id"]), ("record", "full"), _update_folder),
+    HubTool("create_folder", "新建分组", "新建一个分组。icon 是一个 emoji，可省略；可同时开启每日日报。",
+            _obj({"name": S, "icon": S, "daily_digest_enabled": B, "daily_digest_hour": I}, ["name"]), ("record", "full"), _create_folder),
+    HubTool("update_folder", "修改分组", "改分组的名字、图标或每日 AI 日报开关（改名会带着里面的渠道一起改）。",
+            _obj({"folder_id": I, "name": S, "icon": S, "daily_digest_enabled": B, "daily_digest_hour": I}, ["folder_id"]), ("record", "full"), _update_folder),
+    HubTool("configure_folder_digest", "配置分组每日日报", "开启或关闭某个分组的 AI 每日日报，可选设置每天生成的小时（0-23，北京时间）。",
+            _obj({"folder_id": I, "enabled": B, "hour": I}, ["folder_id", "enabled"]), ("record", "full"), _configure_folder_digest),
+    HubTool("list_folder_digests", "列出分组日报", "列出某个分组或全部分组已生成的 AI 每日日报。",
+            _obj({"folder_id": I, "folder": S, "limit": I}), READ, _list_folder_digests, read_only=True),
+    HubTool("generate_folder_digest", "生成分组每日日报", "立即为指定分组生成今日（或指定日期 YYYY-MM-DD）的 AI 每日日报。",
+            _obj({"folder_id": I, "digest_date": S}, ["folder_id"]), ("generate", "full"), _generate_folder_digest),
+    # -- 笔记与划线高亮 -------------------------------------------------------
+    HubTool("list_notes", "列出笔记", "列出用户的文章划线高亮与批注笔记（可按 entry_id、颜色、关键词筛选）。",
+            _obj({"entry_id": I, "color": {**S, "enum": ["yellow", "green", "blue", "pink", "purple"]},
+                  "search": S, "limit": I}), READ, _list_notes, read_only=True),
+    HubTool("create_note", "创建文章笔记", "给指定文章添加一条高亮与批注笔记（color 默认 yellow）。",
+            _obj({"entry_id": I, "quote": {**S, "description": "摘录或高亮的原文片段"},
+                  "note": {**S, "description": "自己的想法或批注"},
+                  "color": {**S, "enum": ["yellow", "green", "blue", "pink", "purple"]},
+                  "reading_mode": {**S, "enum": ["translation", "original", "both", "ai"]}}, ["entry_id", "quote"]),
+            ("reader_write", "record", "full"), _create_note),
+    HubTool("update_note", "修改笔记", "修改一条已有笔记的批注内容或高亮颜色。",
+            _obj({"note_id": I, "note": S, "color": {**S, "enum": ["yellow", "green", "blue", "pink", "purple"]}, "quote": S}, ["note_id"]),
+            ("reader_write", "record", "full"), _update_note),
+    HubTool("delete_note", "删除笔记", "删除一条笔记。不可撤销，必须先得到用户明确同意。",
+            _obj({"note_id": I}, ["note_id"]), ("reader_write", "record", "full"), _delete_note, destructive=True),
     HubTool(
         "list_feeds", "列出订阅",
         "列出已添加的渠道。folder 传空字符串表示「未分组」；only_errors=true 只看抓取报错的。",
@@ -393,14 +553,32 @@ TOOLS: tuple[HubTool, ...] = (
     HubTool("get_entry", "读一篇文章", "取一篇文章的正文（纯文本，默认最多 6000 字）。",
             _obj({"entry_id": I, "max_chars": I}, ["entry_id"]), READ, _get_entry, read_only=True),
     HubTool("summarize_entry", "AI 摘要", "用设置里的摘要模型给文章生成摘要并保存。",
-            _obj({"entry_id": I}, ["entry_id"]), ("full",), _entry_action("summarize")),
+            _obj({"entry_id": I}, ["entry_id"]), ("reader_write", "full"), _entry_action("summarize")),
     HubTool("translate_entry", "翻译文章", "把文章翻译成中文并保存。",
-            _obj({"entry_id": I}, ["entry_id"]), ("full",), _entry_action("translate")),
+            _obj({"entry_id": I}, ["entry_id"]), ("reader_write", "full"), _entry_action("translate")),
     HubTool("fetch_entry_content", "抓取全文", "重新抓取文章原网页的正文（RSS 只给了摘要时用）。",
-            _obj({"entry_id": I}, ["entry_id"]), ("full",), _entry_action("fetch-content")),
+            _obj({"entry_id": I}, ["entry_id"]), ("reader_write", "full"), _entry_action("fetch-content")),
     HubTool("mark_entries", "标记文章", "批量把文章标成已读/未读、加星/取消加星。",
             _obj({"entry_ids": {"type": "array", "items": I}, "is_read": B, "is_starred": B}, ["entry_ids"]),
-            ("full",), _mark_entries),
+            ("reader_write", "full"), _mark_entries),
+    # -- 信息渠道模块与界面/系统设置 -------------------------------------------
+    HubTool("list_channel_modules", "列出信息渠道模块", "列出用户自建的信息渠道模块（id、名称、图标、网站数）。",
+            _obj({}), ("read", "channels", "reader_write", "full"), _list_channel_modules, read_only=True),
+    HubTool("create_channel_module", "新建信息渠道模块", "新建一个信息渠道模块（如「审美网站」「行业博客」）。",
+            _obj({"name": S, "icon": S}, ["name"]), ("channels", "reader_write", "full"), _create_channel_module),
+    HubTool("update_channel_module", "修改信息渠道模块", "修改信息渠道模块的名称、图标或排序。",
+            _obj({"module_id": I, "name": S, "icon": S, "sort_order": I}, ["module_id"]),
+            ("channels", "reader_write", "full"), _update_channel_module),
+    HubTool("get_preferences", "读取个人偏好设置", "读取当前用户的界面偏好与阅读习惯设置。",
+            _obj({}), ("settings", "read_all", "full"), _get_preferences, read_only=True),
+    HubTool("update_preferences", "修改个人偏好设置", "局部更新当前用户的个人偏好（传键值对字典 values）。",
+            _obj({"values": {"type": "object", "description": "要修改的偏好键值对"}}, ["values"]),
+            ("settings", "full"), _update_preferences),
+    HubTool("get_settings", "读取系统运行设置", "读取 InfoHub 全站运行设置（管理员专用，可按 keyword 过滤）。",
+            _obj({"keyword": S}), ("settings", "read_all", "full"), _get_settings, read_only=True, level="admin"),
+    HubTool("update_settings", "修改系统运行设置", "修改 InfoHub 全站运行设置（管理员专用，传键值对字典 values）。",
+            _obj({"values": {"type": "object", "description": "要修改的设置项键值对"}}, ["values"]),
+            ("settings", "full"), _update_settings, level="admin"),
     HubTool("list_reports", "列出日报", "最近的日报（日期、状态、标题）。", _obj({"limit": I}), READ, _list_reports,
             read_only=True, level="admin"),
     HubTool("get_report", "读日报", "取某一天的日报全文。day 形如 2026-12-03。",
@@ -410,6 +588,21 @@ TOOLS: tuple[HubTool, ...] = (
             _obj({"limit": I}), ("generate", "full"), _list_create_tasks, read_only=True, level="creator"),
     HubTool("get_create_task", "看成片任务", "一条视频任务的详情。",
             _obj({"task_id": I}, ["task_id"]), ("generate", "full"), _get_create_task, read_only=True, level="creator"),
+    HubTool("create_video_from_entry", "文章做成视频", "把指定文章排进 CreateHub 视频制作队列。",
+            _obj({"entry_id": I}, ["entry_id"]), ("generate", "full"), _create_video_from_entry, level="admin"),
+    HubTool("create_video_from_report", "日报做成视频", "把指定日期（YYYY-MM-DD）的日报排进 CreateHub 视频制作队列。",
+            _obj({"report_date": S}, ["report_date"]), ("generate", "full"), _create_video_from_report, level="admin"),
+    HubTool("retry_create_task", "重试视频任务", "重试一条失败的视频制作任务。",
+            _obj({"task_id": I}, ["task_id"]), ("generate", "full"), _retry_create_task, level="creator"),
+    HubTool("list_articles", "列出图文发布", "列出图文发布记录和支持的图文平台（如知乎、CSDN）。",
+            _obj({"limit": I}), ("publish_read", "full"), _list_articles, read_only=True, level="admin"),
+    HubTool("publish_article", "发布图文稿件",
+            "把一篇 Markdown 文章提交到知乎/CSDN 等平台发布或存草稿。targets 如 [{\"platform\":\"zhihu\"}]。"
+            "发布不可撤销：提交前必须先得到用户明确同意。",
+            _obj({"title": S, "markdown": S, "summary": S, "tags": {"type": "array", "items": S},
+                  "targets": {"type": "array", "items": {"type": "object", "properties": {"platform": S, "account": S}, "required": ["platform"]}},
+                  "mode": {**S, "enum": ["draft", "publish"]}, "ai_generated": B}, ["markdown", "targets"]),
+            ("publish", "full"), _publish_article, destructive=True, level="admin"),
     HubTool("list_desk", "列出稿件台", "稿件台里的成片：view = making（出片中）/ review（待确认）/ approved（已通过）/ published / rejected。",
             _obj({"view": S, "limit": I}), ("generate", "publish_read", "full"), _list_desk, read_only=True, level="creator"),
     HubTool("approve_and_publish", "通过并发布",
@@ -451,12 +644,22 @@ def level_of(principal) -> str:
     return "creator" if getattr(principal, "creator", False) else "user"
 
 
+def _scope_allows_tool(t: HubTool, scopes: frozenset[str] | None) -> bool:
+    if scopes is None:
+        return True
+    if "read_all" in scopes and (t.read_only or t.name == "call_api"):
+        return True
+    if "write_safe" in scopes and (not t.destructive or t.name == "call_api"):
+        return True
+    return bool(set(t.scopes) & scopes)
+
+
 def visible(scopes: frozenset[str] | None, level: str = "user") -> list[HubTool]:
     """这个凭据在工具列表里能看到哪些：令牌的权限（网页会话 scopes=None 不限）× 用户的能力层级。"""
     rank = LEVELS.index(level) if level in LEVELS else 0
     return [
         t for t in TOOLS
-        if LEVELS.index(t.level) <= rank and (scopes is None or set(t.scopes) & scopes)
+        if LEVELS.index(t.level) <= rank and _scope_allows_tool(t, scopes)
     ]
 
 

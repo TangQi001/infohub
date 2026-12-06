@@ -75,10 +75,27 @@ export default function IntegrationSettings() {
           </div>
           <fieldset className="grid gap-2 sm:grid-cols-2">
             <legend className="mb-2 text-sm font-medium">权限</legend>
-            <div className="flex flex-wrap gap-3 text-sm text-accent sm:col-span-2">
-              {catalog?.scopes.some(scope => scope.id === 'full') && <button type="button" onClick={() => setScopes(['full'])}>给 Agent / MCP 用（完全访问）</button>}
-              {catalog?.scopes.some(scope => scope.id === 'channels') && <button type="button" onClick={() => setScopes(['channels'])}>只授权管理渠道</button>}
-              <button type="button" onClick={() => setScopes(['read'])}>只读</button>
+            <div className="flex flex-wrap gap-2 text-xs sm:col-span-2">
+              {catalog?.scopes.some(scope => scope.id === 'read_all') && (
+                <button type="button" className="rounded-full border border-line bg-surface-alt px-3 py-1 text-ink hover:border-accent hover:text-accent"
+                  onClick={() => setScopes(['read_all'])}>全站只读</button>
+              )}
+              {catalog?.scopes.some(scope => scope.id === 'write_safe') && (
+                <button type="button" className="rounded-full border border-line bg-surface-alt px-3 py-1 text-ink hover:border-accent hover:text-accent"
+                  onClick={() => setScopes(['write_safe'])}>安全读写（不含删除与发布）</button>
+              )}
+              {catalog?.scopes.some(scope => scope.id === 'full') && (
+                <button type="button" className="rounded-full border border-line bg-surface-alt px-3 py-1 text-accent hover:border-accent"
+                  onClick={() => setScopes(['full'])}>完全访问（Agent / MCP）</button>
+              )}
+              {catalog?.scopes.some(scope => scope.id === 'reader_write') && (
+                <button type="button" className="rounded-full border border-line bg-surface-alt px-3 py-1 text-ink hover:border-accent hover:text-accent"
+                  onClick={() => setScopes(['read', 'reader_write', 'settings'])}>阅读器读写与偏好</button>
+              )}
+              {catalog?.scopes.some(scope => scope.id === 'channels') && (
+                <button type="button" className="rounded-full border border-line bg-surface-alt px-3 py-1 text-ink hover:border-accent hover:text-accent"
+                  onClick={() => setScopes(['channels'])}>仅管理渠道</button>
+              )}
             </div>
             {catalog?.scopes.map(scope => (
               <label key={scope.id} className="flex items-start gap-2 rounded-lg border border-line p-3">
@@ -88,8 +105,18 @@ export default function IntegrationSettings() {
               </label>
             ))}
           </fieldset>
+          {scopes.includes('read_all') && !scopes.includes('write_safe') && !scopes.includes('full') && (
+            <p className="rounded-lg bg-surface-alt px-3 py-2 text-xs text-ink-soft">
+              「全站只读」允许外部工具读取你当前账号可见的全部 GET 接口（订阅、文章、笔记、日报、偏好/设置等），任何写操作都会被服务端拒绝。
+            </p>
+          )}
+          {scopes.includes('write_safe') && !scopes.includes('full') && (
+            <p className="rounded-lg bg-accent/10 px-3 py-2 text-xs text-ink">
+              「安全读写」允许查询和常规配置/操作（订阅、分组、笔记、日报、偏好设置等），但服务端会自动禁止所有 DELETE 删除操作和对外发布动作。
+            </p>
+          )}
           {scopes.includes('full') && <p className="rounded-lg bg-accent/10 px-3 py-2 text-xs text-ink">
-            「完全访问」能调用管理员能用的全部接口（包括删除渠道、提交发布），只是不能再发令牌、不能管用户。只交给你信得过的 Agent，到期或不用了就撤销。
+            「完全访问」能调用当前账号可用的全部接口（含删除与发布，但不含令牌管理与用户管理；普通用户令牌无法触碰管理员接口）。只交给你信得过的 Agent，到期或不用了就撤销。
           </p>}
           <button type="submit" disabled={!catalog || busy || !name.trim() || !scopes.length}
             className="rounded-lg bg-accent px-4 py-2 font-medium text-white disabled:opacity-50">生成令牌</button>

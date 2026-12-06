@@ -87,6 +87,21 @@ USER_ROUTES: frozenset[tuple[str, str]] = frozenset({
     ("DELETE", "/api/folders/{folder_id}"),
     ("GET", "/api/folders/{folder_id}/feeds"),
     ("GET", "/api/folders/{folder_id}/entries"),
+    # 划线高亮与笔记（2026-12-06）
+    ("GET", "/api/notes"),
+    ("GET", "/api/entries/{entry_id}/notes"),
+    ("POST", "/api/entries/{entry_id}/notes"),
+    ("PATCH", "/api/notes/{note_id}"),
+    ("DELETE", "/api/notes/{note_id}"),
+    # 文件夹 AI 每日日报（2026-12-06）
+    ("GET", "/api/folder-digests"),
+    ("GET", "/api/folders/{folder_id}/digests"),
+    ("GET", "/api/folder-digests/{digest_id}"),
+    ("POST", "/api/folders/{folder_id}/digests/generate"),
+    ("DELETE", "/api/folder-digests/{digest_id}"),
+    # 网页内嵌 AI Agent 助手（2026-12-06）：按用户层级放行对应工具。
+    ("GET", "/api/agent/status"),
+    ("POST", "/api/agent/chat"),
     ("GET", "/api/channel-modules"),
     ("POST", "/api/channel-modules"),
     ("PATCH", "/api/channel-modules/{module_id}"),

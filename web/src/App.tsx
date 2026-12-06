@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   api,
+  type AgentContext,
   type ClientConfig,
   type CreateTask,
   type Entry,
+  type EntryNote,
   type EntryQuery,
   type Feed,
   type FeedKind,
   type Folder,
+  type FolderDigest,
   type Report,
   type SourceModule,
   KIND_LABEL,
@@ -15,6 +18,9 @@ import {
 import Sidebar, { type Selection } from './components/Sidebar'
 import EntryList from './components/EntryList'
 import Reader from './components/Reader'
+import NotesList from './components/NotesList'
+import FolderDigestView from './components/FolderDigestView'
+import AgentPanel from './components/AgentPanel'
 import ReportList from './components/ReportList'
 import ReportView from './components/ReportView'
 import CreateHub from './components/CreateHub'
@@ -111,6 +117,22 @@ export default function App() {
   const [createLoading, setCreateLoading] = useState(false)
   const [createError, setCreateError] = useState<string | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+
+  // ---- 笔记视图（收藏 → 我的笔记）--------------------------------------------
+  const [starredTab, setStarredTab] = useState<'articles' | 'notes'>('articles')
+  const [allNotes, setAllNotes] = useState<EntryNote[]>([])
+  const [notesLoading, setNotesLoading] = useState(false)
+  const [notesRefreshKey, setNotesRefreshKey] = useState(0)
+  const [focusNoteId, setFocusNoteId] = useState<number | null>(null)
+
+  // ---- 文件夹 AI 每日日报 ----------------------------------------------------
+  const [folderDigests, setFolderDigests] = useState<FolderDigest[]>([])
+  const [activeDigest, setActiveDigest] = useState<FolderDigest | null>(null)
+  const [digestGenerating, setDigestGenerating] = useState(false)
+
+  // ---- 右上角全局 AI Agent 助手 ----------------------------------------------
+  const [agentOpen, setAgentOpen] = useState(false)
+  const [agentQuote, setAgentQuote] = useState<string | null>(null)
 
   const isHome = selection.type === 'home'
   const noSubs = feedsLoaded && prefs.mode === 'infohub' && !feeds.some((f) => f.external_id !== '__seeded__')
@@ -406,6 +428,118 @@ export default function App() {
     window.setTimeout(() => setToast((cur) => (cur === msg ? null : cur)), 5000)
   }, [])
 
+  // ---- 笔记与文件夹日报加载 --------------------------------------------------
+  const loadAllNotes = useCallback(async () => {
+    setNotesLoading(true)
+    try {
+      setAllNotes(await api.notes({ limit: 300 }))
+    } catch {
+      /* 笔记拉取失败不阻塞主流程 */
+    } finally {
+      setNotesLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadAllNotes()
+  }, [loadAllNotes])
+
+  useEffect(() => {
+    if (selection.type === 'starred') void loadAllNotes()
+  }, [selection.type, loadAllNotes])
+
+  const notifyNotesChanged = useCallback(() => {
+    setNotesRefreshKey((k) => k + 1)
+    void loadAllNotes()
+  }, [loadAllNotes])
+
+  const openNote = useCallback(async (note: EntryNote) => {
+    setActiveDigest(null)
+    setFocusNoteId(note.id)
+    try {
+      const entry = await api.entry(note.entry_id)
+      setPinned(entry)
+      setActiveId(entry.id)
+    } catch {
+      showToast('这篇文章可能已被删除或清理')
+    }
+  }, [showToast])
+
+  const activeFolder = useMemo(
+    () => (selection.type === 'folder' ? folders.find((f) => f.name === selection.folder) ?? null : null),
+    [selection, folders],
+  )
+
+  const loadFolderDigests = useCallback(async (folderId?: number) => {
+    const id = folderId ?? activeFolder?.id
+    if (!id) {
+      setFolderDigests([])
+      return
+    }
+    try {
+      const rows = await api.folderDigests({ folder_id: id, limit: 14 })
+      setFolderDigests(rows)
+      setActiveDigest((cur) => (cur && cur.folder_id === id ? rows.find((r) => r.id === cur.id) ?? cur : cur))
+    } catch {
+      /* 分组日报拉取失败不影响文章列表 */
+    }
+  }, [activeFolder?.id])
+
+  useEffect(() => {
+    setActiveDigest(null)
+    if (activeFolder?.id) void loadFolderDigests(activeFolder.id)
+    else setFolderDigests([])
+  }, [activeFolder?.id, loadFolderDigests])
+
+  const digestRunning = useMemo(
+    () => folderDigests.some((d) => d.status === 'pending' || d.status === 'running')
+      || activeDigest?.status === 'pending' || activeDigest?.status === 'running',
+    [folderDigests, activeDigest],
+  )
+  useEffect(() => {
+    if (!digestRunning || !activeFolder?.id) return
+    const timer = window.setInterval(() => void loadFolderDigests(activeFolder.id), 3000)
+    return () => window.clearInterval(timer)
+  }, [digestRunning, activeFolder?.id, loadFolderDigests])
+
+  const generateFolderDigest = useCallback(async (folder: Folder, digestDate?: string) => {
+    setDigestGenerating(true)
+    try {
+      const created = await api.generateFolderDigest(folder.id, digestDate)
+      setSelection({ type: 'folder', folder: folder.name })
+      setActiveId(null)
+      setPinned(null)
+      setActiveDigest(created)
+      showToast(`已开始生成「${folder.name}」的 AI 每日日报，完成后自动高亮展示`)
+      void loadFolderDigests(folder.id)
+    } catch (err) {
+      showToast(`生成日报失败：${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setDigestGenerating(false)
+    }
+  }, [showToast, loadFolderDigests])
+
+  const toggleFolderDigest = useCallback(async (folder: Folder) => {
+    const next = !folder.daily_digest_enabled
+    try {
+      await api.updateFolder(folder.id, { daily_digest_enabled: next })
+      await loadFeeds()
+      if (next) {
+        showToast(`已开启「${folder.name}」每日 AI 日报，正在生成今日日报…`)
+        await generateFolderDigest({ ...folder, daily_digest_enabled: true })
+      } else {
+        showToast(`已关闭「${folder.name}」每日 AI 日报`)
+      }
+    } catch (err) {
+      showToast(`设置失败：${err instanceof Error ? err.message : String(err)}`)
+    }
+  }, [loadFeeds, showToast, generateFolderDigest])
+
+  const openAskAI = useCallback((quote?: string) => {
+    if (quote) setAgentQuote(quote)
+    setAgentOpen(true)
+  }, [])
+
   // The collector runs on its own schedule, so poll for what it found. Also
   // refresh when the tab regains focus -- that is when a stale list is obvious.
   useEffect(() => {
@@ -442,6 +576,8 @@ export default function App() {
   const markReadOnOpen = prefs.markReadOnOpen
   const open = useCallback(
     async (entry: Entry) => {
+      setActiveDigest(null)
+      setFocusNoteId(null)
       setActiveId(entry.id)
       if (!markReadOnOpen || entry.is_read) return
       patch(entry.id, { is_read: true })
@@ -722,6 +858,8 @@ export default function App() {
     setSidebarOpen(false)
     setActiveId(null)
     setPinned(null)
+    setActiveDigest(null)
+    setFocusNoteId(null)
   }, [prefs.mode, updatePref, admin, creator, openPlan])
 
   // 会员过期 / 免费用户带着上次的 CreateHub 状态进来：退回阅读器。
@@ -807,6 +945,44 @@ export default function App() {
     [createTasks],
   )
 
+  const agentContext = useMemo<AgentContext>(() => {
+    const activeFeed = selection.type === 'feed'
+      ? feedById.get(selection.feedId)
+      : active ? feedById.get(active.feed_id) : undefined
+    const resolvedFolder = activeFolder
+      ?? (activeFeed?.folder ? folders.find((f) => f.name === activeFeed.folder) ?? null : null)
+    const view = selection.type === 'starred' && starredTab === 'notes' ? 'starred_notes' : selection.type
+    return {
+      workspace: prefs.mode,
+      view,
+      folder_id: resolvedFolder?.id,
+      folder_name: resolvedFolder?.name ?? activeFeed?.folder ?? (selection.type === 'folder' ? selection.folder : undefined),
+      feed_id: activeFeed?.id,
+      feed_title: activeFeed?.title,
+      entry_id: active?.id,
+      entry_title: active ? (active.title_translated || active.title) : undefined,
+      digest_id: activeDigest?.id,
+      digest_date: activeDigest?.digest_date,
+    }
+  }, [selection, starredTab, prefs.mode, activeFolder, active, activeDigest, feedById, folders])
+
+  const agentPage = useMemo(() => {
+    if (selection.type === 'starred') return starredTab === 'notes' ? 'starred_notes' : 'starred'
+    if (selection.type === 'home') return 'home'
+    if (selection.type === 'report') return 'report'
+    if (prefs.mode === 'createhub') return 'createhub'
+    if (prefs.mode === 'publishhub') return 'publishhub'
+    return 'reader'
+  }, [selection.type, starredTab, prefs.mode])
+
+  const onAgentMutated = useCallback(() => {
+    void loadFeeds()
+    void loadEntries()
+    notifyNotesChanged()
+    if (activeFolder?.id) void loadFolderDigests(activeFolder.id)
+    if (isCreate) void loadCreateTasks()
+  }, [loadFeeds, loadEntries, notifyNotesChanged, activeFolder?.id, loadFolderDigests, isCreate, loadCreateTasks])
+
   if (!admin && creator && prefs.mode !== 'infohub') {
     return <MemberApp onBack={() => switchWorkspace('infohub')} />
   }
@@ -844,16 +1020,20 @@ export default function App() {
         onOpenSettings={() => openSettings()}
         hidden={prefs.sidebarHidden}
         lastKind={(prefs.lastKind as FeedKind | null) ?? null}
+        onToggleFolderDigest={(folder) => void toggleFolderDigest(folder)}
+        onGenerateFolderDigest={(folder) => void generateFolderDigest(folder)}
       />
       </ResizablePanel>
       </div>
-      <WorkspaceLauncher mode={prefs.mode} theme={prefs.theme} onMode={switchWorkspace} onSelect={select} admin={admin} creator={creator}
-        onTheme={() => updatePref('theme', prefs.theme === 'dark' ? 'light' : 'dark')}
-        onSidebar={() => { if (window.matchMedia('(min-width:1024px)').matches) panels.toggle('navigation'); else setSidebarOpen(v => !v) }}
-        lastKind={(prefs.lastKind as FeedKind | null) ?? null} hidden={prefs.sidebarHidden} painEnabled={config?.pain_enabled ?? false} />
       <main className="workspace-main flex min-w-0 flex-1 flex-col overflow-hidden">
 
         <div className="workspace-content flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
+      <WorkspaceLauncher mode={prefs.mode} theme={prefs.theme} onMode={switchWorkspace} onSelect={select} admin={admin} creator={creator}
+        onTheme={() => updatePref('theme', prefs.theme === 'dark' ? 'light' : 'dark')}
+        onSidebar={() => { if (window.matchMedia('(min-width:1024px)').matches) panels.toggle('navigation'); else setSidebarOpen(v => !v) }}
+        lastKind={(prefs.lastKind as FeedKind | null) ?? null} hidden={prefs.sidebarHidden} painEnabled={config?.pain_enabled ?? false}
+        agentOpen={agentOpen} onToggleAgent={() => setAgentOpen((v) => !v)} />
       {noSubs && (isHome || selection.type === 'all') ? (
         <Onboarding />
       ) : isHome ? (
@@ -982,52 +1162,116 @@ export default function App() {
               onEntryMenu={onEntryMenu}
             />
           ) : (
-          <div className={`reader-layout flex min-h-0 min-w-0 flex-1 ${active ? 'has-active-entry' : ''}`}>
-          <ResizablePanel id="articles" label="文章" width={panels.widths.articles} collapsed={panels.layout.articles.collapsed} onWidth={width => panels.update('articles', { width })} onExpand={() => panels.update('articles', { collapsed: false })}>
-          <EntryList
-            onCollapse={() => panels.toggle('articles')}
-            channels={{ folders, modules, selection, onSelect: select, onOpenNav: () => setSidebarOpen(true) }}
-            entries={entries}
-            feeds={feeds}
-            activeId={activeId}
-            loading={loading || search.trim() !== debouncedSearch.trim()}
-            loadingMore={loadingMore}
-            hasMore={hasMore}
-            error={error}
-            stats={stats}
-            query={query}
-            markingRead={markingRead}
-            unreadOnly={Boolean(query.unreadOnly)}
-            search={search}
-            onSearch={setSearch}
-            onToggleUnreadOnly={() => setUnreadOnly((v) => !v)}
-            onRefresh={() => void loadEntries()}
-            onMarkRead={() => void markRead()}
-            selected={picked}
-            onToggleSelect={togglePick}
-            onSelectAll={() => setPicked(new Set(entries.map((e) => e.id)))}
-            onClearSelection={() => setPicked(new Set())}
-            onOpen={open}
-            onToggleStar={toggleStar}
-            onLoadMore={loadMore}
-            onEntryMenu={onEntryMenu}
-          />
+          <div className={`reader-layout flex min-h-0 min-w-0 flex-1 ${active || activeDigest ? 'has-active-entry' : ''}`}>
+          <ResizablePanel id="articles" label={selection.type === 'starred' && starredTab === 'notes' ? '笔记' : '文章'} width={panels.widths.articles} collapsed={panels.layout.articles.collapsed} onWidth={width => panels.update('articles', { width })} onExpand={() => panels.update('articles', { collapsed: false })}>
+          {selection.type === 'starred' && starredTab === 'notes' ? (
+            <NotesList
+              notes={allNotes}
+              loading={notesLoading}
+              activeEntryId={activeId}
+              activeNoteId={focusNoteId}
+              starredCount={stats?.total}
+              onSwitchToArticles={() => setStarredTab('articles')}
+              onOpenNote={(note) => void openNote(note)}
+              onChanged={notifyNotesChanged}
+              onCollapse={() => panels.toggle('articles')}
+            />
+          ) : (
+            <EntryList
+              onCollapse={() => panels.toggle('articles')}
+              channels={{ folders, modules, selection, onSelect: select, onOpenNav: () => setSidebarOpen(true) }}
+              entries={entries}
+              feeds={feeds}
+              activeId={activeId}
+              loading={loading || search.trim() !== debouncedSearch.trim()}
+              loadingMore={loadingMore}
+              hasMore={hasMore}
+              error={error}
+              stats={stats}
+              query={query}
+              markingRead={markingRead}
+              unreadOnly={Boolean(query.unreadOnly)}
+              search={search}
+              onSearch={setSearch}
+              onToggleUnreadOnly={() => setUnreadOnly((v) => !v)}
+              onRefresh={() => {
+                void loadEntries()
+                if (activeFolder?.id) void loadFolderDigests(activeFolder.id)
+              }}
+              onMarkRead={() => void markRead()}
+              selected={picked}
+              onToggleSelect={togglePick}
+              onSelectAll={() => setPicked(new Set(entries.map((e) => e.id)))}
+              onClearSelection={() => setPicked(new Set())}
+              onOpen={open}
+              onToggleStar={toggleStar}
+              onLoadMore={loadMore}
+              onEntryMenu={onEntryMenu}
+              starredSwitch={selection.type === 'starred' ? { notesCount: allNotes.length, onSwitchToNotes: () => setStarredTab('notes') } : undefined}
+              folderDigests={activeFolder ? {
+                folder: activeFolder,
+                digests: folderDigests,
+                activeDigestId: activeDigest?.id ?? null,
+                generating: digestGenerating || digestRunning,
+                onSelectDigest: (d) => {
+                  setActiveId(null)
+                  setPinned(null)
+                  setFocusNoteId(null)
+                  setActiveDigest(d)
+                },
+                onGenerate: () => void generateFolderDigest(activeFolder),
+              } : undefined}
+            />
+          )}
           </ResizablePanel>
-          <Reader
-            key={active?.id ?? 'empty'}
-            onBack={() => setActiveId(null)}
-            entry={active}
-            config={config}
-            prefs={prefs}
-            onToggleRead={toggleRead}
-            onToggleStar={toggleStar}
-            onMakeVideo={makeVideo}
-            onEnriched={patch}
-            onShowHelp={() => setShowHelp(true)}
-          />
+          {activeDigest && !active ? (
+            <FolderDigestView
+              digest={activeDigest}
+              busy={digestGenerating}
+              onBack={() => setActiveDigest(null)}
+              onRegenerate={(folderId, day) => {
+                const f = folders.find((x) => x.id === folderId)
+                if (f) void generateFolderDigest(f, day)
+              }}
+              onOpenEntry={(entryId) => {
+                setActiveDigest(null)
+                void openEntryById(entryId)
+              }}
+              onAskAI={() => openAskAI()}
+            />
+          ) : (
+            <Reader
+              key={active?.id ?? 'empty'}
+              onBack={() => setActiveId(null)}
+              entry={active}
+              config={config}
+              prefs={prefs}
+              notesRefreshKey={notesRefreshKey}
+              focusNoteId={focusNoteId}
+              onToggleRead={toggleRead}
+              onToggleStar={toggleStar}
+              onMakeVideo={makeVideo}
+              onEnriched={patch}
+              onNotesChanged={notifyNotesChanged}
+              onAskAI={openAskAI}
+              onShowHelp={() => setShowHelp(true)}
+            />
+          )}
           </div>
           )}
         </div>
+      )}
+        </div>
+
+      {agentOpen && (
+        <AgentPanel
+          page={agentPage}
+          context={agentContext}
+          selectedQuote={agentQuote}
+          onClearQuote={() => setAgentQuote(null)}
+          onMutated={onAgentMutated}
+          onClose={() => setAgentOpen(false)}
+        />
       )}
 
         </div>

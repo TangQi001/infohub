@@ -87,6 +87,9 @@ class Folder(Base):
     # Explicit ordering. The sidebar used to sort group names alphabetically,
     # which is an order nobody chose and nobody can change.
     sort_order: Mapped[int] = mapped_column(Integer, default=0, index=True)
+    # 文件夹级 AI 每日日报（2026-12-06）：在分组「…」菜单里可开关，开启后每天定时总结本分组内容。
+    daily_digest_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    daily_digest_hour: Mapped[int] = mapped_column(Integer, default=8, server_default=text("8"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     __table_args__ = (UniqueConstraint("owner_id", "name", name="uq_folder_owner_name"),)
@@ -1001,3 +1004,56 @@ class ToolTopic(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class EntryNote(Base):
+    """阅读器里的划线高亮与批注笔记（2026-12-06）。按用户隔离，归入「收藏 → 我的笔记」视图。"""
+
+    __tablename__ = "entry_notes"
+    __table_args__ = (
+        Index("ix_entry_notes_user_entry", "user_id", "entry_id"),
+        Index("ix_entry_notes_user_created", "user_id", "created_at"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    entry_id: Mapped[int] = mapped_column(ForeignKey("entries.id", ondelete="CASCADE"), index=True)
+    quote: Mapped[str] = mapped_column(Text)
+    note: Mapped[str] = mapped_column(Text, default="")
+    # yellow | green | blue | pink | purple
+    color: Mapped[str] = mapped_column(String(20), default="yellow")
+    # translation | original | both | ai
+    reading_mode: Mapped[str] = mapped_column(String(20), default="translation")
+    context_prefix: Mapped[str] = mapped_column(String(120), default="")
+    context_suffix: Mapped[str] = mapped_column(String(120), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class FolderDigest(Base):
+    """单个分组（文件夹）的 AI 每日日报（2026-12-06）。
+
+    在分组的「…」菜单开启后每天定时生成，也可手动一键立即生成；在分组文章列表顶部高亮展示。
+    """
+
+    __tablename__ = "folder_digests"
+    __table_args__ = (
+        UniqueConstraint("folder_id", "digest_date", name="uq_folder_digest_folder_date"),
+        Index("ix_folder_digests_user_date", "user_id", "digest_date"),
+    )
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    folder_id: Mapped[int] = mapped_column(ForeignKey("folders.id", ondelete="CASCADE"), index=True)
+    digest_date: Mapped[date] = mapped_column(Date, index=True)
+    # pending | running | ready | failed
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    headline: Mapped[str | None] = mapped_column(String(300), default=None)
+    summary: Mapped[str | None] = mapped_column(Text, default=None)
+    # JSON：{headline, overview, highlights: [{title, summary, entry_id, source, url}], trends: [], takeaways: []}
+    payload: Mapped[str | None] = mapped_column(Text, default=None)
+    entry_count: Mapped[int] = mapped_column(Integer, default=0)
+    model: Mapped[str | None] = mapped_column(String(160), default=None)
+    error: Mapped[str | None] = mapped_column(Text, default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    generated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from sqlalchemy.pool import StaticPool
 
 from app.api import billing as billing_api, catalog, channel_modules, desk, integrations, mcp, routes
-from app.api import setup as setup_api
+from app.api import preferences as preferences_api, setup as setup_api
 from app.api.auth import require_access, router as auth_router
 from app.db import get_db
 from app.models import (
@@ -56,7 +56,7 @@ class Base_(unittest.TestCase):
         app = FastAPI()
         app.include_router(auth_router, prefix="/api")
         for r in (routes.router, channel_modules.router, integrations.router, billing_api.router, desk.router,
-                  mcp.router, catalog.router, setup_api.router):
+                  mcp.router, catalog.router, setup_api.router, preferences_api.router):
             app.include_router(r, prefix="/api", dependencies=[Depends(require_access)])
         app.dependency_overrides[get_db] = lambda: self.db
         self.app = app
@@ -271,11 +271,10 @@ class SignupTests(Base_):
 
 
 class TokenAndMcpTests(Base_):
-    def test_member_tokens_only_from_app_and_never_reach_admin_routes(self):
+    def test_member_tokens_work_from_web_and_never_reach_admin_routes(self):
         web = self.as_(self.alice)
-        self.assertEqual(web.post("/api/integrations/api/tokens", json={"name": "x", "scopes": ["full"]}).status_code, 403)
-        app = self.as_(self.alice, ua=APP_UA)
-        made = app.post("/api/integrations/api/tokens", json={"name": "agent", "scopes": ["full"]})
+        # 普通用户在网页端也可以自助生成令牌，但权限始终受账号层级约束（碰不到管理员接口）。
+        made = web.post("/api/integrations/api/tokens", json={"name": "web-agent", "scopes": ["full"]})
         self.assertEqual(made.status_code, 201, made.text)
         headers = {"Authorization": "Bearer " + made.json()["token"]}
         self.assertEqual(self.anon.get("/api/feeds", headers=headers).status_code, 200)
@@ -300,6 +299,18 @@ class TokenAndMcpTests(Base_):
         names = {t["name"] for t in listed.json()["result"]["tools"]}
         self.assertIn("list_entries", names)
         self.assertNotIn("approve_and_publish", names)
+        # read_all 与 write_safe 权限档对普通用户同样生效且只读/安全隔离。
+        ro = web.post("/api/integrations/api/tokens", json={"name": "ro", "scopes": ["read_all"]})
+        self.assertEqual(ro.status_code, 201)
+        ro_h = {"Authorization": "Bearer " + ro.json()["token"]}
+        self.assertEqual(self.anon.get("/api/preferences", headers=ro_h).status_code, 200)
+        self.assertEqual(self.anon.patch("/api/preferences", headers=ro_h, json={}).status_code, 403)
+        self.assertEqual(self.anon.get("/api/settings", headers=ro_h).status_code, 403)
+        ws = web.post("/api/integrations/api/tokens", json={"name": "ws", "scopes": ["write_safe"]})
+        self.assertEqual(ws.status_code, 201)
+        ws_h = {"Authorization": "Bearer " + ws.json()["token"]}
+        self.assertEqual(self.anon.get("/api/preferences", headers=ws_h).status_code, 200)
+        self.assertEqual(self.anon.delete("/api/feeds/1", headers=ws_h).status_code, 403)
 
     def test_admin_tokens_still_work_from_web(self):
         made = self.as_(self.admin).post("/api/integrations/api/tokens", json={"name": "x", "scopes": ["full"]})

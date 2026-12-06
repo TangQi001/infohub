@@ -30,14 +30,12 @@ def is_app_client(request: Request) -> bool:
 def _owner(request: Request, *, creating: bool = False) -> int:
     """令牌的主人：登录着的用户本人（令牌不能管令牌）。
 
-    普通用户的 Agent 令牌只在 App 里发（产品边界：网站不放出 MCP）。UA 能伪造，所以这不是安全边界——
-    安全靠令牌只能做主人本来能做的事（api/auth.require_access）。
+    2026-12-06：所有登录用户在网页端和 App 端均可自助生成 API 令牌；
+    安全边界靠「令牌权限 ∩ 账号本身能力层级（api/auth.require_access）」保证，普通用户绝不会越权碰到管理员接口。
     """
     principal = principal_of(request)
     if principal.user_id is None or getattr(request.state, "integration_scopes", None) is not None:
         raise HTTPException(403, "请登录后管理 Agent 令牌")
-    if creating and not principal.is_admin and not is_app_client(request):
-        raise HTTPException(403, "Agent 令牌请在 InfoHub App 里生成")
     return principal.user_id
 
 
@@ -98,15 +96,17 @@ def _scopes(request: Request) -> frozenset[str]:
 @router.get("/catalog")
 def catalog(request: Request) -> dict:
     scopes = _scopes(request)
+    principal = getattr(request.state, "principal", None)
+    allowed_keys = set(api_tokens.visible_scopes(principal))
     return {
         "auth": "Authorization: Bearer <token>",
         "openapi": "/api/integrations/api/openapi.json",
         "scopes": [
             {"id": key, "label": label, "description": desc} for key, (label, desc) in api_tokens.SCOPES.items()
-            if key in scopes
+            if key in scopes and key in allowed_keys
         ],
         "mcp": "/api/mcp",
-        "endpoints": api_tokens.catalog(scopes, request.app, getattr(request.state, "principal", None)),
+        "endpoints": api_tokens.catalog(scopes, request.app, principal),
     }
 
 

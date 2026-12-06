@@ -42,7 +42,8 @@ const USAGE: Record<string, string> = {
 type Note = { ok: boolean; text: string }
 const errText = (err: unknown) => (err instanceof Error ? err.message : String(err))
 
-export default function ConnectionsPage({ onOpenDetails, hideTitle = false }: { onOpenDetails?: () => void; hideTitle?: boolean } = {}) {
+/** only：只显示一块。社交媒体设置页里的「登录账号」只放采集号（2026-12-06，用户反馈：在添加关键词的地方就能登录）。 */
+export default function ConnectionsPage({ onOpenDetails, hideTitle = false, only }: { onOpenDetails?: () => void; hideTitle?: boolean; only?: 'collect' | 'publish' } = {}) {
   const { me, openPlan } = useAuth()
   const admin = isAdmin(me)
   const creator = isCreator(me)
@@ -182,7 +183,7 @@ export default function ConnectionsPage({ onOpenDetails, hideTitle = false }: { 
 
       {loadErr && <p role="alert" className="text-sm text-accent">账号列表没拉到：{loadErr}</p>}
 
-      <section className="space-y-2.5">
+      {only !== 'publish' && <section className="space-y-2.5">
         <div>
           <h3 className="text-sm font-semibold">用于采集（订阅 X、站内搜索）</h3>
           <p className="mt-0.5 text-xs text-ink-soft">
@@ -201,9 +202,9 @@ export default function ConnectionsPage({ onOpenDetails, hideTitle = false }: { 
             ))}
           </div>
         )}
-      </section>
+      </section>}
 
-      <section className="space-y-2.5">
+      {only !== 'collect' && <section className="space-y-2.5">
         <div className="flex flex-wrap items-end gap-2">
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-semibold">用于发布（创作者）</h3>
@@ -234,7 +235,7 @@ export default function ConnectionsPage({ onOpenDetails, hideTitle = false }: { 
             })}
           </div>
         )}
-      </section>
+      </section>}
 
       {loginFor && (
         <RemoteLoginModal

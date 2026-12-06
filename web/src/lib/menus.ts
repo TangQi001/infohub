@@ -126,10 +126,14 @@ export interface GroupMenuHandlers {
   unread: number
   /** 打开侧栏里的分组编辑面板（换图标、连源一起删）。 */
   onEdit: () => void
+  /** 开关该分组的每日 AI 日报。 */
+  onToggleDigest?: (folder: Folder) => void
+  /** 立即生成该分组的今日 AI 日报。 */
+  onGenerateDigest?: (folder: Folder) => void
 }
 
 export function groupMenuItems(folder: Folder, h: GroupMenuHandlers): MenuItem[] {
-  return [
+  const items: MenuItem[] = [
     { label: '查看分组', glyph: 'eye', onClick: h.onShow },
     { label: h.collapsed ? '展开' : '折叠', glyph: h.collapsed ? 'down' : 'right', onClick: h.onToggleCollapse },
     {
@@ -139,6 +143,26 @@ export function groupMenuItems(folder: Folder, h: GroupMenuHandlers): MenuItem[]
       hint: h.unread ? String(h.unread) : undefined,
       onClick: () => void run(() => api.markAllRead({ folder: folder.name }), h.onChanged),
     },
+    { separator: true },
+    {
+      label: '每日 AI 日报',
+      glyph: 'sparkles',
+      checked: Boolean(folder.daily_digest_enabled),
+      hint: folder.daily_digest_enabled ? '已开启' : undefined,
+      onClick: () => {
+        if (h.onToggleDigest) h.onToggleDigest(folder)
+        else void run(() => api.updateFolder(folder.id, { daily_digest_enabled: !folder.daily_digest_enabled }), h.onChanged)
+      },
+    },
+  ]
+  if (h.onGenerateDigest) {
+    items.push({
+      label: '立即生成今日日报',
+      glyph: 'file',
+      onClick: () => h.onGenerateDigest!(folder),
+    })
+  }
+  items.push(
     { separator: true },
     { label: '编辑分组…', glyph: 'edit', onClick: h.onEdit },
     { separator: true },
@@ -152,7 +176,8 @@ export function groupMenuItems(folder: Folder, h: GroupMenuHandlers): MenuItem[]
         }
       },
     },
-  ]
+  )
+  return items
 }
 
 export interface EntryMenuHandlers {

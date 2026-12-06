@@ -27,7 +27,6 @@ import BillingAdmin from './BillingAdmin'
 import SetupChecklist from './SetupChecklist'
 import { planLabel } from './PlanPage'
 import { isAdmin } from '../lib/authApi'
-import { isAndroidApp } from '../lib/nativeApp'
 
 /**
  * 设置中心：左边一列模块，每个模块顶上一排标签页切换。
@@ -57,6 +56,8 @@ interface TabDef {
   hint?: string
   channel?: ChannelKindGroup
   personal?: PersonalSection
+  /** render 'connections' 时只显示采集号或发布号。 */
+  connections?: 'collect' | 'publish'
 }
 
 interface ModuleDef {
@@ -89,13 +90,15 @@ const MODULES: ModuleDef[] = [
   },
   {
     // 社交媒体（2026-12-03）：推特、抖音、小红书……先登录账号才抓得到，登录工具就放在第一页。
-    id: 'social', icon: '💬', label: '社交媒体', desc: '推特（X）、抖音、小红书、快手等平台：管理关注的账号和关键词。采集用的账号在「账号连接」登录。',
+    id: 'social', icon: '💬', label: '社交媒体', desc: '推特（X）、抖音、小红书、快手等平台：先登录采集账号，再添加要关注的账号和关键词。',
     tabs: [
+      // 登录放第一页（2026-12-06 反馈）：进来先扫码登录，紧接着加关键词就能看到效果。成员没有这一页（采集号全站共用、管理员管）。
+      { id: 'login', label: '登录账号', render: 'connections', connections: 'collect' },
       { id: 'feeds', label: '账号与关键词', render: 'feeds', channel: 'social' },
       {
         id: 'settings', label: '采集设置',
         keys: ['twitter_interval_minutes', 'x_search_interval_minutes', 'x_search_per_query', 'x_search_auth_token', 'twitter_bridge'],
-        hint: 'X 的令牌一般不用手填：在「账号连接」登录 X 后会自动保存。',
+        hint: 'X 的令牌一般不用手填：在「登录账号」页登录 X 后会自动保存。',
       },
     ],
   },
@@ -299,8 +302,8 @@ const INTERNAL_KEYS = ['ai_settings_migrated', 'createhub_desk_migrated', 'creat
 const WORKSPACE_LABEL: Record<Mode, string> = { infohub: 'InfoHub', createhub: 'CreateHub', publishhub: 'PublishHub' }
 
 /**
- * 非管理员（2026-12-05）能看到的设置页：自己的订阅 / 分组 / 自建模块、界面、个人、会员；
- * 「接口与 MCP」只在 App 里出现（Agent 令牌只在 App 里发）。服务端的全站设置一概不给。
+ * 非管理员能看到的设置页：自己的订阅 / 分组 / 自建模块、界面、个人、会员，
+ * 以及「接口与 MCP」（网页端和 App 端都可自助发令牌，后端严格限制在本人权限范围内）。服务端的全站设置一概不给。
  */
 function memberTabAllowed(moduleId: string, tabId: string): boolean {
   if (moduleId.startsWith('mod:')) return tabId === 'feeds' || tabId === 'manage'
@@ -308,7 +311,7 @@ function memberTabAllowed(moduleId: string, tabId: string): boolean {
     sources: ['feeds', 'groups'], rss: ['feeds'], social: ['feeds'], profile: ['personal'], plan: ['plan'],
     connections: ['connections'],
     ui: ['home', 'sidebar', 'look'],
-    developer: isAndroidApp() ? ['tokens', 'mcp', 'apidocs'] : [],
+    developer: ['tokens', 'mcp', 'apidocs'],
   }
   return (allowed[moduleId] ?? []).includes(tabId)
 }
@@ -704,7 +707,7 @@ export default function SettingsCenter({
           )}
 
           {render === 'accounts' && <AccountsPage />}
-          {render === 'connections' && <ConnectionsPage hideTitle onOpenDetails={admin ? () => {
+          {render === 'connections' && <ConnectionsPage hideTitle only={tab.connections} onOpenDetails={admin ? () => {
             setWs('publishhub')
             setModuleId('publish')
             setTabByModule((prev) => ({ ...prev, publish: 'accounts' }))

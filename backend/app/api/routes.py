@@ -1078,11 +1078,15 @@ class FolderOut(BaseModel):
     icon: str
     sort_order: int
     feed_count: int
+    daily_digest_enabled: bool = False
+    daily_digest_hour: int = 8
 
 
 class FolderIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     icon: str = Field(default="", max_length=16)
+    daily_digest_enabled: bool = False
+    daily_digest_hour: int = Field(default=8, ge=0, le=23)
 
 
 def backfill_folders(db: Session) -> int:
@@ -1116,7 +1120,15 @@ def _folder_counts(db: Session, uid: int) -> dict[str, int]:
 
 
 def _folder_out(folder: Folder, count: int) -> FolderOut:
-    return FolderOut(id=folder.id, name=folder.name, icon=folder.icon, sort_order=folder.sort_order, feed_count=count)
+    return FolderOut(
+        id=folder.id,
+        name=folder.name,
+        icon=folder.icon,
+        sort_order=folder.sort_order,
+        feed_count=count,
+        daily_digest_enabled=bool(getattr(folder, "daily_digest_enabled", False)),
+        daily_digest_hour=int(getattr(folder, "daily_digest_hour", 8) if getattr(folder, "daily_digest_hour", None) is not None else 8),
+    )
 
 
 @router.get("/folders", response_model=list[FolderOut])
@@ -1171,7 +1183,14 @@ def add_folder(payload: FolderIn, request: Request, db: Session = Depends(get_db
     if db.scalar(select(Folder.id).where(Folder.owner_id == uid, Folder.name == name)) is not None:
         raise HTTPException(409, "已经有同名分组了")
     last = db.scalar(select(func.max(Folder.sort_order)).where(Folder.owner_id == uid))
-    folder = Folder(owner_id=uid, name=name, icon=payload.icon.strip(), sort_order=(last or 0) + 1)
+    folder = Folder(
+        owner_id=uid,
+        name=name,
+        icon=payload.icon.strip(),
+        sort_order=(last or 0) + 1,
+        daily_digest_enabled=payload.daily_digest_enabled,
+        daily_digest_hour=payload.daily_digest_hour,
+    )
     db.add(folder)
     db.commit()
     db.refresh(folder)
@@ -1181,6 +1200,8 @@ def add_folder(payload: FolderIn, request: Request, db: Session = Depends(get_db
 class FolderPatch(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=120)
     icon: str | None = Field(default=None, max_length=16)
+    daily_digest_enabled: bool | None = None
+    daily_digest_hour: int | None = Field(default=None, ge=0, le=23)
 
 
 def _mirror_folder_rename(db: Session, uid: int, old: str | None, new: str | None) -> None:
@@ -1198,6 +1219,10 @@ def update_folder(folder_id: int, payload: FolderPatch, request: Request, db: Se
 
     if payload.icon is not None:
         folder.icon = payload.icon.strip()
+    if payload.daily_digest_enabled is not None:
+        folder.daily_digest_enabled = payload.daily_digest_enabled
+    if payload.daily_digest_hour is not None:
+        folder.daily_digest_hour = payload.daily_digest_hour
 
     if payload.name is not None:
         new_name = payload.name.strip()

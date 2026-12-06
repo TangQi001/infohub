@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react'
-import { isDailyReport, KIND_LABEL, type Entry, type EntryQuery, type Feed, type Folder, type SourceModule } from '../lib/api'
+import { isDailyReport, KIND_LABEL, type Entry, type EntryQuery, type Feed, type Folder, type FolderDigest, type SourceModule } from '../lib/api'
 import FeedIcon from './FeedIcon'
 import Icon from './Icon'
 import { PainBadge } from './PainCard'
@@ -39,6 +39,17 @@ interface Props {
   onLoadMore: () => void
   /** 右键一条：收藏、已读、打开原文、给它的来源换分组。 */
   onEntryMenu?: (ev: React.MouseEvent, e: Entry) => void
+  /** 在「收藏」视图里展示「收藏文章 / 我的笔记」切换。 */
+  starredSwitch?: { notesCount: number; onSwitchToNotes: () => void }
+  /** 当前分组的 AI 每日日报：高亮置顶在文章列表顶部。 */
+  folderDigests?: {
+    folder: Folder
+    digests: FolderDigest[]
+    activeDigestId: number | null
+    generating: boolean
+    onSelectDigest: (d: FolderDigest) => void
+    onGenerate: () => void
+  }
 }
 
 function relativeTime(iso: string): string {
@@ -54,7 +65,7 @@ function relativeTime(iso: string): string {
 export default function EntryList({
   stats, query, markingRead, entries, feeds, activeId, loading, loadingMore, hasMore, error, unreadOnly, search,
   onSearch, onToggleUnreadOnly, onRefresh, onMarkRead, selected, onToggleSelect, onSelectAll, onClearSelection,
-  onOpen, onToggleStar, onLoadMore, onEntryMenu, onCollapse, channels,
+  onOpen, onToggleStar, onLoadMore, onEntryMenu, onCollapse, channels, starredSwitch, folderDigests,
 }: Props) {
   const siteUrls = useMemo(() => new Map(feeds.map((f) => [f.id, f.site_url])), [feeds])
   const feedIcons = useMemo(() => new Map(feeds.map((f) => [f.id, f.icon ?? null])), [feeds])
@@ -111,6 +122,20 @@ export default function EntryList({
           <input value={search} onChange={(e) => onSearch(e.target.value)} placeholder="搜索文章、关键词或译文" aria-label="搜索文章" type="search" />
         </div>
         {channels && <MobileChannelBar feeds={feeds} {...channels} />}
+        {starredSwitch && (
+          <div className="starred-view-switch" role="tablist" aria-label="收藏视图切换">
+            <button role="tab" aria-selected={true} className="is-active">
+              <Icon name="star" size={13} />
+              <span>收藏文章</span>
+              {stats?.total != null && <em>{stats.total}</em>}
+            </button>
+            <button role="tab" aria-selected={false} onClick={starredSwitch.onSwitchToNotes}>
+              <Icon name="note" size={13} />
+              <span>我的笔记</span>
+              <em>{starredSwitch.notesCount}</em>
+            </button>
+          </div>
+        )}
         <header className="inbox-toolbar">
           <div className="inbox-tabs" role="group" aria-label="阅读筛选">
             <button onClick={() => { if (unreadOnly) onToggleUnreadOnly() }} aria-pressed={!unreadOnly}>全部<span>{stats?.total.toLocaleString() ?? '…'}</span></button>
@@ -142,6 +167,56 @@ export default function EntryList({
         )}
 
         <div className="inbox-entries">
+          {folderDigests && (folderDigests.folder.daily_digest_enabled || folderDigests.digests.length > 0) && (
+            <div className="folder-digest-stack">
+              <div className="folder-digest-stack-head">
+                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent">
+                  <Icon name="sparkles" size={12} />
+                  {folderDigests.folder.name} · AI 每日日报
+                </span>
+                <button
+                  onClick={folderDigests.onGenerate}
+                  disabled={folderDigests.generating}
+                  className="folder-digest-gen-btn"
+                  title="用 AI 总结本分组今日文章"
+                >
+                  <Icon name={folderDigests.generating ? 'spinner' : 'sparkles'} size={11} className={folderDigests.generating ? 'animate-spin' : ''} />
+                  {folderDigests.generating ? '生成中…' : '生成今日日报'}
+                </button>
+              </div>
+              {folderDigests.digests.slice(0, 3).map((d) => {
+                const isRunning = d.status === 'pending' || d.status === 'running'
+                const isFailed = d.status === 'failed'
+                const isSelected = folderDigests.activeDigestId === d.id
+                return (
+                  <article
+                    key={d.id}
+                    tabIndex={0}
+                    onClick={() => folderDigests.onSelectDigest(d)}
+                    onKeyDown={(ev) => { if (ev.key === 'Enter') folderDigests.onSelectDigest(d) }}
+                    className={`entry-card folder-digest-card ${isSelected ? 'is-active' : ''} ${isFailed ? 'is-failed' : ''} cursor-pointer transition-colors`}
+                  >
+                    <div className="mb-1.5 flex items-center gap-1.5 text-[10px]">
+                      <span className="folder-digest-badge">
+                        <Icon name={isRunning ? 'spinner' : 'sparkles'} size={11} className={isRunning ? 'animate-spin' : ''} />
+                        {isRunning ? '正在生成日报' : isFailed ? '日报生成失败' : 'AI 每日日报'}
+                      </span>
+                      <span className="text-ink-soft">{d.digest_date}</span>
+                      {d.entry_count > 0 && <span className="ml-auto text-ink-soft">{d.entry_count} 篇汇总</span>}
+                    </div>
+                    <h3 className="entry-title line-clamp-2 text-sm font-semibold leading-snug">
+                      {d.headline || (isRunning ? `正在总结「${d.folder_name}」今日内容…` : `「${d.folder_name}」${d.digest_date} 日报`)}
+                    </h3>
+                    {(d.summary || d.error) && (
+                      <p className="entry-preview mt-1.5 line-clamp-2 text-xs leading-relaxed text-ink-soft">
+                        {isFailed ? d.error : d.summary}
+                      </p>
+                    )}
+                  </article>
+                )
+              })}
+            </div>
+          )}
           {error && <div role="alert" className="m-3 rounded-lg border border-accent/30 bg-accent/5 p-3 text-sm text-accent">{error}<button onClick={entries.length ? onLoadMore : onRefresh} className="ml-2 underline">{t('entries.retry')}</button></div>}
           {!error && loading && entries.length === 0 && (
             <p className="px-4 py-6 text-sm text-ink-soft">{t('common.loading')}</p>

@@ -10,7 +10,7 @@ export const WORKSPACES: {id:Mode;name:string;icon:IconName;description:string}[
  {id:'createhub',name:'CreateHub',icon:'video',description:'内容制作'},
  {id:'publishhub',name:'PublishHub',icon:'send',description:'发布与运营'},
 ] as {id:Mode;name:string;icon:IconName;description:string}[]).filter(w=>w.id!=='publishhub'||hasPublishHub)
-export default function WorkspaceLauncher({mode,theme,onMode,onSelect,onTheme,onSidebar,lastKind,hidden,painEnabled,admin=true,creator=true}:{mode:Mode;theme:Theme;onMode:(mode:Mode)=>void;onSelect:(selection:Selection)=>void;onTheme:()=>void;onSidebar:()=>void;lastKind:FeedKind|null;hidden:string[];painEnabled:boolean;admin?:boolean;creator?:boolean}) {
+export default function WorkspaceLauncher({mode,theme,onMode,onSelect,onTheme,onSidebar,lastKind,hidden,painEnabled,admin=true,creator=true,agentOpen,onToggleAgent}:{mode:Mode;theme:Theme;onMode:(mode:Mode)=>void;onSelect:(selection:Selection)=>void;onTheme:()=>void;onSidebar:()=>void;lastKind:FeedKind|null;hidden:string[];painEnabled:boolean;admin?:boolean;creator?:boolean;agentOpen?:boolean;onToggleAgent?:()=>void}) {
  const [open,setOpen]=useState(false)
  const ref=useRef<HTMLDivElement>(null),trigger=useRef<HTMLButtonElement>(null)
  useEffect(()=>{if(!open)return;const pointer=(e:PointerEvent)=>{if(!ref.current?.contains(e.target as Node))setOpen(false)};const key=(e:KeyboardEvent)=>{if(e.key==='Escape'){setOpen(false);trigger.current?.focus()}};document.addEventListener('pointerdown',pointer);document.addEventListener('keydown',key);return()=>{document.removeEventListener('pointerdown',pointer);document.removeEventListener('keydown',key)}},[open])
@@ -29,6 +29,18 @@ export default function WorkspaceLauncher({mode,theme,onMode,onSelect,onTheme,on
  // 非管理员：PublishHub 发布中台不出现（创作者的发布在 CreateHub 里）；没有会员的 CreateHub 带锁，点了弹会员页。
  const spaces=WORKSPACES.filter(w=>admin||w.id!=='publishhub')
  return <div className="workspace-launcher" ref={ref}>
+  {onToggleAgent && (
+   <button
+    className={`workspace-ai-trigger ${agentOpen ? 'is-open' : ''}`}
+    aria-label="AI 助手"
+    title="打开 AI 助手：感知当前分组与文章，支持问答及调用 InfoHub 全部接口"
+    aria-pressed={agentOpen}
+    onClick={onToggleAgent}
+   >
+    <Icon name="sparkles" size={15} />
+    <span>AI 助手</span>
+   </button>
+  )}
   <button ref={trigger} className={`workspace-launcher-trigger ${open?'is-open':''}`} aria-label="工作区与模块" title="工作区与模块" aria-expanded={open} aria-controls="workspace-launcher-panel" onClick={()=>setOpen(v=>!v)}><Icon name="dashboard" size={19}/></button>
   {open&&<section className="workspace-launcher-panel" id="workspace-launcher-panel" aria-label="工作区与模块">
    <p className="launcher-label">工作区</p><nav className="workspace-options" aria-label="切换工作区">{spaces.map(w=><button key={w.id} aria-current={mode===w.id?'page':undefined} onClick={()=>{onMode(w.id);setOpen(false)}}><Icon name={w.icon} size={21}/><b>{w.name}{!creator&&w.id!=='infohub'&&<Icon name="lock" size={12} className="workspace-lock"/>}</b><small>{!creator&&w.id!=='infohub'?'创作者会员':w.description}</small></button>)}</nav>

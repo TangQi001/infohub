@@ -32,6 +32,8 @@ from .api.mcp import router as mcp_router
 from .api.agent import router as agent_router
 from .api.billing import router as billing_router
 from .api.setup import router as setup_router
+from .api.notes import router as notes_router
+from .api.folder_digests import router as folder_digests_router
 from .db import init_db, session_scope
 from .seed import seed_default_feeds
 from .services.agents.migrate import migrate_legacy_settings
@@ -98,7 +100,8 @@ for _router in (
     opml_router, router, workbench_router, pipelines_router, archive_router, accounts_router, articles_router, ai_router, desk_router,
     modules_router, publish_router, preferences_router, storyboards_router, demand_radar_router,
     automations_router, integrations_router, github_issues_router, app_update_router,
-    channel_modules_router, catalog_router, mcp_router, agent_router, billing_router, setup_router, *_optional_routers(),
+    channel_modules_router, catalog_router, mcp_router, agent_router, billing_router, setup_router,
+    notes_router, folder_digests_router, *_optional_routers(),
 ):
     app.include_router(_router, prefix="/api", dependencies=[Depends(require_access)])
 

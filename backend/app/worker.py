@@ -36,7 +36,7 @@ from .collectors import design as design_sites
 from .config import settings
 from .db import init_db, session_scope
 from .models import DailyReport, Entry, EntryState, Feed, FeedKind
-from .services import auto_translate, createhub, flows, flows_migrate, pain, pipelines, reports, runtime_settings
+from .services import auto_translate, createhub, flows, flows_migrate, folder_digests, pain, pipelines, reports, runtime_settings
 from .services import archive
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -207,6 +207,16 @@ def pain_pass() -> None:
             )
     except Exception:
         logger.exception("pain scoring pass failed")
+
+
+def folder_digest_pass() -> None:
+    """定时检查开启了每日日报的文件夹，到了设定钟点自动生成当日 AI 日报。"""
+    try:
+        generated = folder_digests.scheduled_pass()
+        if generated:
+            logger.info("folder digest pass generated %d digest(s)", generated)
+    except Exception:
+        logger.exception("folder digest pass failed")
 
 
 def report_pass() -> None:
@@ -571,6 +581,11 @@ def main() -> None:
         report_pass, "interval", minutes=1, id="report",
         max_instances=1, coalesce=True,
         next_run_time=datetime.now(timezone.utc) + timedelta(seconds=180),
+    )
+    scheduler.add_job(
+        folder_digest_pass, "interval", minutes=10, id="folder_digest",
+        max_instances=1, coalesce=True,
+        next_run_time=datetime.now(timezone.utc) + timedelta(seconds=120),
     )
     scheduler.add_job(
         pipeline_pass, "interval", minutes=5, id="pipelines",
