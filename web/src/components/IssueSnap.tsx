@@ -74,13 +74,15 @@ export default function IssueSnap({ context, onClose, onOpenSettings }: {
     api.githubIssueStatus().then(setInfo).catch((e: Error) => { if (!cancelled) setError(e.message) })
     ;(async () => {
       try {
-        const { default: html2canvas } = await import('html2canvas')
+        // 用 modern-screenshot（SVG foreignObject，浏览器自己画）：html2canvas 1.4 解析不了 color-mix() 这类
+        // 现代颜色函数，本站样式里到处都是，截图一律失败、退回文字表单（issue #1 验收时发现）。
+        const { domToCanvas } = await import('modern-screenshot')
         const w = window.innerWidth
         const h = window.innerHeight
         const scale = Math.min(1, MAX_EDGE / Math.max(w, h))
-        const canvas = await html2canvas(document.documentElement, {
-          x: window.scrollX, y: window.scrollY, width: w, height: h, windowWidth: w, windowHeight: h,
-          scale, useCORS: true, logging: false, backgroundColor: null,
+        const canvas = await domToCanvas(document.documentElement, {
+          width: w, height: h, scale, timeout: 15000,
+          style: window.scrollX || window.scrollY ? { transform: `translate(${-window.scrollX}px, ${-window.scrollY}px)` } : undefined,
         })
         if (!cancelled) setShot({ canvas, ratio: canvas.width / w, url: canvas.toDataURL('image/jpeg', 0.8) })
       } catch {
