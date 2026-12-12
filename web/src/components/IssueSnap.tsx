@@ -74,15 +74,24 @@ export default function IssueSnap({ context, onClose, onOpenSettings }: {
     api.githubIssueStatus().then(setInfo).catch((e: Error) => { if (!cancelled) setError(e.message) })
     ;(async () => {
       try {
-        // 用 modern-screenshot（SVG foreignObject，浏览器自己画）：html2canvas 1.4 解析不了 color-mix() 这类
-        // 现代颜色函数，本站样式里到处都是，截图一律失败、退回文字表单（issue #1 验收时发现）。
-        const { domToCanvas } = await import('modern-screenshot')
+        // html2canvas-pro：原版 html2canvas 1.4 解析不了 color-mix() 这类现代颜色函数，本站样式里到处都是，
+        // 截图一律失败、退回文字表单（issue #1 验收时发现）。modern-screenshot 能画但整页要 15 秒以上。
+        // 屏幕外的元素和跨域图片（侧栏里各个源的 favicon，没有 CORS 头，取不到只会等到超时）直接跳过，
+        // 实测从 8 秒降到 0.5 秒。
+        const { default: html2canvas } = await import('html2canvas-pro')
         const w = window.innerWidth
         const h = window.innerHeight
         const scale = Math.min(1, MAX_EDGE / Math.max(w, h))
-        const canvas = await domToCanvas(document.documentElement, {
-          width: w, height: h, scale, timeout: 15000,
-          style: window.scrollX || window.scrollY ? { transform: `translate(${-window.scrollX}px, ${-window.scrollY}px)` } : undefined,
+        const crossOrigin = (src: string) => { try { return new URL(src, location.href).origin !== location.origin } catch { return true } }
+        const ignoreElements = (el: Element) => {
+          if (el.classList.contains('issue-snap-wait')) return true
+          if (el instanceof HTMLImageElement && crossOrigin(el.currentSrc || el.src)) return true
+          const r = el.getBoundingClientRect()
+          return (r.width > 0 || r.height > 0) && (r.bottom < 0 || r.top > h || r.right < 0 || r.left > w)
+        }
+        const canvas = await html2canvas(document.documentElement, {
+          x: window.scrollX, y: window.scrollY, width: w, height: h, windowWidth: w, windowHeight: h,
+          scale, useCORS: true, logging: false, backgroundColor: null, imageTimeout: 3000, ignoreElements,
         })
         if (!cancelled) setShot({ canvas, ratio: canvas.width / w, url: canvas.toDataURL('image/jpeg', 0.8) })
       } catch {
@@ -108,7 +117,9 @@ export default function IssueSnap({ context, onClose, onOpenSettings }: {
     return <IssueQuickCreate context={context} onClose={onClose} onOpenSettings={onOpenSettings} />
   }
   if (!shot) {
-    return error ? <IssueQuickCreate context={context} onClose={onClose} onOpenSettings={onOpenSettings} /> : null
+    return error
+      ? <IssueQuickCreate context={context} onClose={onClose} onOpenSettings={onOpenSettings} />
+      : <div className="issue-snap-wait" role="status">正在截取当前页面…</div>
   }
 
   const place = (ev: React.MouseEvent) => {

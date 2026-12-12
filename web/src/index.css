@@ -1797,3 +1797,5 @@ body { background: var(--canvas); }
 .cr-reject textarea { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; resize: vertical; }
 .cr-foot { justify-content: flex-end; gap: 8px; }
 .cr-queue h3 { margin: 8px 0 10px; font-size: 14px; font-weight: 600; color: var(--ink-soft); }
+
+.issue-snap-wait { position: fixed; left: 50%; top: 18px; transform: translateX(-50%); z-index: 1000; padding: 8px 16px; border-radius: 999px; background: var(--ink); color: var(--surface); font-size: 13px; box-shadow: 0 6px 24px rgba(0,0,0,.18); pointer-events: none; }
