@@ -85,7 +85,7 @@ class _Base(unittest.TestCase):
 class PluginTests(_Base):
     def test_registry_and_defaults(self):
         reg = plugins.registry()
-        for pid in ("daily_report", "pain_radar", "demand_radar", "automations", "tool_topics"):
+        for pid in ("daily_report", "pain_radar", "demand_radar", "automations", "tool_topics", "change_reports"):
             self.assertIn(pid, reg)
         self.assertEqual(plugins.owner_of("/api/demand-radar/generate").id, "demand_radar")
         self.assertEqual(plugins.owner_of("/api/reports/{day}").id, "daily_report")

@@ -1104,6 +1104,29 @@ class ToolTopic(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
 
 
+class ChangeReview(Base):
+    """自动修复的修改验收（2026-12-12）：每个发布版本里的每个 issue 一行，主人在「运营日报」里看效果、点验收。
+
+    status: pending（待验收）→ accepted（已验收）/ rejected（打回，note 是意见）；同一个 issue 出了新版本，
+    旧的 pending 变 superseded。synced_at 是自动修复流程把结论同步回 GitHub 的时间（关 issue / 按意见返工）。
+    见 services/change_reports.py。
+    """
+    __tablename__ = "change_reviews"
+    __table_args__ = (UniqueConstraint("release", "issue", name="uq_change_reviews_release_issue"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    release: Mapped[str] = mapped_column(String(40), index=True)
+    issue: Mapped[int] = mapped_column(Integer, index=True)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    payload_json: Mapped[str] = mapped_column(Text, default="{}")
+    status: Mapped[str] = mapped_column(String(20), default="pending", index=True)
+    note: Mapped[str | None] = mapped_column(Text, default=None)
+    decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), default=None)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
 class EntryNote(Base):
     """阅读器里的划线高亮与批注笔记（2026-12-06）。按用户隔离，归入「收藏 → 我的笔记」视图。"""
 

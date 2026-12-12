@@ -1779,3 +1779,21 @@ body { background: var(--canvas); }
 .issue-snap-hint { position: absolute; z-index: 1; left: 50%; top: 16px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 14px; max-width: calc(100% - 32px); padding: 9px 16px; border-radius: 99px; background: var(--ink); color: var(--surface); font-size: 13px; cursor: default; }
 .issue-snap-pin { position: absolute; z-index: 1; width: 36px; height: 36px; margin: -18px 0 0 -18px; border: 3px solid #e5322d; border-radius: 50%; background: rgba(229, 50, 45, .18); pointer-events: none; }
 .issue-snap-box { position: absolute; z-index: 2; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 12px 40px rgba(0, 0, 0, .3); cursor: default; max-width: calc(100vw - 16px); }
+
+/* 修改验收看板（ChangeReviewBoard）：沿用 tt-* 卡片和按钮 */
+.cr-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; justify-content: space-between; }
+.cr-head h2 { margin: 0 0 4px; font-size: 18px; font-weight: 700; }
+.cr-head p { margin: 0; font-size: 13px; }
+.cr-pick { display: inline-flex; gap: 6px; align-items: center; font-size: 13px; color: var(--ink-soft); }
+.cr-pick select { padding: 4px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); }
+.cr-list { display: grid; gap: 14px; }
+.cr-card { cursor: default; }
+.cr-card .tt-title a { color: inherit; text-decoration: none; }
+.cr-card .tt-title a:hover { text-decoration: underline; }
+.cr-sec h4 { margin: 0 0 2px; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
+.cr-sec p { margin: 0; font-size: 14px; line-height: 1.6; white-space: pre-wrap; }
+.cr-verify { padding: 8px 10px; border-radius: 10px; background: var(--accent-light); }
+.cr-verify a { color: var(--accent); font-weight: 600; }
+.cr-reject textarea { width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; resize: vertical; }
+.cr-foot { justify-content: flex-end; gap: 8px; }
+.cr-queue h3 { margin: 8px 0 10px; font-size: 14px; font-weight: 600; color: var(--ink-soft); }

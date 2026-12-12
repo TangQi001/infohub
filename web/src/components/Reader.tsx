@@ -3,7 +3,7 @@ import DOMPurify from 'dompurify'
 import { api, designCoverUrl, isDailyReport, KIND_LABEL, type ClientConfig, type Entry, type EntryNote, type NoteColor } from '../lib/api'
 import PainCard from './PainCard'
 import AIPage from './AIPage'
-import { ToolTopicBoard } from '../lib/extensions'
+import { ChangeReviewBoard, ToolTopicBoard } from '../lib/extensions'
 import Icon from './Icon'
 import { useAuth } from './Auth'
 import { isCreator } from '../lib/authApi'
@@ -434,8 +434,10 @@ export default function Reader({
 
   // 热点工具选题（tool-scout）：正文换成可操作的选题看板，AI 摘要 / 翻译 / 页面版都不适用。
   const isToolTopics = entry?.feed_kind === 'push' && entry?.author === 'ToolScout' && ToolTopicBoard != null
+  // 自动修复的修改报告（AutoFix）：正文换成逐个 issue 验收的看板。
+  const isChangeReport = entry?.feed_kind === 'push' && entry?.author === 'AutoFix' && ChangeReviewBoard != null
   const dailyReport = isDailyReport(entry)
-  const isOperationalReport = dailyReport || isToolTopics
+  const isOperationalReport = dailyReport || isToolTopics || isChangeReport
   useEffect(() => {
     aiAttempt.current = ''
     setError(null)
@@ -819,7 +821,8 @@ export default function Reader({
           {shownMode === 'ai' && <AIPage entry={entry} enabled={Boolean(config?.ai_page_enabled)} waitingForSource={pagePending || (autoPage && !entry.page_status)} submitting={aiRequestId === entry.id} onGenerate={(prompt) => void generateAIPage(entry.id, true, prompt)} />}
           {shownMode === 'translation' && <section className="min-w-0" aria-label="译文"><TextBody blocks={translationBlocks} lang={entry.translation_target_lang || target} code={sourceBlocks} notes={notes} activeNoteId={focusedNoteId} /></section>}
           {shownMode === 'original' && isToolTopics && ToolTopicBoard && <ToolTopicBoard entryId={entry.id} />}
-          {shownMode === 'original' && !isToolTopics && <section className="min-w-0" aria-label={isOperationalReport ? '报告正文' : '原文'} lang={translated ? 'en' : undefined}>{original}</section>}
+          {shownMode === 'original' && isChangeReport && ChangeReviewBoard && <ChangeReviewBoard entryId={entry.id} />}
+          {shownMode === 'original' && !isToolTopics && !isChangeReport && <section className="min-w-0" aria-label={isOperationalReport ? '报告正文' : '原文'} lang={translated ? 'en' : undefined}>{original}</section>}
           {shownMode === 'both' && (bilingualBlocks.length > 0
             ? <section className="bilingual" aria-label="逐段双语对照">
                 <div className="bi-head" aria-hidden="true"><span>{translationLabel}</span><span>原文 · English</span></div>

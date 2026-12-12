@@ -11,6 +11,7 @@ const files = import.meta.glob<Mod>(
     '../components/BeatreelModels.tsx',
     '../components/EngineSettings.tsx',
     '../components/ToolTopicBoard.tsx',
+    '../components/ChangeReviewBoard.tsx',
     './publishhubApi.ts',
   ],
   { eager: true },
@@ -28,6 +29,8 @@ export const BeatreelModels = component('../components/BeatreelModels.tsx')
 export const EngineSettings = component('../components/EngineSettings.tsx')
 /** 热点工具选题看板（阅读器里 ToolScout 推来的条目）。 */
 export const ToolTopicBoard = component('../components/ToolTopicBoard.tsx')
+/** 修改验收看板（阅读器里 AutoFix 推来的修改报告）。 */
+export const ChangeReviewBoard = component('../components/ChangeReviewBoard.tsx')
 
 const publishhub = files['./publishhubApi.ts']
 export const hasPublishHub = Boolean(PublishHub && publishhub)
