@@ -1,0 +1,77 @@
+name: Release
+
+# 推一个 v* 标签（例如 v1.2.1）就会：跑一遍 CI → 构建前端 → 把 api / web 镜像推到 GHCR → 建 GitHub Release。
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web
+        working-directory: web
+        run: |
+          npm ci
+          npx vite build --outDir build-dist --emptyOutDir
+          tar -czf "../infohub-web-${GITHUB_REF_NAME}.tar.gz" -C build-dist .
+
+      - name: Image names
+        id: img
+        run: |
+          owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr '[:upper:]' '[:lower:]')
+          echo "api=ghcr.io/${owner}/infohub-api" >> "$GITHUB_OUTPUT"
+          echo "web=ghcr.io/${owner}/infohub-web" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push api image
+        uses: docker/build-push-action@v6
+        with:
+          context: backend
+          push: true
+          tags: |
+            ${{ steps.img.outputs.api }}:${{ github.ref_name }}
+            ${{ steps.img.outputs.api }}:latest
+          cache-from: type=gha,scope=api
+          cache-to: type=gha,scope=api,mode=max
+
+      - name: Build and push web image
+        uses: docker/build-push-action@v6
+        with:
+          context: web
+          push: true
+          tags: |
+            ${{ steps.img.outputs.web }}:${{ github.ref_name }}
+            ${{ steps.img.outputs.web }}:latest
+          cache-from: type=gha,scope=web
+          cache-to: type=gha,scope=web,mode=max
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" "infohub-web-${GITHUB_REF_NAME}.tar.gz" \
+            --title "${GITHUB_REF_NAME}" --generate-notes
