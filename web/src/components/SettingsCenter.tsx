@@ -883,6 +883,9 @@ export default function SettingsCenter({
                 <Row label="打开后自动标为已读">
                   <Toggle on={prefs.markReadOnOpen} onChange={(v) => onPrefChange('markReadOnOpen', v)} />
                 </Row>
+                <Row label="滚动列表时自动标为已读" help="在文章列表里向下滚动，滑出列表上沿的未读文章会自动标为已读。默认关闭，只对当前浏览器生效。">
+                  <Toggle on={prefs.markReadOnScroll} onChange={(v) => onPrefChange('markReadOnScroll', v)} />
+                </Row>
                 <Row label="自动翻译" help="每打开一篇文章就自动翻译一次。">
                   <Toggle on={prefs.autoTranslate} onChange={(v) => onPrefChange('autoTranslate', v)} />
                 </Row>

@@ -433,7 +433,7 @@ export default function Sidebar({
               >
                 <FeedIcon kind={feed.kind} siteUrl={feed.site_url} icon={feed.icon} />
                 <span className="flex-1 truncate">{feed.title}</span>
-                {feed.unread > 0 && <span className="text-xs text-ink-soft">{feed.unread}</span>}
+                {feed.unread > 0 && <span className="sidebar-unread">{feed.unread}</span>}
               </button>
             ))}
           </>
@@ -464,7 +464,7 @@ export default function Sidebar({
                     <SymbolIcon symbol={m.icon || '🧩'} />
                     <span className="flex-1 truncate">{m.name}</span>
                   </button>
-                  {unread > 0 && <span className="text-xs text-ink-soft">{unread}</span>}
+                  {unread > 0 && <span className="sidebar-unread">{unread}</span>}
                   <button
                     onClick={() => onSelect({ type: 'create-settings', module: `mod:${m.id}` })}
                     className="quiet-icon-button sidebar-overflow"
@@ -588,7 +588,7 @@ export default function Sidebar({
                     </span>
                   )}
                 </button>
-                {unread > 0 && <span className="text-[11px] text-ink-soft">{unread}</span>}
+                {unread > 0 && <span className="sidebar-unread">{unread}</span>}
                 {folder && (
                   <button
                     onClick={openGroupActions}
@@ -666,7 +666,7 @@ export default function Sidebar({
                         </button>
                         {feed.pain_scan && <span title="已开启痛点扫描"><Icon name="radar" size={12} /></span>}
                         {feed.last_error && <span title={feed.last_error} className="source-warning-dot" aria-label="来源暂不可用" />}
-                        {feed.unread > 0 && <span className="text-xs text-ink-soft">{feed.unread}</span>}
+                        {feed.unread > 0 && <span className="sidebar-unread">{feed.unread}</span>}
                         <button
                           onClick={(ev) => openFeedMenu(ev, feed)}
                           data-action-id={hint}

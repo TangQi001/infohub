@@ -296,6 +296,14 @@ class QueueAndApiTests(unittest.TestCase):
         self.assertIsNone(self.entry.summary)
         self.assertTrue(self.client.get(f"/api/entries/{self.entry.id}").json()["translation_is_partial"])
 
+    def test_new_body_requeues_background_translation_even_without_old_translation(self):
+        # 简介没译过（比如简介为空或已是中文，翻译环节直接标了「已处理」），
+        # 完整正文到了之后也要重新交给后台翻译，而不是等用户打开详情页。
+        self.entry.translated_at = datetime.now(timezone.utc)
+        self.db.commit()
+        self.run_job()
+        self.assertIsNone(self.entry.translated_at)
+
     def test_api_queues_without_network_and_retains_feed_excerpt(self):
         response = self.client.post(f"/api/entries/{self.entry.id}/fetch-content")
         self.assertEqual(response.status_code, 200, response.text)

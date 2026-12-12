@@ -29,6 +29,8 @@ interface Props {
   onRefresh: () => void
   /** Selected IDs, or every article matching the current filters. */
   onMarkRead: () => void
+  /** 打开「滚动时自动标已读」后，传入滚出列表上沿的未读文章 id；没打开就不传。 */
+  onScrollRead?: (ids: number[]) => void
   /** 勾选的条目（批量标已读用）。 */
   selected: Set<number>
   onToggleSelect: (e: Entry, range: boolean) => void
@@ -64,7 +66,7 @@ function relativeTime(iso: string): string {
 
 export default function EntryList({
   stats, query, markingRead, entries, feeds, activeId, loading, loadingMore, hasMore, error, unreadOnly, search,
-  onSearch, onToggleUnreadOnly, onRefresh, onMarkRead, selected, onToggleSelect, onSelectAll, onClearSelection,
+  onSearch, onToggleUnreadOnly, onRefresh, onMarkRead, onScrollRead, selected, onToggleSelect, onSelectAll, onClearSelection,
   onOpen, onToggleStar, onLoadMore, onEntryMenu, onCollapse, channels, starredSwitch, folderDigests,
 }: Props) {
   const siteUrls = useMemo(() => new Map(feeds.map((f) => [f.id, f.site_url])), [feeds])
@@ -105,6 +107,34 @@ export default function EntryList({
     onScroll()
     return () => el.removeEventListener('scroll', onScroll)
   }, [hasMore, entries.length, loading, loadingMore, error])
+
+  // 滚动时自动标已读：条目整张卡片滚出列表上沿（向下浏览过去了）才算读过。
+  // 只在用户滚动时检查；停手 400ms 后一次性提交，避免滚动中途频繁请求。
+  const onScrollReadRef = useRef(onScrollRead)
+  onScrollReadRef.current = onScrollRead
+  const scrollReadEnabled = Boolean(onScrollRead)
+  useEffect(() => {
+    const el = scrollRef.current
+    if (!el || !scrollReadEnabled) return
+    let timer: number | undefined
+    const flush = () => {
+      const top = el.getBoundingClientRect().top
+      const ids: number[] = []
+      el.querySelectorAll<HTMLElement>('.entry-card:not(.is-read)[data-entry]').forEach((card) => {
+        if (card.getBoundingClientRect().bottom <= top) ids.push(Number(card.dataset.entry))
+      })
+      if (ids.length) onScrollReadRef.current?.(ids)
+    }
+    const onScroll = () => {
+      window.clearTimeout(timer)
+      timer = window.setTimeout(flush, 400)
+    }
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      window.clearTimeout(timer)
+      el.removeEventListener('scroll', onScroll)
+    }
+  }, [scrollReadEnabled])
 
   const star = useCallback(
     (ev: React.MouseEvent, entry: Entry) => {

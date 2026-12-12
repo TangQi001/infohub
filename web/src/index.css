@@ -1754,3 +1754,20 @@ body { background: var(--canvas); }
   .article-reader .reader-toolbar { padding-right: 14px; }
   .article-reader .reader-quick { margin-right: 98px; }
 }
+
+/* 侧栏：当前选中的分组 / 来源要一眼认出来，未读数用强调色小药丸，不再是灰色小字。 */
+.app-sidebar .nav-row.is-active,
+.app-sidebar .sidebar-group-row.is-active {
+  background: color-mix(in srgb, var(--accent) 16%, var(--sidebar));
+  box-shadow: inset 3px 0 var(--accent);
+  color: var(--ink);
+  font-weight: 650;
+}
+.app-sidebar .sidebar-group-row.is-active { border-radius: 9px; }
+.app-sidebar .sidebar-group-row.is-active > button:not(.quiet-icon-button) { color: var(--ink); }
+.app-sidebar .nav-row.is-active > svg { color: var(--accent); }
+.sidebar-unread {
+  flex-shrink: 0; min-width: 18px; padding: 1px 6px; border-radius: 999px; text-align: center;
+  font-size: 10.5px; font-weight: 650; line-height: 16px; font-variant-numeric: tabular-nums;
+  color: var(--on-accent, #fff); background: var(--accent);
+}

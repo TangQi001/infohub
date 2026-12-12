@@ -597,6 +597,25 @@ export default function App() {
     [patch, loadFeeds, markReadOnOpen, refreshStats],
   )
 
+  // 列表滚动时自动标已读：先本地改，再一次性提交；失败就还原。
+  const scrollRead = useCallback(
+    async (ids: number[]) => {
+      const fresh = ids.filter((id) => entriesRef.current.some((e) => e.id === id && !e.is_read))
+      if (!fresh.length) return
+      const done = new Set(fresh)
+      setEntries((prev) => prev.map((e) => (done.has(e.id) ? { ...e, is_read: true } : e)))
+      setPinned((prev) => (prev && done.has(prev.id) ? { ...prev, is_read: true } : prev))
+      try {
+        await api.markRead(fresh)
+        void loadFeeds()
+        void refreshStats()
+      } catch {
+        setEntries((prev) => prev.map((e) => (done.has(e.id) ? { ...e, is_read: false } : e)))
+      }
+    },
+    [loadFeeds, refreshStats],
+  )
+
   const toggleRead = useCallback(
     async (entry: Entry) => {
       const next = !entry.is_read
@@ -1207,6 +1226,7 @@ export default function App() {
                 if (activeFolder?.id) void loadFolderDigests(activeFolder.id)
               }}
               onMarkRead={() => void markRead()}
+              onScrollRead={prefs.markReadOnScroll ? (ids) => void scrollRead(ids) : undefined}
               selected={picked}
               onToggleSelect={togglePick}
               onSelectAll={() => setPicked(new Set(entries.map((e) => e.id)))}

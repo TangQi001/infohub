@@ -13,6 +13,8 @@ export interface Prefs {
   theme: Theme
   /** Mark an article read as soon as it is opened. */
   markReadOnOpen: boolean
+  /** 在文章列表里向下滚动时，把滚出可视区上沿的未读文章自动标为已读。默认关。 */
+  markReadOnScroll: boolean
   /** Translate automatically when an article is opened. */
   autoTranslate: boolean
   /** Summarise automatically when an article is opened. */
@@ -43,6 +45,7 @@ export const DEFAULT_PREFS: Prefs = {
   mode: 'infohub',
   theme: 'light',
   markReadOnOpen: true,
+  markReadOnScroll: false,
   autoTranslate: true,
   autoSummarise: false,
   articleScale: 1,

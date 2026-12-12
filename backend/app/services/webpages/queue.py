@@ -112,7 +112,10 @@ def complete(db: Session, job: Job, article: Article | None = None, error: PageF
         if row.translation:
             # Preserve the old translation for reference but mark it incomplete.
             row.translation_source_chars = 0
-            row.translated_at = None
+        # 抓到完整正文后让后台翻译重新考虑这一条。以前只有「已有译文」才重置：
+        # 订阅源只给了一行简介 / 没有正文时，翻译环节直接标记「已处理」，
+        # 之后抓到的 README 就再也没人提前翻译，只能打开详情页再现翻。
+        row.translated_at = None
     row.page_status = "ready"
     row.page_final_url = article.url[:2000]
     row.page_fetched_at = datetime.now(timezone.utc)
