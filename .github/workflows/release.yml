@@ -75,3 +75,17 @@ jobs:
         run: |
           gh release create "${GITHUB_REF_NAME}" "infohub-web-${GITHUB_REF_NAME}.tar.gz" \
             --title "${GITHUB_REF_NAME}" --generate-notes
+
+  # 部署到这台机器：只在 v* 标签推送时跑，由本机上带 infohub-deploy 标签的自托管 runner 执行。
+  # 不要把这个标签用到 pull_request 触发的工作流里（公开仓库，会让别人的 PR 在本机上执行代码）。
+  deploy:
+    needs: release
+    runs-on: [self-hosted, infohub-deploy]
+    if: startsWith(github.ref, 'refs/tags/v')
+    concurrency:
+      group: infohub-deploy
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy to local docker compose
+        run: bash ops/deploy-release.sh "${GITHUB_REF_NAME}"
