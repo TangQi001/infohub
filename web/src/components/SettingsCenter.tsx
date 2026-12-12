@@ -172,7 +172,7 @@ const MODULES: ModuleDef[] = [
     id: 'github',
     icon: '🐙',
     label: '快捷创建 Issue',
-    desc: '在网页任意位置按快捷键，弹出窗口直接把问题或想法发布成 GitHub Issue。',
+    desc: '在网页任意位置按快捷键，页面会定格成一张截图：点一下有问题的位置，就地写几句，截图（带红圈）、文字和位置一起发布成 GitHub Issue。',
     tabs: [
       {
         id: 'issue',
@@ -710,7 +710,7 @@ export default function SettingsCenter({
                         <HotkeyRecorder value={prefs.issueHotkey} onChange={(v) => onPrefChange('issueHotkey', v)} />
                       </Row>
                       <p className="text-xs leading-relaxed text-ink-soft">
-                        生成 Fine-grained token：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，仓库只选上面那个，权限 Issues 选 Read and write。
+                        生成 Fine-grained token：GitHub → Settings → Developer settings → Personal access tokens → Fine-grained tokens，仓库只选上面那个，权限 Issues 选 Read and write；要附截图再加 Contents 的 Read and write（截图存到仓库的 issue-assets 分支，没有这个权限时 Issue 照发，只是不带图）。
                       </p>
                     </>
                   )}

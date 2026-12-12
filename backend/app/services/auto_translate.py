@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -62,6 +62,24 @@ def identifier_gloss(title: str, translation: str | None, limit: int = 40) -> st
     return None
 
 
+# GitHub 热榜条目刚入库时只有一句简介，README 由另一条通道随后几十秒内抓来。
+# 太早翻译只译了简介，README 到了又得整篇重译；所以刚入库、README 还没到的先等一等，
+# 超过这个时长仍没抓到（失败 / 没开网页抓取）就不再等，照常翻译。
+PAGE_WAIT = timedelta(minutes=10)
+_PAGE_WAIT_KINDS = {FeedKind.github_trending}
+
+
+def awaiting_page(entry: Entry, kind: FeedKind, now: datetime | None = None) -> bool:
+    if kind not in _PAGE_WAIT_KINDS or entry.page_status in {"ready", "failed"}:
+        return False
+    first_seen = entry.fetched_at
+    if first_seen is None:
+        return False
+    if first_seen.tzinfo is None:
+        first_seen = first_seen.replace(tzinfo=timezone.utc)
+    return (now or datetime.now(timezone.utc)) - first_seen < PAGE_WAIT
+
+
 # Measured: 20 consecutive calls at 0.3s spacing all returned 200. Half a second
 # leaves margin without making a batch crawl.
 DELAY_SECONDS = 0.5
@@ -83,6 +101,8 @@ def translate_pending(db: Session, conf: dict, limit: int, max_chars: int) -> di
 
     translated = skipped = failed = 0
     for entry, kind in rows:
+        if awaiting_page(entry, kind):
+            continue
         html, text = effective_content(entry)
         body = article_text(text, html)
         need_title = (

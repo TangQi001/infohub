@@ -209,7 +209,7 @@ class ReaderTests(unittest.TestCase):
             self.assertEqual(response.json()['title_translated'], '新しい日本語')
 
     def test_background_records_partial_length_and_preserves_identifiers(self):
-        entry = self.add(feed=2, title='#3 owner/repo', content_text='Long description ' * 100)
+        entry = self.add(feed=2, title='#3 owner/repo', content_text='Long description ' * 100, page_status='ready')
         self.db.commit()
         with patch('app.services.auto_translate.translate', return_value='翻译内容'), patch('app.services.auto_translate.time.sleep'):
             result = auto_translate.translate_pending(self.db, {'translate_provider': 'google'}, 10, 100)
@@ -217,6 +217,15 @@ class ReaderTests(unittest.TestCase):
         self.assertEqual(entry.title_translated, '#3 owner/repo · 翻译内容')
         self.assertEqual(entry.translation_source_chars, 100)
         self.assertTrue(self.get(f'entries/{entry.id}')['translation_is_partial'])
+
+    def test_fresh_github_entry_waits_for_its_readme_before_translating(self):
+        entry = self.add(feed=2, title='#3 owner/repo', content_text='Long description ' * 100)
+        self.db.commit()
+        with patch('app.services.auto_translate.translate', return_value='翻译内容') as call, patch('app.services.auto_translate.time.sleep'):
+            result = auto_translate.translate_pending(self.db, {'translate_provider': 'google'}, 10, 100)
+        self.assertEqual(result['translated'], 0)
+        self.assertEqual(call.call_count, 0)
+        self.assertIsNone(entry.translated_at)
 
 
 class AiSingleCallTests(unittest.TestCase):

@@ -1771,3 +1771,11 @@ body { background: var(--canvas); }
   font-size: 10.5px; font-weight: 650; line-height: 16px; font-variant-numeric: tabular-nums;
   color: var(--on-accent, #fff); background: var(--accent);
 }
+
+/* 截图反馈：整页覆盖，截图和页面 1:1 对齐，点哪标哪。 */
+.issue-snap { position: fixed; inset: 0; z-index: 2000; cursor: crosshair; background: #000; }
+.issue-snap > img { position: absolute; inset: 0; width: 100%; height: 100%; user-select: none; -webkit-user-drag: none; }
+.issue-snap::after { content: ''; position: absolute; inset: 0; background: rgba(0, 0, 0, .18); pointer-events: none; }
+.issue-snap-hint { position: absolute; z-index: 1; left: 50%; top: 16px; transform: translateX(-50%); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px 14px; max-width: calc(100% - 32px); padding: 9px 16px; border-radius: 99px; background: var(--ink); color: var(--surface); font-size: 13px; cursor: default; }
+.issue-snap-pin { position: absolute; z-index: 1; width: 36px; height: 36px; margin: -18px 0 0 -18px; border: 3px solid #e5322d; border-radius: 50%; background: rgba(229, 50, 45, .18); pointer-events: none; }
+.issue-snap-box { position: absolute; z-index: 2; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); color: var(--ink); box-shadow: 0 12px 40px rgba(0, 0, 0, .3); cursor: default; max-width: calc(100vw - 16px); }

@@ -116,7 +116,8 @@ def process_one(entry_id: int | None = None) -> bool:
     return True
 
 
-def run_pass() -> None:
+def run_pass() -> int:
+    """跑一轮 README 队列，返回这轮处理了几条。"""
     try:
         with session_scope() as db:
             conf = runtime_settings.load(db)
@@ -127,8 +128,12 @@ def run_pass() -> None:
                                        .order_by(Entry.published_at.desc(), Entry.id.desc()).limit(10)):
                     if entry.page_status is None:
                         enqueue(db, entry, priority=0)
+        done = 0
         for _ in range(4):
             if not process_one():
                 break
+            done += 1
+        return done
     except Exception:
         logger.exception('GitHub README lane failed')
+        return 0

@@ -1034,8 +1034,8 @@ export const api = {
 
   githubIssueStatus: () => request<{ configured: boolean; repo: string }>('/github-issues/status'),
 
-  createGithubIssue: (body: { title: string; body: string }) =>
-    request<{ number: number; url: string; title: string }>('/github-issues', { method: 'POST', body: JSON.stringify(body) }),
+  createGithubIssue: (body: { title: string; body: string; screenshot?: string }) =>
+    request<{ number: number; url: string; title: string; screenshot_error?: string }>('/github-issues', { method: 'POST', body: JSON.stringify(body) }),
 
   // ---- CreateHub ----------------------------------------------------------
   createTasks: (kind?: CreateTaskKind) =>

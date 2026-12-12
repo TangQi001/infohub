@@ -13,6 +13,7 @@ from __future__ import annotations
 import importlib.util
 import logging
 import signal
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -121,6 +122,8 @@ def collect_kind(kind: FeedKind) -> None:
                 total += run_collector(db, collector, feed)
 
     logger.info("pass done kind=%s feeds=%d added=%d", kind.value, len(feed_ids), total)
+    if total:
+        kick_translate()
 
 
 # 审美专栏：RSS 失败（403 / 超时）后隔多久再试。只在进程里记，重启就清。
@@ -176,8 +179,17 @@ def collect_telegram_pass() -> None:
         logger.exception("telegram pass failed")
 
 
+_translate_lock = threading.Lock()
+
+
 def auto_translate_pass() -> None:
-    """Keep the bilingual backlog moving. Cheap no-op when disabled."""
+    """Keep the bilingual backlog moving. Cheap no-op when disabled.
+
+    也会在抓到新内容、GitHub README 到手后立刻调一次（不用等 2 分钟的定时轮），
+    让你打开时已经是译好的。已有一轮在跑就直接跳过，免得同一批条目被翻译两遍。
+    """
+    if not _translate_lock.acquire(blocking=False):
+        return
     try:
         with session_scope() as db:
             conf = runtime_settings.load(db)
@@ -191,6 +203,21 @@ def auto_translate_pass() -> None:
             )
     except Exception:
         logger.exception("auto-translate pass failed")
+    finally:
+        _translate_lock.release()
+
+
+def kick_translate() -> None:
+    """后台线程里立刻跑一轮翻译：不拖住调用方（README 通道要保持独立，采集也不该等翻译）。"""
+    if not _translate_lock.locked():
+        threading.Thread(target=auto_translate_pass, name="translate-kick", daemon=True).start()
+
+
+def github_readme_then_translate() -> None:
+    """README 到手就翻译，别让新上榜的项目等到下一个 2 分钟周期。没抓到新的就不额外触发。"""
+    from .services.webpages.github import run_pass as github_page_pass
+    if github_page_pass():
+        kick_translate()
 
 
 def pain_pass() -> None:
@@ -491,8 +518,7 @@ def main() -> None:
     desk_startup()
     scheduler = BackgroundScheduler(timezone="UTC")
     from .services.ai_pages import run_pass as ai_page_pass
-    from .services.webpages.github import run_pass as github_page_pass
-    scheduler.add_job(github_page_pass, "interval", seconds=20, id="github_readmes",
+    scheduler.add_job(github_readme_then_translate, "interval", seconds=20, id="github_readmes",
                       max_instances=1, coalesce=True,
                       next_run_time=datetime.now(timezone.utc) + timedelta(seconds=10))
     scheduler.add_job(ai_page_pass, "interval", minutes=1, id="ai_pages",

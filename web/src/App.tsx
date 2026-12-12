@@ -31,7 +31,7 @@ import SystemOverview from './components/SystemOverview'
 import PipelineMap from './components/PipelineMap'
 import Workbench from './components/Workbench'
 import ShortcutHelp from './components/ShortcutHelp'
-import IssueQuickCreate from './components/IssueQuickCreate'
+import IssueSnap from './components/IssueSnap'
 import { isPlainHotkey, matchesHotkey } from './lib/hotkey'
 import Home from './components/Home'
 import DemandRadar from './components/DemandRadar'
@@ -1306,7 +1306,7 @@ export default function App() {
       </main>
 
       {showHelp && <ShortcutHelp onClose={() => setShowHelp(false)} issueHotkey={prefs.issueHotkey} />}
-      {showIssue && <IssueQuickCreate context={issueContext} onClose={() => setShowIssue(false)} onOpenSettings={() => openSettings('github', 'issue')} />}
+      {showIssue && <IssueSnap context={issueContext} onClose={() => setShowIssue(false)} onOpenSettings={() => openSettings('github', 'issue')} />}
       {entryCtx.menu}
       <FeedEditHost />
       <AddSubscriptionHost folders={folders} config={config} onChanged={() => { void loadFeeds(); void loadEntries() }} />

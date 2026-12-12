@@ -81,5 +81,59 @@ class GitHubIssueTests(unittest.TestCase):
         self.assertEqual(len(sent[0]["body"]), github_issues.BODY_MAX)
 
 
+JPEG = "data:image/jpeg;base64," + __import__("base64").b64encode(b"\xff\xd8\xff\xe0fake").decode()
+
+
+class ScreenshotTests(unittest.TestCase):
+    def test_screenshot_is_committed_to_asset_branch_and_linked_in_body(self):
+        import json
+        calls, issue = [], []
+
+        def handle(request):
+            calls.append((request.method, request.url.path))
+            if request.method == "GET" and request.url.path.endswith("/git/ref/heads/issue-assets"):
+                return httpx.Response(404, json={"message": "Not Found"})
+            if request.method == "GET" and request.url.path == "/repos/me/repo":
+                return httpx.Response(200, json={"default_branch": "master"})
+            if request.method == "GET" and request.url.path.endswith("/git/ref/heads/master"):
+                return httpx.Response(200, json={"object": {"sha": "abc"}})
+            if request.method == "POST" and request.url.path.endswith("/git/refs"):
+                return httpx.Response(201, json={})
+            if request.method == "PUT":
+                body = json.loads(request.content)
+                self.assertEqual(body["branch"], "issue-assets")
+                return httpx.Response(201, json={})
+            issue.append(json.loads(request.content))
+            return httpx.Response(201, json={"number": 9, "html_url": "u", "title": "t"})
+
+        with mock_client(handle):
+            out = create_issue(CONF, "t", "正文", JPEG)
+        self.assertNotIn("screenshot_error", out)
+        self.assertIn("![页面截图](https://github.com/me/repo/raw/issue-assets/screenshots/", issue[0]["body"])
+        self.assertIn(("PUT", [p for m, p in calls if m == "PUT"][0]), calls)
+
+    def test_upload_failure_still_creates_issue_and_says_so(self):
+        import json
+        issue = []
+
+        def handle(request):
+            if request.url.path.endswith("/issues"):
+                issue.append(json.loads(request.content))
+                return httpx.Response(201, json={"number": 9, "html_url": "u", "title": "t"})
+            return httpx.Response(403, json={"message": "Resource not accessible"})
+
+        with mock_client(handle):
+            out = create_issue(CONF, "t", "正文", JPEG)
+        self.assertIn("screenshot_error", out)
+        self.assertIn("截图没能上传", issue[0]["body"])
+
+    def test_bad_screenshot_is_rejected_before_any_request(self):
+        with mock_client(lambda r: self.fail("must not call GitHub")):
+            for bad in ["data:text/html;base64,AAAA", "data:image/jpeg;base64,!!!", "data:image/jpeg;base64,AAAA"]:
+                with self.assertRaises(IssueError) as ctx:
+                    create_issue(CONF, "t", "", bad)
+                self.assertEqual(ctx.exception.status, 422)
+
+
 if __name__ == "__main__":
     unittest.main()
