@@ -1,0 +1,29 @@
+{
+  "order": 8,
+  "icon": "🎁",
+  "title": "AI 优惠福利",
+  "folder": "AI 优惠福利",
+  "description": "AI 工具折扣、终身买断、免费额度与公益站邀请帖。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://www.nodeloc.com/latest.rss",
+      "title": "NodeLoc 最新"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://stackdiary.com/feed/",
+      "title": "Stack Diary"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.v2ex.com/feed/tab/deals.xml",
+      "title": "V2EX · 优惠"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.nodeloc.com/top.rss",
+      "title": "NodeLoc 热门"
+    }
+  ]
+}

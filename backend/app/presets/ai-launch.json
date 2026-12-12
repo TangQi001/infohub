@@ -1,0 +1,34 @@
+{
+  "order": 7,
+  "icon": "🆕",
+  "title": "AI 新品首发",
+  "folder": "AI 新品首发",
+  "description": "初创 AI 产品首发的地方：Product Hunt、Launch HN、YC 与 Reddit 创业版块，常带限时折扣。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://www.producthunt.com/feed?category=artificial-intelligence",
+      "title": "Product Hunt · AI"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://hnrss.org/launches",
+      "title": "Hacker News · Launches"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://hnrss.org/newest?q=Launch+HN",
+      "title": "Hacker News · Launch HN"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.ycombinator.com/blog/rss",
+      "title": "Y Combinator Blog"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://lobste.rs/t/ai.rss",
+      "title": "Lobsters · AI"
+    }
+  ]
+}

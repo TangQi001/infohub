@@ -1,0 +1,39 @@
+{
+  "order": 9,
+  "icon": "📰",
+  "title": "AI 新闻与融资",
+  "folder": "AI 新闻与融资",
+  "description": "AI 周报简报与融资新闻，判断哪些公司刚拿到钱、正在推广。",
+  "feeds": [
+    {
+      "kind": "rss",
+      "external_id": "https://techcrunch.com/category/artificial-intelligence/feed/",
+      "title": "TechCrunch · AI"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://venturebeat.com/category/ai/feed/",
+      "title": "VentureBeat · AI"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.therundown.ai/feed",
+      "title": "The Rundown AI"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.theneuron.ai/feed",
+      "title": "The Neuron"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.qbitai.com/feed",
+      "title": "量子位"
+    },
+    {
+      "kind": "rss",
+      "external_id": "https://www.bensbites.com/feed",
+      "title": "Ben's Bites"
+    }
+  ]
+}

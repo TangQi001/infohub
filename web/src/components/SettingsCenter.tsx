@@ -13,6 +13,7 @@ import AccountsPage from './Accounts'
 import ModulesPage from './Modules'
 import IntegrationSettings from './IntegrationSettings'
 import IntelligenceLibrary from './IntelligenceLibrary'
+import TelegramSummaryApi from './TelegramSummaryApi'
 import { ApiDocs, McpSettings } from './DeveloperSettings'
 import FeedCatalog from './FeedCatalog'
 import AgentPanel from './AgentPanel'
@@ -45,7 +46,7 @@ import { isAdmin } from '../lib/authApi'
  */
 
 type Render =
-  | 'intelligence-library'
+  | 'intelligence-library' | 'telegram-summary-api'
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
   | 'modules' | 'personal' | 'integrations' | 'connections' | 'modfeeds' | 'modsettings' | 'mcp' | 'apidocs' | 'plan'
   | 'setup' | 'users' | 'billingadmin' | 'extagent' | 'plugins'
@@ -78,7 +79,10 @@ interface ModuleDef {
 const MODULES: ModuleDef[] = [
   {
     id: 'intelligence-library', icon: '🗄️', label: '存储库', desc: '查看本机情报、群组筛选参考和资源占用，不混入订阅。',
-    tabs: [{ id: 'intelligence', label: '信息收集', render: 'intelligence-library' }],
+    tabs: [
+      { id: 'intelligence', label: '信息收集', render: 'intelligence-library' },
+      { id: 'summary-api', label: '汇总接口', render: 'telegram-summary-api' },
+    ],
   },
   {
     id: 'sources',
@@ -756,6 +760,7 @@ export default function SettingsCenter({
 
           {render === 'aiproviders' && <AIProviders />}
           {render === 'intelligence-library' && <IntelligenceLibrary />}
+          {render === 'telegram-summary-api' && admin && <TelegramSummaryApi />}
           {render === 'extagent' && <ExternalAgentPanel admin={admin} />}
           {render === 'plugins' && <PluginsPage onGo={(m, t) => {
             const owner = workspaceOf(m)
