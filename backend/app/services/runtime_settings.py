@@ -50,6 +50,19 @@ DEFAULT_REPORT_MODEL = ""
 # 下拉选项从 ai_providers 来的那几项。
 PROVIDER_MODEL_KEYS = ("model_infohub_report", "model_createhub_storyboard", "ai_model", "pain_model", "translate_model", "ai_page_model", "agent_model", "demand_radar_model")
 
+SCHEDULE_GROUP = "schedule"
+
+
+def _collect_fields() -> tuple[Field, ...]:
+    """每个采集模块一项「抓取间隔」。登记表在 collectors/schedule.py。"""
+    from ..collectors.schedule import COLLECT_MODULES
+
+    return tuple(
+        Field(m.key, "int", m.default, SCHEDULE_GROUP, f"{m.label} 抓取间隔（分钟）", (), m.help)
+        for m in COLLECT_MODULES
+    )
+
+
 EDITABLE: tuple[Field, ...] = (
     # -- translation --------------------------------------------------------
     Field("translate_provider", "choice", env.translate_provider, "translation",
@@ -235,31 +248,13 @@ EDITABLE: tuple[Field, ...] = (
           "网页右侧 AI 助手用的模型，需要支持工具调用（function calling）。留空跟随默认摘要模型。"),
     Field("agent_reasoning_effort", "choice", "", "agent", "AI 助手思考强度", ("", "low", "medium", "high"),
           "只有模型支持时才填；供应商不认这个参数会直接报错。"),
-    Field("rss_interval_minutes", "int", env.rss_interval_minutes, "collection",
-          "RSS 抓取间隔（分钟）"),
+    # 各采集模块的抓取间隔（rss / website / hackernews / github / telegram / twitter / reddit / ……）
+    # 不在这里一条条写：按 collectors/schedule.py 的登记表生成，加一个采集模块就多一项（见 _collect_fields）。
+    *_collect_fields(),
     # 订阅源目录里的 RSSHub 路由拼在这个地址后面（2026-12-03）。rsshub.app 拒绝非浏览器请求，默认用一个公共镜像；
     # 自建了就改成自己的。已经订阅的源存的是完整地址，改这里不影响它们。
     Field("rsshub_base_url", "str", "https://rsshub.rssforever.com", "collection", "RSSHub 实例地址", (),
           "「搜索订阅源」里的 RSSHub 路由会拼在这个地址后面。公共实例可能限流，建议自建后改成自己的地址。"),
-    Field("website_interval_minutes", "int", 60, "collection", "网页订阅抓取间隔（分钟）"),
-    Field("hackernews_interval_minutes", "int", env.hackernews_interval_minutes, "collection",
-          "Hacker News 抓取间隔（分钟）"),
-    Field("github_interval_minutes", "int", env.github_interval_minutes, "collection",
-          "GitHub Trending 抓取间隔（分钟）"),
-    Field("telegram_interval_minutes", "int", env.telegram_interval_minutes, "collection",
-          "Telegram 抓取间隔（分钟）"),
-    Field("twitter_interval_minutes", "int", 30, "collection",
-          "X (Twitter) 抓取间隔（分钟）"),
-    Field("reddit_interval_minutes", "int", 30, "collection",
-          "Reddit 抓取间隔（分钟）", (),
-          "实测这台机器出网的 IP 大约每分钟只能问 Reddit 一次，所以一轮里"
-          "每个版块之间会强制等待，版块多的时候一轮会拉长。"),
-    Field("douyin_hot_interval_minutes", "int", 60, "collection",
-          "抖音热榜抓取间隔（分钟）", (),
-          "匿名网页接口，直连不走代理。返回空内容会记为失败。"),
-    Field("xhs_hot_60s_interval_minutes", "int", 120, "collection",
-          "小红书热榜（第三方 60s 接口）抓取间隔（分钟）", (),
-          "经第三方公开接口 60s.viki.moe 获取，随时可能失效；不想用就在侧栏停用这个源。"),
     Field("twitter_bridge", "str", "", "collection",
           "X (Twitter) 桥接地址（备用）", (),
           "X 账号的时间线默认直连 X 网页版接口，用「需求雷达 → X 账号 auth_token」那个号，不用填这里。"
@@ -285,20 +280,10 @@ EDITABLE: tuple[Field, ...] = (
     Field("x_search_auth_token", "secret", "", "radar", "X 账号 auth_token", (),
           "X 搜索和 X 账号时间线都用这个号（2026-10-10 起不再经 RSSHub）。要一个登录的 X 账号：浏览器登录 x.com 后，在开发者工具 → Application → Cookies 里"
           "复制 auth_token 的值。务必用小号——自动搜索有被限制的风险。留空则 X 搜索源不抓取。"),
-    Field("x_search_interval_minutes", "int", 1440, "radar", "X 搜索间隔（分钟）", (),
-          "默认一天一轮。每个搜索词一轮请求一次；调太密容易被 X 限流。"),
     Field("x_search_per_query", "int", 20, "radar", "X 每个搜索词取几条"),
-    Field("social_search_interval_minutes", "int", 1440, "radar", "国内平台搜索间隔（分钟）", (),
-          "抖音 / B 站 / 快手 / 小红书的「平台:搜索词」源多久搜一轮。默认一天一轮：用的是登录的号，搜多了会被风控。"),
     Field("social_search_per_query", "int", 20, "radar", "国内平台每个搜索词取几条"),
-    Field("xhs_search_interval_minutes", "int", 1440, "radar", "小红书搜索间隔（分钟）", (),
-          "默认一天一轮。用小红书的搜索号（标识 radar 的号，在「发布 → 自媒体账号」里扫码）去搜；"
-          "那个号每搜一次、每开一条详情都会被平台记账，别调太密。"),
     Field("xhs_search_details", "int", 3, "radar", "小红书每个词开几条详情", (),
           "搜索结果只有标题；标题像在求助的才开详情取正文。填 0 只要标题。"),
-    Field("v2ex_interval_minutes", "int", 180, "radar", "V2EX 抓取间隔（分钟）"),
-    Field("epwk_interval_minutes", "int", 1440, "radar", "一品威客抓取间隔（分钟）", (),
-          "任务大厅只能匿名看第一页，一天一轮足够。"),
     Field("epwk_details", "int", 8, "radar", "一品威客每个分类开几条详情", (),
           "按任务号取最新的几条开详情拿需求描述；其余只有标题和预算。"),
 

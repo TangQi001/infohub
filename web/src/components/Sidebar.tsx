@@ -62,7 +62,8 @@ export const SIDEBAR_MODULES: { id: string; icon: string; label: string; hint: s
 export function sidebarModules(plugins: PluginInfo[] | null, admin: boolean) {
   const on = (pid: string) => (plugins === null ? admin : plugins.some((p) => p.id === pid))
   const builtin = SIDEBAR_MODULES.filter((m) => !m.plugin || on(m.plugin))
-  const custom = (plugins ?? []).filter((p) => p.custom).map((p) => ({
+  // config.sidebar === false：数据只是某个订阅模块的数据通道（如 Telegram 汇总），内容已经在分组里，不再占侧栏入口。
+  const custom = (plugins ?? []).filter((p) => p.custom && p.config?.sidebar !== false).map((p) => ({
     id: `plugin:${p.id}`, icon: p.icon || '🧩', label: p.name, hint: p.description || '数据插件', pluginId: p.id,
   }))
   const at = builtin.findIndex((m) => m.id === 'kinds')

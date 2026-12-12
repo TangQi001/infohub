@@ -102,7 +102,7 @@ def registry() -> dict[str, Plugin]:
 
 
 # 侧栏、设置里的顺序
-ORDER = ("daily_report", "pain_radar", "demand_radar", "automations", "tool_topics", "change_reports", "publishhub", "buddy", "beatreel")
+ORDER = ("daily_report", "pain_radar", "demand_radar", "automations", "tool_topics", "change_reports", "telegram_summary", "publishhub", "buddy", "beatreel")
 
 
 def routers() -> list[tuple[str, Any]]:

@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import time
 from datetime import datetime, timezone
@@ -281,6 +282,14 @@ def push_items(plugin_id: str, body: ItemsIn, request: Request, db: Session = De
         if stale:
             db.execute(delete(PluginItem).where(PluginItem.id.in_(stale)))
     db.commit()
+    # 有的数据插件背后是个订阅模块（比如 Telegram 汇总）：把新数据同步成它的文章。出错不影响上面已经存好的数据。
+    try:
+        from ..services import telegram_summary
+        telegram_summary.on_plugin_items(db, plugin_id, body.items)
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+        logging.getLogger(__name__).exception("mirroring plugin items into a subscription failed")
     return {"saved": saved}
 
 

@@ -29,3 +29,20 @@ def create_issue(body: IssueIn, db: Session = Depends(get_db)) -> dict:
         return github_issues.create_issue(runtime_settings.load(db, fresh=True), body.title, body.body, body.screenshot)
     except github_issues.IssueError as exc:
         raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.post("/async", status_code=202)
+def create_issue_async(body: IssueIn, db: Session = Depends(get_db)) -> dict:
+    """发布后马上返回任务 id，截图上传和建 Issue 在后台做；用 GET /github-issues/jobs/{id} 看结果。"""
+    try:
+        return github_issues.submit(runtime_settings.load(db, fresh=True), body.title, body.body, body.screenshot)
+    except github_issues.IssueError as exc:
+        raise HTTPException(exc.status, str(exc)) from exc
+
+
+@router.get("/jobs/{job_id}")
+def issue_job(job_id: str) -> dict:
+    row = github_issues.job(job_id)
+    if row is None:
+        raise HTTPException(404, "没有这个任务（可能已过期，或 api 重启过）")
+    return row

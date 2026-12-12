@@ -414,6 +414,23 @@ export interface PlatformModule {
   status: string
 }
 
+/** 一个采集模块：抓取间隔 + 它的源的概况（后端 collectors/schedule.py 登记表）。 */
+export interface CollectModule {
+  id: string
+  kind: string
+  label: string
+  /** 间隔所在的设置项 */
+  key: string
+  default: number
+  interval: number
+  runs_in: 'worker' | 'browser'
+  help: string
+  feeds: number
+  active: number
+  failing: number
+  last_fetched_at: string | null
+}
+
 export interface ModuleList {
   stages: { id: string; label: string }[]
   modules: PlatformModule[]
@@ -602,6 +619,7 @@ export const GROUP_LABEL: Record<string, string> = {
   createhub: 'CreateHub 视频',
   models: '模型',
   collection: '抓取',
+  schedule: '抓取频率',
   radar: '搜索采集',
   publish: '发布',
   articles: '图文发布',
@@ -1037,6 +1055,11 @@ export const api = {
   createGithubIssue: (body: { title: string; body: string; screenshot?: string }) =>
     request<{ number: number; url: string; title: string; screenshot_error?: string }>('/github-issues', { method: 'POST', body: JSON.stringify(body) }),
 
+  /** 后台创建：马上返回任务，结果用 githubIssueJob 轮询。 */
+  createGithubIssueAsync: (body: { title: string; body: string; screenshot?: string }) =>
+    request<{ id: string; status: string }>('/github-issues/async', { method: 'POST', body: JSON.stringify(body) }),
+  githubIssueJob: (id: string) => request<{ id: string; status: string }>(`/github-issues/jobs/${id}`),
+
   // ---- CreateHub ----------------------------------------------------------
   createTasks: (kind?: CreateTaskKind) =>
     request<CreateTask[]>(`/createhub/tasks${kind ? `?kind=${kind}` : ''}`),
@@ -1108,6 +1131,7 @@ export const api = {
     }>(forTask ? `/accounts?for_task=${forTask}` : '/accounts'),
   publishLog: (limit = 100) => request<PublishOverview>(`/publish/log?limit=${limit}`),
   modules: () => request<ModuleList>('/modules'),
+  collectModules: () => request<{ modules: CollectModule[] }>('/modules/collect'),
   routeAccounts: (body: { title: string; summary?: string; kind?: string; platforms: string[]; mode?: 'default' | 'ai'; task_id?: number }) =>
     request<{ mode: string; accounts: Record<string, { id: number | null; key: string; name: string; reason: string }> }>(
       '/accounts/route',

@@ -8,14 +8,19 @@ from __future__ import annotations
 
 import base64
 import binascii
+import logging
 import re
 import secrets
+import threading
+import time
 from datetime import datetime, timezone
 from typing import Any
 
 import httpx
 
 from ..config import settings as env
+
+logger = logging.getLogger(__name__)
 
 API = "https://api.github.com"
 REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
@@ -101,7 +106,8 @@ def upload_screenshot(client: httpx.Client, token: str, repo: str, data_url: str
     return f"https://github.com/{repo}/raw/{ASSET_BRANCH}/{path}"
 
 
-def create_issue(conf: dict[str, Any], title: str, body: str, screenshot: str | None = None) -> dict[str, Any]:
+def validate(conf: dict[str, Any], title: str, screenshot: str | None) -> str:
+    """发之前能当场查出来的问题（没填 token、仓库不对、标题空、截图格式不对）。返回整理过的标题。"""
     token = str(conf.get("github_issue_token") or "").strip()
     repo = repo_of(conf)
     if not token:
@@ -113,6 +119,13 @@ def create_issue(conf: dict[str, Any], title: str, body: str, screenshot: str | 
         raise IssueError("标题不能为空", 422)
     if screenshot:
         decode_screenshot(screenshot)  # 先校验：格式不对直接报错，不创建半截 Issue
+    return title
+
+
+def create_issue(conf: dict[str, Any], title: str, body: str, screenshot: str | None = None) -> dict[str, Any]:
+    token = str(conf.get("github_issue_token") or "").strip()
+    repo = repo_of(conf)
+    title = validate(conf, title, screenshot)
     payload: dict[str, Any] = {"title": title[:TITLE_MAX], "body": body[:BODY_MAX]}
     labels = [x.strip() for x in str(conf.get("github_issue_labels") or "").split(",") if x.strip()]
     if labels:
@@ -158,3 +171,50 @@ def _explain(res: httpx.Response, repo: str) -> str:
     if code == 422:
         return f"GitHub 拒绝了这条内容：{detail or '参数无效'}"
     return f"GitHub 返回 {code}：{detail or '未知错误'}"
+
+
+# ---------------------------------------------------------------------------------------------
+# 后台创建（2026-12-12，issue #6）：点「发布」后页面立刻收起来，上传截图、建 Issue 在后台做。
+# 任务只存在 api 进程的内存里（api 是单进程），重启就没了；前端轮询到结果后弹提示，失败了可以重试。
+_jobs: dict[str, dict[str, Any]] = {}
+_jobs_lock = threading.Lock()
+_JOB_KEEP = 50
+_JOB_TTL = 3600
+
+
+def _prune(now: float) -> None:
+    for jid in [j for j, v in _jobs.items() if v["status"] != "running" and now - v["at"] > _JOB_TTL]:
+        del _jobs[jid]
+    while len(_jobs) > _JOB_KEEP:
+        del _jobs[next(iter(_jobs))]
+
+
+def _run(jid: str, conf: dict[str, Any], title: str, body: str, screenshot: str | None) -> None:
+    try:
+        result = create_issue(conf, title, body, screenshot)
+        outcome = {"status": "done", "result": result}
+    except IssueError as exc:
+        outcome = {"status": "failed", "error": str(exc)}
+    except Exception as exc:  # noqa: BLE001 - 后台线程里的意外也要变成一条能看的失败
+        logger.exception("background issue creation crashed")
+        outcome = {"status": "failed", "error": f"创建失败：{type(exc).__name__}"}
+    with _jobs_lock:
+        _jobs[jid].update(outcome, at=time.time())
+
+
+def submit(conf: dict[str, Any], title: str, body: str, screenshot: str | None = None) -> dict[str, Any]:
+    """校验通过就排进后台，立刻返回任务；校验不过（没配 token、标题空……）当场抛 IssueError。"""
+    title = validate(conf, title, screenshot)
+    jid = secrets.token_hex(8)
+    with _jobs_lock:
+        _prune(time.time())
+        _jobs[jid] = {"id": jid, "status": "running", "title": title, "at": time.time()}
+    threading.Thread(target=_run, args=(jid, dict(conf), title, body, screenshot), daemon=True,
+                     name=f"issue-{jid}").start()
+    return job(jid) or {"id": jid, "status": "running"}
+
+
+def job(jid: str) -> dict[str, Any] | None:
+    with _jobs_lock:
+        row = _jobs.get(jid)
+        return None if row is None else {k: v for k, v in row.items() if k != "at"}

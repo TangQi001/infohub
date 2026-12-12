@@ -14,6 +14,7 @@ import ModulesPage from './Modules'
 import IntegrationSettings from './IntegrationSettings'
 import IntelligenceLibrary from './IntelligenceLibrary'
 import TelegramSummaryApi from './TelegramSummaryApi'
+import CollectModules from './CollectModules'
 import { ApiDocs, McpSettings } from './DeveloperSettings'
 import FeedCatalog from './FeedCatalog'
 import AgentPanel from './AgentPanel'
@@ -49,7 +50,7 @@ type Render =
   | 'intelligence-library' | 'telegram-summary-api'
   | 'fields' | 'feeds' | 'groups' | 'homecards' | 'sidebar' | 'look' | 'beatreel' | 'engine' | 'accounts' | 'aiproviders'
   | 'modules' | 'personal' | 'integrations' | 'connections' | 'modfeeds' | 'modsettings' | 'mcp' | 'apidocs' | 'plan'
-  | 'setup' | 'users' | 'billingadmin' | 'extagent' | 'plugins'
+  | 'setup' | 'users' | 'billingadmin' | 'extagent' | 'plugins' | 'collect-modules'
 
 interface TabDef {
   id: string
@@ -121,7 +122,9 @@ const MODULES: ModuleDef[] = [
     label: '抓取与提取',
     desc: '抓取频率、网页正文提取、来源保留时间和国内平台搜索采集。',
     tabs: [
-      { id: 'collection', label: '抓取频率', group: 'collection' },
+      // 抓取间隔按采集模块列（后端 collectors/schedule.py 登记表）；其余抓取相关的设置在「抓取与保留」。
+      { id: 'schedule', label: '抓取频率', render: 'collect-modules', group: 'schedule' },
+      { id: 'collection', label: '抓取与保留', group: 'collection' },
       { id: 'radar', label: '搜索采集', group: 'radar' },
       // 审美站点的采集设置平时在「审美网站」模块页里；那个模块删了，就落到这里。
       { id: 'design', label: '审美站点', group: 'design' },
@@ -759,6 +762,10 @@ export default function SettingsCenter({
           )}
 
           {render === 'aiproviders' && <AIProviders />}
+          {render === 'collect-modules' && fields && (
+            <CollectModules fields={fields.filter((f) => f.group === 'schedule')} draft={draft}
+              onChange={(k, v) => setDraft((d) => ({ ...d, [k]: v }))} />
+          )}
           {render === 'intelligence-library' && <IntelligenceLibrary />}
           {render === 'telegram-summary-api' && admin && <TelegramSummaryApi />}
           {render === 'extagent' && <ExternalAgentPanel admin={admin} />}

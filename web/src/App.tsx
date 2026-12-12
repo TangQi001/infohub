@@ -32,6 +32,8 @@ import PipelineMap from './components/PipelineMap'
 import Workbench from './components/Workbench'
 import ShortcutHelp from './components/ShortcutHelp'
 import IssueSnap from './components/IssueSnap'
+import IssueNotice from './components/IssueNotice'
+import { useIssueJobs } from './lib/issueJobs'
 import { isPlainHotkey, matchesHotkey } from './lib/hotkey'
 import Home from './components/Home'
 import DemandRadar from './components/DemandRadar'
@@ -106,6 +108,7 @@ export default function App() {
   const [error, setError] = useState<string | null>(null)
   const [showHelp, setShowHelp] = useState(false)
   const [showIssue, setShowIssue] = useState(false)
+  const issueJobs = useIssueJobs()
 
   const [reports, setReports] = useState<Report[]>([])
   const [reportsLoading, setReportsLoading] = useState(false)
@@ -1306,7 +1309,8 @@ export default function App() {
       </main>
 
       {showHelp && <ShortcutHelp onClose={() => setShowHelp(false)} issueHotkey={prefs.issueHotkey} />}
-      {showIssue && <IssueSnap context={issueContext} onClose={() => setShowIssue(false)} onOpenSettings={() => openSettings('github', 'issue')} />}
+      {showIssue && <IssueSnap context={issueContext} onClose={() => setShowIssue(false)} onOpenSettings={() => openSettings('github', 'issue')} onQueue={issueJobs.queue} />}
+      <IssueNotice notice={issueJobs.notice} onRetry={(p) => { void issueJobs.queue(p) }} onDismiss={issueJobs.dismiss} />
       {entryCtx.menu}
       <FeedEditHost />
       <AddSubscriptionHost folders={folders} config={config} onChanged={() => { void loadFeeds(); void loadEntries() }} />

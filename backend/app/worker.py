@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from apscheduler.schedulers.background import BackgroundScheduler
 from sqlalchemy import delete, select
 
+from .collectors import schedule
 from .collectors.base import Collector, fetched_recently, run_collector
 from .collectors.epwk import EpwkCollector
 from .collectors.github_trending import GithubTrendingCollector
@@ -455,22 +456,9 @@ def prune() -> None:
             logger.info("pruned %s reports older than %s days", dropped.rowcount, report_days)
 
 
-# Job id -> settings key holding its interval.
-INTERVAL_KEYS = {
-    "website": "website_interval_minutes",
-    "rss": "rss_interval_minutes",
-    "hn": "hackernews_interval_minutes",
-    "gh": "github_interval_minutes",
-    "telegram": "telegram_interval_minutes",
-    "twitter": "twitter_interval_minutes",
-    "reddit": "reddit_interval_minutes",
-    "pain": "pain_interval_minutes",
-    "douyin_hot": "douyin_hot_interval_minutes",
-    "xhs_hot_60s": "xhs_hot_60s_interval_minutes",
-    "x_search": "x_search_interval_minutes",
-    "v2ex": "v2ex_interval_minutes",
-    "epwk": "epwk_interval_minutes",
-}
+# Job id -> settings key holding its interval. 采集模块的间隔来自 collectors/schedule.py 的登记表，
+# 加一个采集模块不用再改这里；pain 是评分任务，不是采集模块。
+INTERVAL_KEYS = {**schedule.interval_keys(), "pain": "pain_interval_minutes"}
 
 # 需求雷达的四类：(job id, kind, 启动后多久跑第一轮)。间隔都由设置页控制（apply_schedule）；
 # 按天的几类在采集器里还有「距上次抓取不足一个间隔就跳过」的保护，重启不会多搜一轮。
@@ -586,6 +574,20 @@ def main() -> None:
             collect_telegram_pass, "interval", minutes=settings.telegram_interval_minutes,
             id="telegram", max_instances=1, coalesce=True,
             next_run_time=datetime.now(timezone.utc) + timedelta(seconds=45),
+        )
+    # 登记表里有、上面没有单独排的采集模块（新加的模块）：按设置里的间隔自动排上。
+    for m in schedule.COLLECT_MODULES:
+        if m.runs_in != "worker" or m.job == "telegram" or scheduler.get_job(m.job) is not None:
+            continue
+        try:
+            kind = FeedKind(m.kind)
+        except ValueError:
+            logger.warning("collect module %s: unknown feed kind %s, not scheduled", m.job, m.kind)
+            continue
+        scheduler.add_job(
+            collect_kind, "interval", minutes=max(int(conf.get(m.key) or m.default), 1),
+            args=[kind], id=m.job, max_instances=1, coalesce=True,
+            next_run_time=datetime.now(timezone.utc) + timedelta(seconds=m.delay),
         )
     scheduler.add_job(
         design_pass, "interval", minutes=10, id="design", max_instances=1, coalesce=True,

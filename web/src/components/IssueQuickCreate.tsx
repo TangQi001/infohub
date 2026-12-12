@@ -1,24 +1,25 @@
 import { useEffect, useRef, useState } from 'react'
 import { api } from '../lib/api'
 import Modal from './Modal'
+import type { IssuePayload } from '../lib/issueJobs'
 
 /**
  * 按快捷键弹出的「新建 GitHub Issue」。token 在服务端设置里，这里只管填标题和正文。
  * Ctrl/⌘ + Enter 提交；Esc 关闭（Modal 自带）。
  */
-export default function IssueQuickCreate({ context, onClose, onOpenSettings }: {
+export default function IssueQuickCreate({ context, onClose, onOpenSettings, onQueue }: {
   /** 当前页面和正在看的条目，勾选「附上当前页面」时拼进正文末尾。 */
   context: string
   onClose: () => void
   onOpenSettings: () => void
+  /** 交给后台发布；调用后窗口立刻关掉，结果由外面的通知告诉用户。 */
+  onQueue: (payload: IssuePayload) => void
 }) {
   const [info, setInfo] = useState<{ configured: boolean; repo: string } | null>(null)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
   const [withContext, setWithContext] = useState(true)
-  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [done, setDone] = useState<{ number: number; url: string } | null>(null)
   const titleRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -26,21 +27,12 @@ export default function IssueQuickCreate({ context, onClose, onOpenSettings }: {
   }, [])
   useEffect(() => { if (info?.configured) titleRef.current?.focus() }, [info])
 
-  const submit = async () => {
-    if (busy || !title.trim()) return
-    setBusy(true)
-    setError(null)
-    try {
-      const text = withContext && context ? `${body.trimEnd()}\n\n---\n${context}` : body
-      setDone(await api.createGithubIssue({ title: title.trim(), body: text.trim() }))
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-    }
+  const submit = () => {
+    if (!title.trim()) return
+    const text = withContext && context ? `${body.trimEnd()}\n\n---\n${context}` : body
+    onQueue({ title: title.trim(), body: text.trim() })
+    onClose()
   }
-
-  const reset = () => { setDone(null); setTitle(''); setBody(''); setError(null) }
 
   return (
     <Modal labelId="issue-quick-title" onClose={onClose}>
@@ -62,19 +54,9 @@ export default function IssueQuickCreate({ context, onClose, onOpenSettings }: {
           </div>
         )}
 
-        {info?.configured && done && (
-          <div className="grid gap-3 text-sm">
-            <p>已创建 Issue <a className="text-accent underline" href={done.url} target="_blank" rel="noopener noreferrer">#{done.number}</a></p>
-            <div className="flex gap-2">
-              <button className="rounded-md bg-accent px-3 py-1.5 text-white" onClick={onClose}>完成</button>
-              <button className="rounded-md border border-line px-3 py-1.5" onClick={reset}>再建一个</button>
-            </div>
-          </div>
-        )}
-
-        {info?.configured && !done && (
-          <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); void submit() }}
-            onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); void submit() } }}>
+        {info?.configured && (
+          <form className="grid gap-3" onSubmit={(e) => { e.preventDefault(); submit() }}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); submit() } }}>
             <label className="feed-dialog-field">标题
               <input ref={titleRef} value={title} maxLength={256} onChange={(e) => setTitle(e.target.value)} placeholder="一句话说清问题或想法" />
             </label>
@@ -92,7 +74,7 @@ export default function IssueQuickCreate({ context, onClose, onOpenSettings }: {
               <span className="text-xs text-ink-soft">Ctrl / ⌘ + Enter 发布</span>
               <div className="flex gap-2">
                 <button type="button" className="rounded-md border border-line px-3 py-1.5 text-sm" onClick={onClose}>取消</button>
-                <button type="submit" disabled={busy || !title.trim()} className="rounded-md bg-accent px-3 py-1.5 text-sm text-white disabled:opacity-50">{busy ? '发布中…' : '发布 Issue'}</button>
+                <button type="submit" disabled={!title.trim()} className="rounded-md bg-accent px-3 py-1.5 text-sm text-white disabled:opacity-50">发布 Issue</button>
               </div>
             </div>
           </form>

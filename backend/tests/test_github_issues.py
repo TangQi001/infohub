@@ -137,3 +137,51 @@ class ScreenshotTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BackgroundCreateTests(unittest.TestCase):
+    """点「发布」后立刻拿到任务，建 Issue 在后台做（issue #6）。"""
+
+    def wait(self, jid, timeout=5.0):
+        import time
+        end = time.time() + timeout
+        while time.time() < end:
+            row = github_issues.job(jid)
+            if row and row["status"] != "running":
+                return row
+            time.sleep(0.01)
+        self.fail("job did not finish")
+
+    def test_submit_returns_before_github_answers_then_reports_the_issue(self):
+        import threading
+        gate = threading.Event()
+
+        def handle(request):
+            gate.wait(5)
+            return httpx.Response(201, json={"number": 9, "html_url": "https://github.com/me/repo/issues/9", "title": "t"})
+
+        with mock_client(handle):
+            first = github_issues.submit(CONF, "标题", "正文")
+            self.assertEqual(first["status"], "running")  # GitHub 还没回，接口已经返回了
+            gate.set()
+            done = self.wait(first["id"])
+        self.assertEqual(done["status"], "done")
+        self.assertEqual(done["result"]["number"], 9)
+
+    def test_background_failure_is_reported_not_raised(self):
+        with mock_client(lambda r: httpx.Response(404, json={"message": "Not Found"})):
+            done = self.wait(github_issues.submit(CONF, "标题", "")["id"])
+        self.assertEqual(done["status"], "failed")
+        self.assertIn("没有权限", done["error"])
+
+    def test_obvious_mistakes_fail_immediately(self):
+        with mock_client(lambda r: self.fail("must not call GitHub")):
+            with self.assertRaises(IssueError) as ctx:
+                github_issues.submit({**CONF, "github_issue_token": ""}, "t", "")
+            self.assertEqual(ctx.exception.status, 409)
+            with self.assertRaises(IssueError) as ctx:
+                github_issues.submit(CONF, "t", "", "data:image/png;base64,@@@")
+            self.assertEqual(ctx.exception.status, 422)
+
+    def test_unknown_job_is_none(self):
+        self.assertIsNone(github_issues.job("nope"))

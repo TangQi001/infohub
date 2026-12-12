@@ -16,6 +16,8 @@ InfoHub 里阅读器看到的每一条内容，都必须来自一个**模块**�
   - `ensure_feed()` 建好或找到自己的 push 源，挂到主管理员名下（`tenancy.ensure_admin_subscription`），放进约定的分组（例如「运营日报」）。
   - `ingest()` 是写入的唯一入口。
   - 需要交互的，阅读器按作者认出条目，把正文换成模块自己的看板，组件在 `web/src/lib/extensions.ts` 里登记。
+- **采集模块的抓取间隔登记在 `backend/app/collectors/schedule.py`。** 加一个采集模块 = 写采集器、在 `worker.COLLECTORS` 登记、在这张表加一行；设置项、worker 的定时任务、设置中心「抓取与提取 → 抓取频率」里的那一行都自动出现，不用到三处各改一遍。
+- **数据插件只是数据通道，不是信息入口。** 外部脚本往数据插件推数据时，模块要把它同步成自己的 push 源里的文章（例如 `services/telegram_summary.py`），内容在分组里读，侧栏不再给它单独的入口（插件 `config.sidebar=false`）。
 - **新增一种信息入口 = 新增一个模块**，不能在别的模块里顺手加一个源，也不能手工建一个 push 源让外部脚本往里推。现有的通用推送接口 `POST /api/feeds/{id}/entries` 只作为模块内部的写入通道，不作为新入口。
 
 ## 模块必须可插拔
