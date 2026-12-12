@@ -44,10 +44,21 @@ fi
 echo "== 部署 $tag：先打回滚标签 before-$tag"
 for s in "${services[@]}"; do docker tag "infohub-$s:latest" "infohub-$s:before-$tag"; done
 
+start_all() {
+  dc up -d --no-deps "${services[@]}" || echo "(compose up 报错，按容器实际状态继续)"
+  for s in "${services[@]}"; do
+    c="infohub-$s-1"
+    if [ "$(docker inspect -f '{{.State.Running}}' "$c" 2>/dev/null || true)" != true ]; then
+      echo "$c 没在运行，docker start"; docker start "$c" >/dev/null || true
+    fi
+  done
+}
+
 rollback() {
+  trap - ERR
   echo "!! 部署失败，回滚到 before-$tag" >&2
   for s in "${services[@]}"; do docker tag "infohub-$s:before-$tag" "infohub-$s:latest"; done
-  dc up -d --no-deps "${services[@]}" || dc up -d --no-deps "${services[@]}" || true
+  start_all || true
 }
 trap 'rollback; rm -f "$here/.env" "$here/docker-compose.override.yml"' ERR
 
@@ -76,11 +87,10 @@ else
 fi
 
 echo "== 重启 ${services[*]}"
-for try in 1 2 3; do  # compose 重建偶发 "No such container"，重跑一次就好
-  dc up -d --no-deps "${services[@]}" && break
-  [ "$try" = 3 ] && false
-  sleep 3
-done
+# docker 里可能残留删不掉的“幽灵”容器（docker ps -a 列得出、inspect 查不到），compose 每次都会去重建它，
+# 报 "No such container" 并退出非 0，于是 web（依赖 api）停在 Created。只有重启 docker 守护进程才能清掉。
+# 所以 compose 的退出码不作数：跑完后把没起来的容器直接 docker start，再以健康检查为准。
+start_all
 
 echo "== 健康检查 $health_url"
 ok=
